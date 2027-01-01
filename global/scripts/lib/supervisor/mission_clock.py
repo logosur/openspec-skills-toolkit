@@ -57,8 +57,11 @@ def _records(path):
     """[(moment, what keeps the session busy after it)] of a transcript, reading only what was added since."""
     offset, pending, out = _READ.get(path, (0, {}, []))
     try:
-        if os.path.getsize(path) < offset:
+        size = os.path.getsize(path)
+        if size < offset:
             offset, pending, out = 0, {}, []
+        if offset and size == offset:
+            return out                          # nothing new: it is not even opened
         with open(path, 'rb') as fh:
             fh.seek(offset)
             chunk = fh.read()

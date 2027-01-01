@@ -1,9 +1,13 @@
 """Effort that matches the goal (change `proportionate-effort`): the budget of a piece of work, what was spent of it, and
 what is said when the two part ways. Nothing here stops a process or raises a permission."""
+import json
+import os
 import re
 import statistics
+import time
+import traceback
 
-from . import missions, settings, util
+from . import carriers, mission_clock, missions, settings, stalls, transcripts, util
 
 CLASSES = ('answer', 'small', 'normal', 'large')
 DAMAGE = ('low', 'high')
@@ -11,6 +15,10 @@ LEVELS = ('touched', 'full')
 BY_KIND = {missions.ANSWER: 'answer', missions.SUPPORT: 'small', missions.FEATURE: 'normal'}
 MTOK = 1_000_000
 LEARN_FROM, LEARN_LAST = 5, 10
+REVIEW = re.compile(r'^\W*Review:\s*(.+?)\s*$', re.I | re.M)
+ASKS = re.compile(r'\b(?:cloud-tests|heavy-job|gh\s+run)\b')
+ASKED = re.compile(r'(?<![\w-])(\d{8}-\d{6}-[0-9a-f]{4,6}|\d{9,})(?![\w-])')       # a run or a job, by its id
+USAGE = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens')
 LINE = re.compile(r'^\W*Budget:\s*(\d+)\s*min(?:\W+(\d+(?:\.\d+)?)\s*Mtok)?(?:\W+check\s+(touched|full))?', re.I | re.M)
 
 
@@ -70,3 +78,142 @@ def from_brief(text):
         return {'minutes': minutes, 'tokens': tokens, 'check': 'touched'}
     return {'minutes': int(found[1]), 'tokens': int(float(found[2]) * MTOK) if found[2] else tokens,
             'check': (found[3] or 'touched').lower()}
+
+
+# ------------------------------------------------------------------------------------------------------------- spending
+
+def _log(what):
+    util.hook_log('hook-errors.log', f'effort: {what}\n{traceback.format_exc().rstrip()}')
+
+
+def _stamp(at):
+    return time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(at))
+
+
+def state_path(key):
+    return os.path.join(util.home(), 'effort', f'{key}.json')
+
+
+def load(key):
+    """What the last look left. A file that cannot be read is logged and counted again."""
+    try:
+        with open(state_path(key)) as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError('not a record')
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        _log('the file of spending cannot be read')
+        return {}
+
+
+def save(key, state):
+    util.write_json_atomic(state_path(key), state)
+
+
+def read(path, seen):
+    """Adds to `seen` what the transcript says since the last look. A file that did not grow is not opened. True when
+    something was read."""
+    try:
+        size = os.path.getsize(path)
+        if size < seen.get('at', 0):
+            seen.clear()
+        if size == seen.get('at', 0):
+            return False
+        with open(path, 'rb') as fh:
+            fh.seek(seen.get('at', 0))
+            chunk = fh.read()
+    except OSError:
+        return False
+    end = chunk.rfind(b'\n') + 1
+    seen['at'] = seen.get('at', 0) + end
+    for raw in chunk[:end].splitlines():
+        try:
+            _note(seen, json.loads(raw))
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+    return True
+
+
+def _note(seen, rec):
+    """Tokens by minute, the times each run or job was asked about with no other work between, and the reviews launched."""
+    if rec.get('type') != 'assistant':
+        return
+    message = rec['message']
+    usage = message.get('usage') or {}
+    count = int(sum(util.num(usage.get(name)) or 0 for name in USAGE))
+    if count and message.get('id') != seen.get('msg'):            # one message comes as one record for each of its blocks
+        minute = int((util.parse_ts(rec.get('timestamp')) or 0) // 60 * 60)
+        minutes = seen.setdefault('minutes', [])
+        if minutes and minutes[-1][0] == minute:
+            minutes[-1][1] += count
+        else:
+            minutes.append([minute, count])
+        seen['msg'] = message.get('id')
+    for item in transcripts.content_items(rec):
+        if item.get('type') != 'tool_use':
+            continue
+        name, args = item.get('name'), item.get('input') or {}
+        if name in ('Agent', 'Task'):
+            reviews = seen.setdefault('reviews', {})
+            for piece in REVIEW.findall(str(args.get('prompt') or '')):
+                reviews[piece] = reviews.get(piece, 0) + 1
+        kind, command = stalls.kind_of(name, args, 0)
+        asked = set(ASKED.findall(command)) if ASKS.search(command) else set()
+        for one in asked:
+            entry = seen.setdefault('asks', {}).setdefault(one, [0, 0])
+            entry[0], entry[1] = entry[0] + 1, entry[1] + count
+        if not asked and kind == 'work':
+            seen.pop('asks', None)
+
+
+def tokens_since(seen, since):
+    return sum(count for minute, count in seen.get('minutes') or () if minute + 60 > since)
+
+
+def session_paths(local):
+    """The own transcript of a session of the app."""
+    record = carriers._app_record(local) or {}
+    main, _subagents = transcripts.session_files(record.get('cliSessionId') or local, record.get('cwd') or '')
+    return [main] if main else []
+
+
+def budget_now(key, rec, state, now):
+    """The budget that holds: the one of the record, or, for a mission opened before this change, the default of its kind
+    counted from the first look."""
+    if rec.get('budget'):
+        return rec['budget']
+    since = state.setdefault('since', {}).setdefault(rec['id'], _stamp(now))
+    size = BY_KIND.get(rec.get('kind'), 'small')
+    minutes, tokens, origin = default(key, size)
+    return {'size': size, 'damage': 'low', 'check': 'touched', 'minutes': minutes, 'tokens': tokens, 'since': since,
+            'from': origin, 'exits': []}
+
+
+def spent(key, rec, state, now):
+    """{minutes, tokens, budget} of a mission: its carriers and their helpers, since its budget started. Time of a usage
+    limit, of the developer's approval, of another mission and of a third party does not count."""
+    budget = budget_now(key, rec, state, now)
+    since = util.parse_ts(budget.get('since')) or now
+    opened = max(mission_clock.dated(rec.get('opened')) or since, since)
+    clock = mission_clock.clock(key, dict(rec, opened=_stamp(opened)), now)
+    seconds = (clock['worked'] + sum(clock['lost'].values()) + clock['waiting'].get('cloud', 0)
+               + clock['waiting'].get('local queue', 0))
+    tokens, paths = 0, state.setdefault('paths', {})
+    for path in mission_clock._paths(rec):
+        seen = paths.setdefault(path, {})
+        read(path, seen)
+        tokens += tokens_since(seen, since)
+    return {'minutes': int(seconds // 60), 'tokens': tokens, 'budget': budget}
+
+
+def root_spent(local, state, now):
+    """The tokens of the root's own thread in the last hour."""
+    tokens, paths = 0, state.setdefault('paths', {})
+    for path in session_paths(local):
+        seen = paths.setdefault(path, {})
+        read(path, seen)
+        tokens += tokens_since(seen, now - 3600)
+    return tokens
