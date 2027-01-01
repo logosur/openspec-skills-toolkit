@@ -204,13 +204,18 @@ def told_at(row, party):
 
 
 def mark_told(row, party, now):
-    row['told'] = [t for t in row['told'] if t['party'] != party] + [{'party': party, 'at': now}]
+    row['told'] = [t for t in row['told'] if t['party'] != party] + [
+        {'party': party, 'at': now, 'reason': (row['alarm'] or {}).get('reason')}]
 
 
 def due(row, party, now, config):
-    """Whether `party` has to hear of this row now: never told, or its time to repeat has passed."""
+    """Whether `party` has to hear of this row now: never told, its time to repeat has passed or, for its supervisor,
+    its reason changed."""
     if party not in row['tell']:
         return False
+    if party == 'supervisor' and any(t['party'] == party and t.get('reason') not in (None, row['alarm']['reason'])
+                                     for t in row['told']):
+        return True
     last = told_at(row, party)
     key, default = ('owner_repeat_min', OWNER_REPEAT_MIN) if party == 'owner' else ('repeat_min', REPEAT_MIN)
     return last is None or now - last >= (config or {}).get(key, default) * 60

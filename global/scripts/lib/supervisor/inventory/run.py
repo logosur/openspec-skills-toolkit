@@ -219,8 +219,10 @@ def _tell_owner(data, now):
             row['undelivered'] = now
 
 
-def notice(supervisor, now=None):
-    """The line a supervisor has to hear now, or None. Giving it counts as telling it."""
+def notice(supervisor, now=None, said=None):
+    """The line a supervisor has to hear now, or None. Giving it counts as telling it.
+
+    `said(seconds)` gives the ids of the sessions that other signals named in that time: their rows count as told."""
     if mode() != 'on':
         return None
     now = time.time() if now is None else now
@@ -229,11 +231,19 @@ def notice(supervisor, now=None):
         with memory.locked():
             data = memory.read()[0]
             rows = [r for r in data['rows'].values() if r['answers'] == supervisor and 'supervisor' in r['tell']]
-            if not any(memory.due(r, 'supervisor', now, settled) for r in rows):
+            due = [r for r in rows if memory.due(r, 'supervisor', now, settled)]
+            if not due:
                 return None
-            for row in rows:
+            named = said(settled.get('repeat_min', memory.REPEAT_MIN) * 60) if said else set()
+            heard = [r for r in rows if r['id'].split(':', 1)[-1] in named]
+            rows = [r for r in rows if r not in heard]
+            for row in heard:
+                if row in due:
+                    memory.mark_told(row, 'supervisor', now)
+            told = any(r in due for r in rows)
+            for row in rows if told else []:
                 memory.mark_told(row, 'supervisor', now)
             memory.write(data)
-            return f'UNACCOUNTED {_line(rows)}'
+            return f'UNACCOUNTED {_line(rows)}' if told else None
     except OSError:
         return None

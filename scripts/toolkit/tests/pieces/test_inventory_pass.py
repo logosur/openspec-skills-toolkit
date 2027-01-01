@@ -272,6 +272,17 @@ class ToldTest(PassBase):
         self.assertIsNone(second)
         self.assertTrue(third)
 
+    def test_a_row_is_said_once_and_again_when_its_reason_changes(self):
+        self.hang()
+        self.passes(0)
+        first, = self.said(1)
+        self.assertIn('(quiet since', first)
+        self.write(os.path.join(self.folder(), 'cli-a.jsonl'), self.records([(20, None, 'Read', {'file_path': '/x'})]))
+        self.passes(3)
+        changed, again = self.said(4, 5)
+        self.assertIn('(approval since', changed or '')
+        self.assertIsNone(again)
+
     def test_the_owner_hears_after_half_an_hour_and_not_again_for_hours(self):
         self.hang()
         self.passes(0, 10)
