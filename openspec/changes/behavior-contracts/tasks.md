@@ -29,7 +29,7 @@
 
 - [x] 4.1 A failing test showed the gap; it asked for a text the measurement showed was not needed, so it was removed
 - [x] 4.2 The fix is the account-switch change that wakes idle sessions with a short notice, under an admission; the registry
-  entry `AS-REMOTE-CONTROL` and its sibling entries now protect it
+  entry `AS-REMOTE-NOTICE` (first registered as `AS-REMOTE-CONTROL`) and its sibling entries now protect it
 - [x] 4.3 Register what the two fixes of the account switch promise (project order, Remote Control, audit, sidebar plan)
 
 ## 5. Suite ratchet

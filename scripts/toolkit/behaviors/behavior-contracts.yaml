@@ -39,6 +39,16 @@ behaviors:
   - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_an_approval_does_not_survive_a_change_of_the_waiver
   - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_a_behaviour_waiver_must_copy_what_it_removes
   - scripts/toolkit/tests/test_behavior_check.py::Waivers::test_waive_writes_an_entry_that_copies_the_base
+- id: BC-WAIVER-BASES
+  statement: An approved removal is accepted against a commit and against the last install whatever the order of its tests,
+    and any other difference, or no approval of that exact text, is refused by both.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::WaiverAgainstBothBases::test_an_approved_removal_passes_both_whatever_the_order_of_its_tests
+  - scripts/toolkit/tests/test_behavior_check.py::WaiverAgainstBothBases::test_any_other_difference_in_the_tests_is_still_refused
+  - scripts/toolkit/tests/test_behavior_check.py::WaiverAgainstBothBases::test_another_statement_is_still_refused
+  - scripts/toolkit/tests/test_behavior_check.py::WaiverAgainstBothBases::test_without_an_approval_it_is_still_refused
+  - scripts/toolkit/tests/test_behavior_check.py::WaiverAgainstBothBases::test_the_approval_of_another_text_is_still_refused
 - id: BC-RUN
   statement: A change runs every test of each contract it touches, and a skip fails the run.
   since: '2026-12-11'

@@ -383,6 +383,16 @@ class TestStuckDetection(NudgeTestCase):
             with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
                 self.assertEqual(self.kinds(), [])
 
+    def test_one_left_asleep_by_his_order_is_skipped(self):
+        project = os.path.join(self.tmp, 'quiet')
+        self.session(records=self.ask_records(60), cwd=project)
+        self.assertEqual(len(self.kinds()), 1)
+        folder = os.path.join(project, '.claude', 'toolkit-override')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'supervision.json'), 'w') as fh:
+            json.dump({'asleep': ['*']}, fh)
+        self.assertEqual(self.kinds(), [])
+
     def test_archived_session_is_skipped(self):
         self.session(records=self.ask_records(60), archived=True)
         self.assertEqual(self.kinds(), [])

@@ -26,6 +26,15 @@ os.environ.setdefault('SUPERVISOR_RESUME_APPROVAL', 'off')
 # And no test may change a real unit's oomd preference: `heavy-job oom-avoid` talks to a systemctl that does not exist
 # unless the test brings a fake one.
 os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'systemctl'))
+# No test starts, stops or asks for a unit of the real user manager through any other code either: the `systemd-run` and the
+# `systemctl` found first do nothing (a timer that outlives its test runs the code under test hours later, on the real state).
+_UNITS_DIR = tempfile.mkdtemp(prefix='no-real-units-')
+atexit.register(shutil.rmtree, _UNITS_DIR, True)
+for _name, _code in (('systemd-run', 0), ('systemctl', 1)):
+    with open(os.path.join(_UNITS_DIR, _name), 'w') as _fh:
+        _fh.write(f'#!/bin/sh\nexit {_code}\n')
+    os.chmod(os.path.join(_UNITS_DIR, _name), 0o755)
+os.environ['PATH'] = _UNITS_DIR + os.pathsep + os.environ.get('PATH', os.defpath)
 # And no `--detach` starts a real `systemd --user` unit: the detached runner uses plain setsid unless a test says otherwise.
 os.environ.setdefault('HEAVY_JOB_DETACH_LAUNCHER', 'setsid')
 # No test appends to the machine's real heavy-job history ledger: it points into a throw-away directory that goes away with

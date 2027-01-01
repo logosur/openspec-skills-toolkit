@@ -146,6 +146,8 @@ def _hold_note(found):
 
 
 def _hold_clear():
+    if util.looking():
+        return
     for path in (hold_path(), _release_path()):
         try:
             os.unlink(path)

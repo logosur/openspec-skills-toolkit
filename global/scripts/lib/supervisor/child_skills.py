@@ -445,6 +445,10 @@ def _context(event, text):
     return json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}})
 
 
+# The one command a relayed session runs before anything else, alone: no other command may ride with it.
+ACCEPT = re.compile(r'(?:~|/[\w./-]+)/\.claude/scripts/supervisor-lock handoff --accept [0-9a-f]{32} --session local_[\w-]+')
+
+
 @_fails_open('')
 def gate(payload):
     """What hooks/supervised-skills-gate prints for a PreToolUse or a UserPromptSubmit payload."""
@@ -471,6 +475,8 @@ def gate(payload):
         return ''
     if not isinstance(tool, str) or not (tool in WORK_TOOLS or TERMINAL_TOOL.fullmatch(tool)):
         return ''
+    if tool == 'Bash' and ACCEPT.fullmatch(str((payload.get('tool_input') or {}).get('command') or '').strip()):
+        return ''                          # a relay says who this session is; what it has to load is judged after it
     missing, verdict = pending(payload)
     if not missing:
         return ''

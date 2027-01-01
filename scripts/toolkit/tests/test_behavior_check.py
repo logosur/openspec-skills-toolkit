@@ -319,6 +319,72 @@ class Waivers(Repo):
         self.assertEqual(self.reds(self.check(strict=False)), [])
 
 
+class WaiverAgainstBothBases(Repo):
+    """A removal is compared with a commit, which keeps the order of the registry, and with the record of the last
+    install, which is written sorted. One waiver has to answer to both, whatever the order, and to nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.tests = [f'{self.test_rel}::Probe::test_two', f'{self.test_rel}::Probe::test_inherited']
+        self.assertNotEqual(self.tests, sorted(self.tests))
+        self.target = self.tmp / 'target'
+        bc.record_snapshot(self.target, bc.install_gate(self.target, self.root)[1], 'v1')
+        self.branch()
+        self.registry(self.behaviors(**{'PB-TWO': None}))
+
+    def waiver(self, approved=True, **over):
+        entry = {'id': 'W-1', 'contract': 'probe', 'behavior': 'PB-TWO', 'what': 'behavior', 'reason': 'obsolete',
+                 'order': 'remove it', 'statement': 'PB-TWO holds', 'tests': self.tests, **over}
+        self.write(f'{bc.REGISTRY_REL}/waivers.yaml', json.dumps({'waivers': [entry]}))
+        if approved:
+            code, out = self.cli('approve', 'W-1', '--note', 'remove it', presence=lambda: (True, 1))   # throwaway HOME
+            self.assertEqual(code, 0, out)
+
+    def both(self):
+        return {'commit': self.check(), 'last install': bc.install_gate(self.target, self.root)[0]}
+
+    def assertRefused(self, why):
+        for base, findings in self.both().items():
+            with self.subTest(base=base):
+                reds = self.reds(findings)
+                self.assertEqual(len(reds), 1, reds)
+                self.assertIn(why, reds[0])
+                self.assertFalse([f for f in findings if f.level == 'WAIVED'])
+
+    def test_an_approved_removal_passes_both_whatever_the_order_of_its_tests(self):
+        for tests in (self.tests, sorted(self.tests)):
+            self.waiver(tests=tests)
+            for base, findings in self.both().items():
+                with self.subTest(base=base, tests=tests):
+                    self.assertEqual(self.reds(findings), [])
+                    self.assertEqual([f.behavior for f in findings if f.level == 'WAIVED'], ['PB-TWO'])
+
+    def test_any_other_difference_in_the_tests_is_still_refused(self):
+        two, inherited = self.tests
+        for name, tests in {'one fewer': [two], 'none': [], 'one more': [*self.tests, f'{self.test_rel}::Probe::test_one'],
+                            'one repeated': [two, inherited, two], 'one for another': [two, two],
+                            'not a name': [two, inherited, 7]}.items():
+            with self.subTest(name):
+                self.waiver(tests=tests)
+                self.assertRefused('does not copy the statement and tests')
+
+    def test_another_statement_is_still_refused(self):
+        self.waiver(statement='PB-TWO holds, mostly')
+        self.assertRefused('does not copy the statement and tests')
+
+    def test_without_an_approval_it_is_still_refused(self):
+        self.waiver(approved=False)
+        self.assertRefused('is not approved by the developer')
+
+    def test_the_approval_of_another_text_is_still_refused(self):
+        self.waiver(reason='another reason')
+        self.waiver(approved=False)
+        self.assertRefused('is not approved by the developer')
+        self.waiver(tests=sorted(self.tests))      # the order does not matter to the base; his approval is of one text
+        self.waiver(approved=False)
+        self.assertRefused('is not approved by the developer')
+
+
 class RunAndSelection(Repo):
     def test_a_change_selects_every_contract_whose_paths_tests_or_registry_it_touches(self):
         reg = bc.load_registry(bc.Tree(self.root))

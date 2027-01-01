@@ -516,8 +516,8 @@ class ReviveQuestionTests(ApiErrorBase):
         self.assertIn('QUESTION local_q batches=b1,b2 attempt=1/3', out.stdout)
 
 
-class DeliveryEndToEnd(Base):
-    """The real `resume-approval`, `supervisor-lock revive` and sender gate, from the owed wake to the settled one."""
+class DeliveryWorld(Base):
+    """The real `resume-approval`, `supervisor-lock revive` and sender gate over the throwaway world."""
 
     def setUp(self):
         super().setUp()
@@ -546,6 +546,17 @@ class DeliveryEndToEnd(Base):
                              env=self.env, timeout=120)
         self.assertEqual(0, out.returncode, out.stderr)
         return json.loads(out.stdout)['hookSpecificOutput']['permissionDecision'] if out.stdout.strip() else 'allow'
+
+    def reason(self, target, text, cwd=None):
+        payload = {'tool_name': SEND_TOOL, 'session_id': 'cccccccc-1111-4111-8111-111111111111', 'cwd': cwd or self.config_dir,
+                   'permission_mode': 'bypassPermissions', 'tool_input': {'session_id': target, 'message': text}}
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=self.env, timeout=120)
+        return json.loads(out.stdout)['hookSpecificOutput']['permissionDecisionReason']
+
+
+class DeliveryEndToEnd(DeliveryWorld):
+    """From the owed wake to the settled one."""
 
     def deliver_once(self):
         """The question goes to a questions session that is itself stopped and expensive, exactly once."""
@@ -592,3 +603,59 @@ class DeliveryEndToEnd(Base):
         self.revive('--sent', 'local_q', '--delivery', 'delivered')
         self.assertGreater(self.open_one()[1]['wake']['delivered_at'], before['wake']['delivered_at'])
         self.assertEqual('deny', self.send('local_q', again['message']))
+
+    def test_a_late_notice_of_a_switch_is_told_who_delivers_the_wake_he_approved(self):
+        with open(os.path.join(self.dirs['config'], 'supervision.json'), 'w') as fh:
+            json.dump({'message_exceptions': ['supervisor_revive', 'account_switch']}, fh)
+        with open(os.path.join(self.dirs['acct'], 'event.json'), 'w') as fh:   # the session that claimed it has finished
+            json.dump({'at': NOW - 900, 'from': ['a', 'b'], 'to': ['c', 'd'], 'sessions': [], 'claimed_by': 'x',
+                       'claimed_at': NOW - 800, 'done': True}, fh)
+        text = '[cambio de cuenta] sigue con tu trabajo.'
+        target = self.waiting('proj-a', 'cli-a1', text=text)
+        other = self.waiting('proj-b', 'cli-b1', text=text)
+        batches.sync(now=NOW)
+        bid = next(b for b, row in batches.open_batches().items() if target in row['targets'])
+        self.assertEqual([target], batches.answer(bid, approve=[target], now=NOW)['approved'])
+        said = self.reason(target, text)
+        for words in ('su visto bueno', 'reanimar-supervisoras', 'cada 15 min'):
+            self.assertIn(words, said)
+        waits = self.reason(other, text)
+        self.assertNotIn('reanimar-supervisoras', waits, 'nobody promised to deliver one he has not approved')
+        (planned,) = json.loads(self.revive('--json'))['targets']
+        self.assertEqual((target, 'approved'), (planned['session_id'], planned['reason']), 'the refusal used nothing up')
+        self.assertEqual('allow', self.send(target, planned['message']))
+
+    def test_two_questions_in_every_pass_never_use_up_nor_hold_back_the_wake_he_approved(self):
+        """A supervisor he approved goes idle before the next pass, its lock already has a plan that waits, and two questions
+        are owed in the same pass with a cap of two."""
+        with open(os.path.join(self.dirs['config'], 'supervision.json'), 'w') as fh:
+            json.dump({'message_exceptions': ['supervisor_revive'], 'revive_max_per_pass': 2}, fh)
+        target = self.seed_stopped('cli-sup', 300000, model='claude-opus-5-5', at=NOW - 50 * 60, host='local_sup',
+                                   cwd=self.project('proj-s'))
+        with open(os.path.join(self.dirs['acct'], 'event.json'), 'w') as fh:
+            json.dump({'at': NOW - 40 * 60, 'from': ['a', 'b'], 'to': ['c', 'd'], 'sessions': [], 'done': True}, fh)
+        os.makedirs(os.path.join(self.dirs['locks'], 'locks'), exist_ok=True)
+        with open(os.path.join(self.dirs['locks'], 'locks', 'proj-s.json'), 'w') as fh:
+            json.dump({'key': 'proj-s', 'project': 'proj-s', 'checkout': self.project('proj-s'), 'session_id': 'local_sup',
+                       'state': 'running', 'heartbeat': '2026-12-01T00:00:00+00:00', 'started': '2026-12-01T00:00:00+00:00'}, fh)
+        self.env['RESUME_APPROVAL_NOW'] = str(NOW)
+        ledger.record_decision(target, 'approve', at=NOW, text='sigue', estimate={'tokens': 300000})
+        for project in ('proj-a', 'proj-b'):
+            self.questions_session('local_q' + project[-1], project)
+            self.waiting(project, 'cli-' + project[-1] + '1')
+        batches.sync(now=NOW)
+        first = json.loads(self.revive('--json'))
+        self.assertIn(target, [t['session_id'] for t in first['targets']])
+        self.assertEqual(2, len(first['targets']))
+        # the task planned it and sent nothing; past the spacing, now idle as well, it is still owed
+        path = self.env['CROSS_PROJECT_GATE_REVIVE']
+        with open(path) as fh:
+            plans = {k: dict(v, planned_at=(v.get('planned_at') or 0) - 3600) for k, v in json.load(fh).items()}
+        with open(path, 'w') as fh:
+            json.dump(plans, fh)
+        self.env['RESUME_APPROVAL_NOW'] = os.environ['RESUME_APPROVAL_NOW'] = str(NOW + 16 * 60)
+        self.addCleanup(os.environ.pop, 'RESUME_APPROVAL_NOW', None)
+        again = json.loads(self.revive('--json'))
+        (plan,) = [t for t in again['targets'] if t['session_id'] == target]
+        self.env['CROSS_PROJECT_GATE_LOCKS'] = os.path.join(self.dirs['locks'], 'locks')
+        self.assertEqual('allow', self.send(target, plan['message']))

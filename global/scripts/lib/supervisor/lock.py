@@ -427,7 +427,7 @@ def beat_hints(project, owner, args):
     hint = reports_hint(owner)
     if hint:
         print(hint, file=sys.stderr)
-    askdue_hint(project)
+    askdue_hint(project, owner)
     rename_hint(owner)
     actions_hint(owner)
     recycle_hint(owner, args.session)
@@ -494,14 +494,15 @@ def generate_reports(owner):
         pass
 
 
-def askdue_hint(project):
-    """The ASKDUE line on stderr when the project's partial batch of blocking questions may be sent now (ask-queue
-    decides). Every beat, like the NOMAILBOX hint: it costs no wake. Only reads; a failure prints nothing."""
+def askdue_hint(project, owner):
+    """The ASKDUE lines on stderr: a question that waits for a fresh questions session (`askdue.long_questions`), and the
+    project's partial batch of blocking questions when it may be sent now (ask-queue decides). Every beat, like the NOMAILBOX hint: it
+    costs no wake. Only reads; a failure prints nothing."""
     try:
         from . import askdue  # lazily: askdue imports cloud, which imports this module
-        line = askdue.askdue_line(project)
-        if line:
-            print(line, file=sys.stderr)
+        for line in [text for _, text in askdue.long_questions(owner)] + [askdue.askdue_line(project)]:
+            if line:
+                print(line, file=sys.stderr)
     except Exception:
         pass
 
@@ -765,6 +766,12 @@ def all_lock_files():
     store = Store()
     return [lock for lock in (store.read(os.path.basename(path)[:-5])
                               for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))) if isinstance(lock, dict)]
+
+
+def damaged_lock_files():
+    """The names of the lock files that exist and cannot be read: who supervises those projects is not known."""
+    return [os.path.basename(path) for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))
+            if not isinstance(util.read_json(path, None), dict) and os.path.exists(path)]
 
 
 def lock_containing(cwd, locks, session=None):
