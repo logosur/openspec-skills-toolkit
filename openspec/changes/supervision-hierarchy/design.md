@@ -217,12 +217,12 @@ Reading, messages, supervision commands, its registry, the queue, `git fetch`, i
 | Any other way to move the main branch | Denied when it moves it, counted otherwise | `git pull <branch>`, `am`, `apply`, `revert`, `reset --hard`, `update-ref`, `branch -f`, by the branch named or checked out. A pull from the branch's own upstream is counted: it brings what is already published |
 | Push to the main branch | Denied | The reference written, or the branch checked out when none is; a tag too |
 | Merge of a pull request | Denied | `gh pr merge` and its form with `gh api` |
-| Launch of a workflow | Denied | `gh workflow run`, `gh run rerun`, `actions-launch` without `--check` |
+| Launch of a workflow | Denied | `gh workflow run`, `gh run rerun`, `actions-launch` without `--dry-run`: its `--check CMD` is the rehearsal it runs before launching |
 | Release | Denied | `gh release create`, `upload`, `edit` or `delete`; publishing a package or an app |
 | Deployment | Denied | `deploy_commands` of the project, added to the built-in list |
 | Installation | Denied | The installer of the toolkit, of plugins and of packages of the machine |
 | Shell script run from a file (`bash x.sh`, `./x.sh`) | As the certain command it runs; counted as `script` if it has none | The commands that `shell_writes` reads in it, not comments nor quoted text |
-| Command installed in the scripts folder of the machine | By its name and arguments | Never by its text: `actions-launch --check` passes |
+| Command installed in the scripts folder of the machine | By its name and arguments | Never by its text: `actions-launch --dry-run` passes |
 | A wrapper (`heavy-job run --`, `flock`, `timeout`) | As the command behind it | It is taken off before judging |
 | Program in another language (`python3 x.py`), script that cannot be read | Counted as `script` | The sign its text shows |
 | Inline program, command that cannot be parsed | Counted | `-c`, `<<`, `eval`; `shell_writes` has to say «could not read» (F35) |

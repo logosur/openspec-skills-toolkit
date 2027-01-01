@@ -107,7 +107,7 @@ the change, or it does not prove the requirement.
 - Every present test of `closing`, `session_roles`, `usage_role`, `shell_writes` and `integration`.
 - `python3 global/scripts/cloud-tests status` and `python3 global/scripts/routines list` in the root with `deny`: their texts
   have `git push`, in their own tests and in a list of permissions, and they run none.
-- The installed `actions-launch --check`, and `git pull` from the branch's own upstream.
+- The installed `actions-launch --dry-run`, and `git pull` from the branch's own upstream.
 - A carrier that integrates in the main checkout, runs the installer or writes in its temporary folder.
 - Inline programs, commits, suites and work branches of the root: counted, never denied in this delivery.
 

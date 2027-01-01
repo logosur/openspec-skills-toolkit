@@ -43,7 +43,7 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
 - **THEN** each is denied by the built-in list
 
 #### Scenario: The root audits
-- **WHEN** the root runs `git fetch`, `git log`, `supervisor-lock sessions`, `gh run list`, `actions-launch --check`, reads
+- **WHEN** the root runs `git fetch`, `git log`, `supervisor-lock sessions`, `gh run list`, `actions-launch --dry-run`, reads
   a file, or writes its registry, its session's temporary folder, its memory or a folder of `root_write_dirs`
 - **THEN** nothing is denied
 
@@ -89,7 +89,7 @@ main branch SHALL be a certain case; on another branch, or a pull from its own u
 - **THEN** both pass and are counted as `script`, with the sign «push»
 
 #### Scenario: An installed command
-- **WHEN** the root runs the installed `actions-launch --check`, and then the same command without `--check`
+- **WHEN** the root runs the installed `actions-launch --dry-run`, and then the same command without `--dry-run`, with `--check` or not
 - **THEN** the first passes without being counted, and the second is a certain case
 
 #### Scenario: Behind a wrapper
