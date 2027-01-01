@@ -251,26 +251,32 @@ def saving_of(role, ctx, reloaded=None):
 
 # ---------------------------------------------------------------------------------------------------------- blockers
 
-def git_blocker(lock):
-    """True when a merge, rebase, cherry-pick or revert is in progress in any checkout of the project."""
-    root = lock.get('checkout')
-    if not root:
-        return False
+def open_git(root):
+    """{checkout: [names of git's state files]} of every checkout of the repository at `root` that has a merge, rebase,
+    cherry-pick or revert in progress; None when its checkouts cannot be listed."""
+    if not root or not os.path.isdir(root):
+        return None
     try:
         listing = subprocess.run(['git', '-C', root, 'worktree', 'list', '--porcelain'], capture_output=True, text=True,
                                  timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
-        return False
-    paths = [line[9:] for line in listing.splitlines() if line.startswith('worktree ')] or [root]
-    for path in paths:
+        return None
+    found = {}
+    for path in [line[9:] for line in listing.splitlines() if line.startswith('worktree ')] or [root]:
         try:
             gitdir = subprocess.run(['git', '-C', path, 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True,
                                     timeout=10).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             continue
-        if gitdir and any(os.path.exists(os.path.join(gitdir, name)) for name in GIT_STATE):
-            return True
-    return False
+        names = [name for name in GIT_STATE if gitdir and os.path.exists(os.path.join(gitdir, name))]
+        if names:
+            found[os.path.realpath(path)] = names
+    return found
+
+
+def git_blocker(lock):
+    """True when a merge, rebase, cherry-pick or revert is in progress in any checkout of the project."""
+    return bool(open_git(lock.get('checkout')))
 
 
 def flight_rows(lock):
