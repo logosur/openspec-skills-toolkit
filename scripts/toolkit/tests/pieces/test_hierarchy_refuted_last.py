@@ -121,9 +121,9 @@ cli.main()
 """
 
     def start(self, extra='', timeout=3, **output):
-        return subprocess.Popen([sys.executable, '-c', self.RUN, str(REPO_ROOT / 'global/scripts/lib'), extra, 'wait',
-                                 '--dir', self.project, '--owner', 'cli-root', '--timeout', str(timeout), '--interval', '0.5'], env=self.env, text=True,
-                                **{'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE, **output})
+        command = [sys.executable, '-c', self.RUN, str(REPO_ROOT / 'global/scripts/lib'), extra, 'wait', '--dir', self.project,
+                   '--owner', 'cli-root', '--timeout', str(timeout), '--interval', '0.5']
+        return subprocess.Popen(command, env=self.env, text=True, **{'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE, **output})
 
     def wait(self, extra='', **output):
         done = self.start(extra, **output)
