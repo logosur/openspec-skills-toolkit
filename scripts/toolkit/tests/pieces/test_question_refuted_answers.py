@@ -53,7 +53,8 @@ class LastWordTest(recovered.RecoveredBase):
         self.assertEqual(self.stored()['answer'], 'Do not publish it')
 
     def test_his_last_dialog_wins_over_the_former_one(self):        # holds
-        self.left(*self.dialog((Q, 'Yes'), ids=(self.item,), minutes=60), *self.dialog((Q, 'No'), ids=(self.item,), minutes=30, tid='toolu_e'))
+        self.left(*self.dialog((Q, 'Yes'), ids=(self.item,), minutes=60),
+                  *self.dialog((Q, 'No'), ids=(self.item,), minutes=30, tid='toolu_e'))
         self.due()
         self.assertEqual(self.stored()['answer'], 'No')
 
@@ -69,7 +70,8 @@ class NotMarkedTest(refuted.RefuteBase):
     def other(self):
         """What another session gets when it opens the same dialog."""
         self.talk(self.typed('sigue', 1), session='cli-other')
-        args = {'questions': [{'question': self.question + refuted.MEANWHILE, 'options': []}], 'metadata': {'source': f'ask-queue:{self.item_id}'}}
+        args = {'questions': [{'question': self.question + refuted.MEANWHILE, 'options': []}],
+                'metadata': {'source': f'ask-queue:{self.item_id}'}}
         event = {**json.loads(self.event('AskUserQuestion', args)), 'session_id': 'cli-other',
                  'transcript_path': os.path.join(self.transcripts, 'any', 'cli-other.jsonl')}
         out = self.run_raw(json.dumps(event))
