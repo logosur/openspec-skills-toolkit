@@ -195,6 +195,20 @@ class OnlyTheMachineWrites(Machine):
         self.assertIn('TOLD account:damaged', r.stdout, 'the machine still tells him')
         self.assertIn('event.json.damaged', self.everything())
 
+    def test_status_reads_and_says_that_it_is_a_rehearsal(self):
+        with open(self.event, 'w') as fh:
+            json.dump({'id': '1', 'at': time.time() - 60, 'not_before': time.time() + 3600, 'limit_what': 'five_hour', 'from': ['a', 'o'],
+                       'to': ['b', 'o'], 'woken': [], 'sessions': [
+                           {'sessionId': 'local_x', 'cliSessionId': 'cli_x', 'title': 'Its title', 'kind': 'soft'}]}, fh)
+        self.before = self.everything()
+        status = "switch.usage = lambda *a, **k: print('ASKED'); print('ends', switch.cmd_status(None))"
+        r = self.look(status, SUPERVISOR_LOCK_HOME=os.path.join(self.tmp, 'trial'))
+        self.assertEqual((0, '', self.before), (r.returncode, r.stderr, self.everything()))
+        for said in ('Ensayo', 'SUPERVISOR_LOCK_HOME', 'Último cambio', 'Its title', 'sin comprobar', 'ends 0'):
+            self.assertIn(said, r.stdout)
+        self.assertNotIn('ASKED', r.stdout)
+        self.assertNotIn('Ensayo', self.look(status).stdout, 'the machine')
+
     def test_the_command_says_it_without_a_trace(self):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(OWN)}
         r = subprocess.run([sys.executable, SCRIPT, 'release', '--session', 'x'], capture_output=True, text=True, timeout=60,

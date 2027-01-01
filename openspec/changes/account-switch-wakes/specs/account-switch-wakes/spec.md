@@ -469,8 +469,10 @@ approval, so a forged record is not defended against. It can only ever wake a se
 
 ### Requirement: Only the machine writes its own switch
 One function SHALL say where the state of the switch is, for whoever reads or writes it. A process SHALL write nothing in the folder
-of the machine when the supervisor locks, the conversations, the app's sessions or the home that it uses are not the machine's, or
-when it runs inside a test. It SHALL say so once on its error output, with the reason and how to name a folder of its own, and it
+of the machine, by whatever name it reaches it, when the home that it uses or any place where it finds its data (locks,
+conversations, the app's sessions, log and settings, the login, the approvals) is not the machine's, or when it runs inside a
+test. A variable that says where such data is SHALL be in the list of those places. `account-switch status` SHALL still read the
+record there, say that it is a rehearsal, and check nothing. It SHALL say so once on its error output, with the reason and how to name a folder of its own, and it
 SHALL NOT mark a damaged record either, because the notice to the owner goes with that mark. A process that names its own folder
 SHALL write there. What the gates read SHALL NOT depend on any of this, so nothing passes them that did not pass before.
 When the library that reads the switch is missing, damaged or of another version, each control SHALL answer as strictly as it does
@@ -483,6 +485,14 @@ usual place for when the library is missing, because without it it would hold le
 - **GIVEN** a switch on record and a process with `SUPERVISOR_LOCK_HOME` in another folder and no `ACCOUNT_SWITCH_STATE`
 - **WHEN** it runs the watchdog with `--notify`
 - **THEN** no file of the machine's switch changes, the owner is told nothing, and the process says why
+
+#### Scenario: The status of a rehearsal
+- **WHEN** `account-switch status` runs with other locks and no `ACCOUNT_SWITCH_STATE`
+- **THEN** it ends with 0, shows the switch on record and says that it is a rehearsal, and it neither writes nor asks the account
+
+#### Scenario: Another home that is a link to the real one
+- **WHEN** a process with another `HOME` whose `.claude` is a link to the machine's would write
+- **THEN** it writes nothing and says that its home is not the one of this user
 
 #### Scenario: A test with the real home
 - **WHEN** a test run, or a process it started, would write with no variable set

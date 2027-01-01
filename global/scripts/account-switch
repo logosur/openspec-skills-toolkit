@@ -4216,7 +4216,10 @@ def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
 
 
 def cmd_status(args):
-    state, event = load(STATE, {}), refreshed_event()
+    rehearsal = switch_event.refusal(STATE_DIR)      # a process that may not write here still reads, asks nobody and says so
+    state, event = load(STATE, {}), load(EVENT, None) if rehearsal else refreshed_event()
+    if rehearsal:
+        print(f"Ensayo, no el estado de esta máquina: se lee su registro y no se anota ni se comprueba nada ({rehearsal}).")
     print(f"App: cuenta {state.get('account')} · organización {state.get('org')}")
     if damage_words():
         print(damage_words())
@@ -4241,7 +4244,7 @@ def cmd_status(args):
                   + ("" if revive_armed(event) else "; pero esa tarea no está activa en esta cuenta: "
                      "habrá que avisarle a él"))
     if (event.get("not_before") or 0) > now():
-        outcome = recheck_limit(event["id"], force=True)
+        outcome = "unknown" if rehearsal else recheck_limit(event["id"], force=True)
         event = load(EVENT, None) or event
         if outcome == "lifted":
             print("Cuenta nueva: el límite anotado ya no rige; el uso real de la cuenta tiene margen (comprobado ahora)")

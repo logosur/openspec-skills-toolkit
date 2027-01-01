@@ -787,6 +787,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_another_home_that_links_to_the_folder_of_the_machine
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_every_way_to_write
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_a_damage_is_left_for_who_may_mark_it
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_status_reads_and_says_that_it_is_a_rehearsal
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::ATestRun::test_the_real_home_and_no_variable
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OneFolder::test_everybody_reads_the_same_record_as_before
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OneFolder::test_no_other_file_works_it_out
