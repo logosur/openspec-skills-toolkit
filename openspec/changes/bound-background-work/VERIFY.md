@@ -133,7 +133,7 @@ ten pass and one is an expected failure; the 14 tests of `test_background_total`
 | a reader of `deploy.log` | the same | the same (R16.42) |
 | ten passes that exit with 1 and the same last line | told to be cut at 360 | the same: expected failure, W-61 |
 
-It attacked the corrected tip `604e6765` again (`test_background_refuted_joined`, 13 tests, one of them an expected failure, W-56). Two failed there and pass now: a signer that
+It attacked the corrected tip `604e6765` again (`test_background_refuted_joined`, 12 tests, one of them an expected failure, W-56). Two failed there and pass now: a signer that
 waited for the table while the records of another were read was refused and told to stop the work; and the end of the turn said only to cut a deploy that nothing names.
 
 One expected value changed in `UnderWayTest`: a test whose name speaks of a deploy, and `node deployment_notes.js`, were told only to be cut; now to look first and then cut

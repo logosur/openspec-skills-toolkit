@@ -117,8 +117,8 @@ def used_orders():
 
 
 def order(args, written, used, since):
-    """(the message of the owner that `--order` names among those `written` and not `used`, '') or (None, why not). What it means is not judged here: it is kept
-    whole, it gives one hour and no more, and the periodic report shows it."""
+    """(the message of the owner that `--order` names among those `written` and not `used`, '') or (None, why not). What it means
+    is not judged here: it is kept whole, it gives one hour and no more, and the periodic report shows it."""
     known = [m for m in written
              if m['id'] not in used
              and not any(m['text'] == u.get('text') and abs(m['at'] - u['at']) <= SAME_S for u in used.values())]
