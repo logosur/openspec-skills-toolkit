@@ -1006,6 +1006,18 @@ def live_process(sid, rows=None):
         return None
 
 
+def dead_process(sid):
+    """True only when the registry of the CLI can be read, lists sessions, and this one has no process."""
+    try:
+        if SUPERVISOR_LIB not in sys.path:
+            sys.path.insert(0, SUPERVISOR_LIB)
+        from supervisor import cold_wake
+        rows = list(cold_wake.registry_rows())
+    except Exception:
+        return False
+    return bool(rows) and live_process(sid, rows) is False
+
+
 def record_elsewhere(sid):
     """The app's record of a session in any account, newest first, for one the new account lacks or cannot read; {} without one."""
     found = [(rec.get("lastActivityAt") or 0, rec) for path in glob.glob(os.path.join(APP_SESSIONS, "*", "*", sid + ".json"))
@@ -1533,7 +1545,8 @@ def destination_quota(event):
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
     low_cap, pct = is_low_cap_plan(plan), used("five_hour")
     if pct is None:
-        windowless = not low_cap and data.get("five_hour") is None and any(used(k) is not None for k in data if k.startswith("seven_day"))
+        # whatever `low_cap_plans` says of its name: the waves exist for the 5-hour window, and this account has none
+        windowless = data.get("five_hour") is None and any(used(k) is not None for k in data if k.startswith("seven_day"))
         return Quota(not windowless, plan, None, True, windowless, usage_spent(data))
     return Quota(low_cap, plan, pct, True, False, usage_spent(data))
 
@@ -1811,7 +1824,8 @@ def admit_resume_plan(event, approvals=None):
     wave = int(adm.get("wave") or 0)
     wave_at = float(adm.get("wave_at") or 0)
     stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
-    wave_max = int(RESUME_ADMISSION["first_wave_max"])
+    # without a 5-hour window to spare they all go at once, and only the memory of the machine spaces them
+    wave_max = len(waved) if quota.no_five_hour else int(RESUME_ADMISSION["first_wave_max"])
     wave_every = float(RESUME_ADMISSION["wave_every_min"]) * 60
     t = now()
     admitted = [i for i in adm.get("admitted") or [] if i not in (adm.get("let_through") or [])]
@@ -2592,7 +2606,8 @@ def hollow_claim(event):
     if not owner or now() - claimed_at < HOLLOW_CLAIM:
         return False
     if claim_start(event) > claimed_at:
-        return False   # only `mine` renews a claim, so its session is working: it waits for memory (D7)
+        # only the claimant's own commands renew a claim, so its session is working (D7), unless it died between two waves
+        return now() - claim_start(event) >= HOLLOW_CLAIM and dead_process(owner)
     try:
         return not ran_turn_since(cli_of(owner), claimed_at)
     except Exception:
@@ -2807,7 +2822,7 @@ def send_blocks(sessions):
 REMOTE_LOOP = ("ejecuta `~/.claude/scripts/account-switch remote-check` y haz lo que diga hasta que no liste ninguna que "
                "activar (también las que acabas de reanudar). Después ejecuta `~/.claude/scripts/account-switch remote-next` hasta que empiece por NONE: con SEND, envía con "
                "mcp__ccd_session_mgmt__send_message a cada sesión que liste exactamente su texto; con MINE, haz antes lo que dice; con WAIT, vuelve a "
-               "ejecutarlo (espera dentro, unos minutos como mucho).")
+               "ejecutarlo todas las veces que haga falta (espera dentro; con varias olas puede pasar de una hora).")
 
 
 def steps(event, scheduled=False):
@@ -3187,7 +3202,7 @@ def _remote_look(caller, own):
             return "no", "no hay ningún cambio de cuenta en curso", None
         if not holds_claim(event, caller):
             return "no", "este cambio de cuenta lo lleva otra sesión", None
-        changed, held = False, False
+        changed, held, wave = False, False, None
         left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
         if "admission" in event and (left or spent_words(event)):
             could = {s["sessionId"] for s in left if not s.get("resume_deferred")}
@@ -3198,6 +3213,9 @@ def _remote_look(caller, own):
             owners = lock_owners()
             held = any(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "memoria")
                        and (s["sessionId"] in owners or s.get("kind") == "watcher") for s in left)
+            wave = next_wave(event, left)
+            if wave:      # its claimant works until the last wave: nobody else may take the switch meanwhile
+                event["claim_renewed_at"], changed = now(), True
         changed = refresh_remote(event, own) or changed
         for row in remote_queue(event):
             if settled(row, event["at"]):
@@ -3210,7 +3228,11 @@ def _remote_look(caller, own):
             changed = True
         queue = remote_queue(event)
         # bounded by its own time and by the claim: past the claim window the message gate refuses the texts
-        deadline = min(event.get("remote_loop_at", now()) + REMOTE["loop_min"] * 60, (event.get("claimed_at") or 0) + CLAIM_WINDOW)
+        deadline = min(event.get("remote_loop_at", now()) + REMOTE["loop_min"] * 60, claim_start(event) + CLAIM_WINDOW)
+        if wave and (held or not queue):
+            event.pop("remote_loop_at", None)      # the time of the notices counts from the last wave
+            save(EVENT, event)
+            return "wait", wave, event
         if queue and held:
             if now() >= deadline:      # the loop ends, and these notices wait for the next claim, after the supervisors
                 event.pop("remote_loop_at", None)
@@ -3238,6 +3260,15 @@ def _remote_look(caller, own):
         if 0 <= now() - refused < window:   # heavy-job said WAIT in this window: the next pass asks again
             return "wait", refused + window, event
         return "take", queue[:room], event
+
+
+def next_wave(event, left):
+    """When the next of `left` can go without anything but time: the next wave, or the next look at the memory budget. None when
+    nothing waits for that: not for the use of the account, which may take hours, nor for his yes. The rescue follows those."""
+    adm, why = event.get("admission") or {}, {s.get("resume_why") for s in left if s.get("resume_deferred")}
+    if "cupo" in why and not adm.get("pct_blocked"):
+        return max(now() + 1, (adm.get("wave_at") or 0) + RESUME_ADMISSION["wave_every_min"] * 60)
+    return now() + REMOTE["pass_min"] * 60 if "memoria" in why else None
 
 
 def remote_counts(event):
@@ -3328,8 +3359,9 @@ def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
               "`~/.claude/scripts/account-switch mine`, envía lo que liste y después vuelve a ejecutar "
               "`~/.claude/scripts/account-switch remote-next`.")
     elif status == "wait":
-        print("WAIT: todavía no toca otro aviso (cupo de avisos o memoria); vuelve a ejecutar "
-              "`~/.claude/scripts/account-switch remote-next`.")
+        print("WAIT: todavía no toca (la siguiente ola de sesiones paradas, el cupo de avisos o la memoria); vuelve a ejecutar "
+              "`~/.claude/scripts/account-switch remote-next`, todas las veces que haga falta: entre ola y ola pasan "
+              f"{RESUME_ADMISSION['wave_every_min']:g} minutos.")
     elif status == "none":
         print(f"NONE: no queda ninguna por avisar ({counts_words(counts or {})}).")
     else:
