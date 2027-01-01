@@ -81,6 +81,13 @@ def new_owner(project, args, **extra):
     return owner
 
 
+def stamp_host(owner):
+    """Name the machine the lock's owner works on now: a supervision can move to another one, and `app-relaunch` ignores
+    the locks that name another host. Only for the owner's own resume and heartbeats; a standby machine writes none."""
+    if not providers.machine_standby():
+        owner['host'] = socket.gethostname()
+
+
 def status_word(owner):
     return 'STALE' if is_stale(owner) else 'HELD'
 
@@ -192,6 +199,7 @@ def cmd_acquire(args):
             return 0
         if owner.get('session_id') == args.session:
             owner.update(state='running', heartbeat=util.now_iso())
+            stamp_host(owner)
             clear_pause(owner)
             if args.title:
                 owner['title'] = args.title
@@ -317,6 +325,7 @@ def cmd_beat(args):
         if owner is None or owner.get('session_id') != args.session:
             return not_owner(project['key'])
         owner['heartbeat'] = util.now_iso()
+        stamp_host(owner)
         if getattr(args, 'no_work', None):
             why = ' '.join(args.no_work.split())
             order = owner.pop('guard_order', None)
@@ -402,6 +411,12 @@ def cmd_beat(args):
         for role in refused_helpers:
             print(HELPER_REFUSAL[role].format(key=project['key'], sid=wanted[role]), file=sys.stderr)
         return HELPER_REFUSED
+    return beat_hints(project, owner, args)
+
+
+def beat_hints(project, owner, args):
+    if getattr(args, 'beat_notice', None):
+        args.beat_notice(owner)
     from . import closing   # lazily: closing imports this module
     hint = closing.leftover_hint(owner)
     if hint:
@@ -726,6 +741,7 @@ def beat_owner(project, owner_id):
             owner = store.read(project['key'])
             if owner is not None and owner.get('session_id') == owner_id:
                 owner['heartbeat'] = util.now_iso()
+                stamp_host(owner)
                 store.write(project['key'], owner)
     except OSError:
         pass

@@ -1,0 +1,52 @@
+contract: proof-controls
+summary: Permanent acceptance checks for proof controls.
+paths:
+- scripts/toolkit/behavior_check.py
+- scripts/toolkit/proof_controls.py
+- scripts/toolkit/efficiency.py
+- scripts/toolkit/behaviors/**
+- scripts/toolkit/cli.py
+behaviors:
+- id: PC-ORDER
+  statement: The promise and its test triggers survive edits.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#PC-ORDER
+  tests:
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_an_id_cannot_silently_mean_the_opposite
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_a_contract_cannot_stop_running_for_its_original_paths
+- id: PC-WITNESS
+  statement: A changed test oracle cannot validate its own replacement.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#PC-WITNESS
+  tests:
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_equal_assertion_counts_do_not_allow_reversing_the_expected_answer
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_unrelated_edits_and_additional_coverage_are_allowed
+- id: PC-SOURCE
+  statement: Trace each protected case to one public requirement.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#PC-SOURCE
+  tests:
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_source_edits_and_removal_are_detected
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_missing_duplicate_or_outside_sources_never_count
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_the_source_alone_selects_its_contract
+- id: PC-STATE
+  statement: Unreadable evidence cannot reset the installation baseline.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#PC-STATE
+  tests:
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_a_broken_snapshot_is_not_a_first_install
+- id: PC-LAYERS
+  statement: Keep checks independent from session infrastructure.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#PC-LAYERS
+  tests:
+  - scripts/toolkit/tests/test_efficiency_evidence.py::EfficiencyTests::test_checks_are_independent_of_runtime_adapters
+- id: PC-DELTA
+  statement: Only comparable, successful runs can support a claim of fewer tokens.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#PC-DELTA
+  tests:
+  - scripts/toolkit/tests/test_efficiency_evidence.py::EfficiencyTests::test_main_calls_alone_cannot_show_a_saving
+  - scripts/toolkit/tests/test_efficiency_evidence.py::EfficiencyTests::test_missing_or_unrelated_data_never_proves_savings
+  - scripts/toolkit/tests/test_efficiency_evidence.py::EfficiencyTests::test_comparison_exit_distinguishes_saving_regression_and_unknown
+  - scripts/toolkit/tests/test_proof_controls.py::ProofTests::test_claims_without_a_comparable_reduction_fail_automatically

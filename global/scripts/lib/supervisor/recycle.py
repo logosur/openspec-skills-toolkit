@@ -480,6 +480,15 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
 NO_DATA_SHOWN = ('unreadable', 'budget')   # the reasons of «no data» that the text report prints (D15.22)
 
 
+def hold_reason(due, role, sid, lock, facts, record, now, caller, look, needs_handoff):
+    held, held_why = first_blocker(role, sid, lock, facts, record, now, caller) if due else None, None
+    if due and held is None and needs_handoff:
+        held, held_why = 'handoff', 'Relevo en Sonnet pendiente. Conserva el hilo original.'
+    if due and held is None and role == 'supervisor':   # B14, B15: what the developer has not seen
+        held, held_why = recycle_unseen.hold(lock, sid, facts["path"], facts["marker"], now, **(look or {})) or (None, None)
+    return held, held_why
+
+
 def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None, only=None, look=None):
     """One row per enabled-role session of the lock (of `only`, when given: the Stop hook's own session, with no census
     and no stored row). Never raises: a session that cannot be read is not due, and its row says why (`no_data`).
@@ -488,6 +497,8 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
     sessions, records = lock_sessions(lock, only)
     census_rows = rows_by_id(project) if project and only is None else {}
     out = []
+    import resume_cost
+    resume_config = resume_cost.load()
     with state_locked() as data:
         entry = observe_lock(data, lock, now)
         for role, sid in sessions:
@@ -517,9 +528,8 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
             # a helper that still owes nothing but its role text is not recycled again: what is read is its old transcript
             due = bool(fired) and saving is not None and saving >= min_saving and not failed and not text_due
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
-            held, held_why = first_blocker(role, sid, lock, facts, record, now, caller) if due else None, None
-            if due and held is None and role == 'supervisor':   # B14, B15: what the developer has not seen
-                held, held_why = recycle_unseen.hold(lock, sid, path, marker, now, **(look or {})) or (None, None)
+            handoff_due = resume_cost.needs_fresh(ctx, resume_config)
+            held, held_why = hold_reason(due, role, sid, lock, facts, record, now, caller, look, handoff_due)
             ceiling = c['max_context_tokens']
             row = {'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
                    'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
