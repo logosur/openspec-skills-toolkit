@@ -55,7 +55,8 @@ que el equipo se queda sin memoria.
   quedarse corta. Lo demás (memoria, disco, E/S, CPU y turno) sigue igual, y si vuelve a trabajar, o se baja el ajuste, no se
   para a nadie: espera el siguiente.
 - `tsc`, eslint, ruff y similares son ligeros: no hace falta envolverlos. phpstan y psalm no, porque usan todos los
-  núcleos.
+  núcleos: se lanzan con `heavy-job run --kind lint`, en los huecos del resto, y ahí esperan si la CPU está saturada. Con 5
+  ficheros `.php` o menos, `--debug` o `--threads=1` son ligeros.
 - Si hay que esperar, se lanza en segundo plano y mientras se hace trabajo ligero. Existen `--max-wait N`, `--no-wait`
   (sale con 75) y `--weight N`; `--weight 1` no sirve para colarse.
 - **Un test corto, por el carril corto:** un test concreto que tarda menos de 5 min se lanza con `heavy-job run --short
@@ -138,7 +139,8 @@ que el equipo se queda sin memoria.
   compilar y tests esperan mientras la CPU pasa del límite. A los `admission_cpu_escape_after_min` (20) entra uno si
   los trabajos en marcha usan entre todos menos del `admission_cpu_escape_jobs_max_pct` (25 %) de la máquina: entonces la
   carga no es suya y esperarlos no la baja (`cpu_escape` en el registro; 0: solo si no corre ninguno). El que no se puede
-  medir cuenta como ocupado. El carril corto y el resto no esperan por ella. Las dos salidas de emergencia son para quien
+  medir cuenta como ocupado. El carril corto y el resto no esperan por ella,
+  salvo phpstan y psalm; los ligeros de detrás los adelantan. Las dos salidas de emergencia son para quien
   espera en la cola: un intento con `--no-wait` no entra por ellas.
 - **Un solo escaneo para todos:** los que esperan comparten el escaneo de procesos durante `scan_share_s` (15 s; 0:
   apagado); el que va a empezar siempre vuelve a mirar.

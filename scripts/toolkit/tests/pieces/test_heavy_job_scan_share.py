@@ -117,6 +117,19 @@ class CpuAdmissionTest(IoCase):
         done = self.run_job()
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_static_analysis_waits_in_the_rest_lane_and_the_light_ones_go_past_it(self):
+        self.env['HEAVY_JOB_LIGHT_SLOTS'] = '2'
+        self.config_piece(admission_cpu_some_max_pct=50)
+        self.set_cpu(80)
+        os.makedirs(os.path.join(self.work, 'vendor/bin'))
+        analysis = self.spawn('run', '--kind', 'lint', '--label', 'analysis', '--', self.script('vendor/bin/phpstan'), 'analyse')
+        self.wait_for(lambda: (self.tickets('light').get(analysis.pid) or {}).get('reason') == 'cpu-pressure', 'the analysis')
+        done = self.run_job(kind='lint')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(analysis.poll())
+        self.set_cpu(20)
+        self.assertEqual(analysis.wait(30), 0)
+
     def test_off_by_default_and_without_a_reading(self):
         self.set_cpu(99)
         self.assertEqual(self.run_job().returncode, 0)
