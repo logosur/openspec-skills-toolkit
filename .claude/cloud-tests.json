@@ -69,7 +69,7 @@
     "tests": [
       "scripts/toolkit/tests/**/test_*.py"
     ],
-    "run": "python3 -m unittest {tests}",
+    "run": "python3 scripts/cloud/suite_shards.py run --shards 0 --workers 3 {tests}",
     "always": [
       "python3 -m unittest scripts/test_validate_toolkit.py",
       "python3 scripts/validate-toolkit.py",
