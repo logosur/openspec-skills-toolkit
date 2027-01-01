@@ -102,6 +102,7 @@ Third pass, on LR26, found when the change was installed on a machine with a que
 | G-42 | A file of tests that leaves half way with exit code 0 reads as `ok` in its line; one that hangs does not say in which test | D20; the guard was already red |
 | G-43 | A step of the example depends on a process of a test that runs next to it | the example starts its own |
 | G-44 | Somebody who did not write it, running cases: files without a single test ended green in parts, and red in series | the guard; `CS-CHOSEN-FILES-IN-PARTS` |
+| G-45 | Seen red once in the cloud: a test compared the ticket of a waiter before its first look had completed it | `test_heavy_job_reload`, `queued` waits for it |
 
 Seen while this was done and left for another change, one line each:
 

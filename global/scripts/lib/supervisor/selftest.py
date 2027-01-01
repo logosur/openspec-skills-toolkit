@@ -2654,7 +2654,8 @@ def cmd_self_test(args):
     check('skill-seen proof: the default reload_globs are the message gate\'s list (one config key for both)',
           list(settings.DEFAULTS['reload_globs']) == ['~/.claude/skills/*/SKILL.md', '~/.claude/skills/*/reference/*.md',
                                                      '~/.claude/rules/*.md', '~/.claude/scripts/supervisor-lock',
-                                                     '~/.claude/scripts/lib/supervisor/*.py'])
+                                                     '~/.claude/scripts/lib/supervisor/*.py',
+                                                     '~/.claude/scripts/lib/supervisor/bounded/*.py'])
     for name in os.listdir(os.path.join(projects_t, transcripts.slug_of(repo))):
         if name.startswith('cli-pf'):
             os.remove(os.path.join(projects_t, transcripts.slug_of(repo), name))

@@ -7,6 +7,7 @@ from . import (
     lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
+from .bounded import check as bounded_check
 
 
 # ---------------------------------------------------------------- cli
@@ -108,6 +109,8 @@ def build_parser():
     p.add_argument('--exit', required=True, metavar='WAY', help=f'one of {", ".join(fairness.QUEUE_EXITS)}')
     p.add_argument('--run', help='with cloud: the cloud-tests run id the suite was requested under')
     p.add_argument('--reason', help=f'what is done meanwhile, or why it is parked (at least {fairness.MIN_REASON} characters)')
+    p.add_argument('--by', metavar='SESSION', help='with other-work or park: the session that works meanwhile, when it '
+                   'is not the one that launched the job')
     p = add('slot-decision', fairness.cmd_slot_decision, session=True, scoped=True)
     p.add_argument('--job', required=True, metavar='PID_OR_ID', help='the job of this project that holds the slot')
     p.add_argument('--decision', required=True, metavar='WHAT', help=f'one of {", ".join(fairness.DECISIONS)}')
@@ -178,8 +181,24 @@ def build_parser():
     p.add_argument('--as-ordered', choices=('yes', 'no'), help='whether that is what it was asked to do')
     p.add_argument('--verdict', choices=reviews.VERDICTS)
     p.add_argument('--did', help='what you asked or read to know it, and what you did about it')
+    p.add_argument('--expect-min', type=int, metavar='MIN', help='give work that advances more time: minutes in all')
+    p.add_argument('--exit', choices=reviews.EXITS, help='park a queued task; `replaced` and `not-needed` close one that was cut')
+    p.add_argument('--by', metavar='ID', help='with --exit replaced: the task or cloud run that replaces it')
+    p.add_argument('--reason', help='with --exit not-needed: why nobody needs the work; with --decide, or for a loose process past its most: why it may go on')
+    p.add_argument('--produced', metavar='TEXT', help='work at its limit: what it produced since the review before')
+    p.add_argument('--time-in', metavar='TEXT', help='work at its limit: where its time goes and whom it waits for')
+    p.add_argument('--until', metavar='HH:MM', help='work at its limit: the hour it ends, or until which --decide justifies it')
+    p.add_argument('--order', metavar='ID', help='with --decide justified, once the work spent all the time that agents can give: the id of '
+                   'the message of the owner, later than that, which orders that it goes on. Each message is good for one hour')
+    p.add_argument('--position', type=int, metavar='N', help='its place in a queue that moves, instead of the hour')
+    p.add_argument('--decide', choices=('justified', 'relieved', 'stopped'), help='the supervisor answers about work at its limit')
     p.add_argument('--watch', action='store_true', help='wait until a review is due and print it (run it in background)')
     p.add_argument('--hook', choices=('watch', 'gate'), help='for hooks/task-review: the payload comes on stdin')
+    p = add('limits-check', bounded_check.cmd_limits_check, json_out=True)
+    p.add_argument('--provoked', action='append', metavar='TASK', help='a hang provoked on purpose, which has to have its notice')
+    p.add_argument('--replay', action='store_true', 
+                   help='rebuild the records of the last days from the transcripts, the queue and the cloud ledger. By hand only, with a slot '
+                        'of its own (`heavy-job run --kind other --need-memory 10`): with 20 GB of transcripts, 9 min of processor and 4 GB of memory')
     p = add('mode', workmode.cmd_mode)
     p.add_argument('--set', choices=workmode.WORK_MODES, help="switch the project work mode (only on the developer's order)")
     p.add_argument('--order', help="the developer's words, quoted, that ask for the mode (required with --set)")

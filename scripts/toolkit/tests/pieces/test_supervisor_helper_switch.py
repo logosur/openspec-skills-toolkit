@@ -237,6 +237,22 @@ class OffTest(CloserBase):
         self.order('off')
         self.assertIn('CLOSER OFF', waiting.communicate(timeout=30)[0])
 
+    def test_the_order_that_arrives_while_the_watcher_looks(self):
+        """It was on when the look began and off when the list was made: the list would tell the session to close itself."""
+        self.lock(closer='local_closer')
+        self.typed()
+        code = ('import subprocess, sys, types; from supervisor import closing; look = closing.closer_pending\n'
+                'def late(*args):\n'
+                '    closing.closer_pending = look\n'
+                f'    subprocess.run([sys.executable, {ENTRY!r}, "closer", "off", "--dir", {self.repo!r}, "--order", "su orden"], '
+                'check=True, stdout=subprocess.DEVNULL)\n'
+                '    return look(*args)\n'
+                'closing.closer_pending = late\n'
+                f'closing.cmd_wait_closer(types.SimpleNamespace(dir={self.repo!r}, session="local_closer", timeout=40, interval=1))')
+        done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=60, cwd=LIB, env=self.env)
+        self.assertIn('CLOSER OFF', done.stdout, done.stderr)
+        self.assertNotIn('CLOSABLE', done.stdout)
+
     def test_its_turn_ends_without_a_watcher_and_its_texts_say_so(self):
         self.lock(closer='local_closer')
         self.load('supervisa-sesiones', session='cli-closer')

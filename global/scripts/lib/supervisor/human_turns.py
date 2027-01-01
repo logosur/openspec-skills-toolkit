@@ -124,6 +124,14 @@ def iter_lines_reverse(path, chunk=1 << 20):
             yield carry
 
 
+def readable(path, chunk=1 << 20):
+    """The same lines, and none of a file that cannot be read: one record never ends the look at all the others."""
+    try:
+        yield from iter_lines_reverse(path, chunk)
+    except OSError:
+        return
+
+
 # A backwards scan ends when it leaves its time window, which assumes file order is time order. A compaction breaks
 # that: the app appends the summary of the compacted conversation (a user record flagged `isCompactSummary`) stamped
 # with the time of what it summarizes, minutes to hours before the records beside it, and in some app versions the
@@ -246,11 +254,16 @@ def _typed(rec):
 
 
 def typed_since(path, cutoff):
-    """The texts the developer typed in a transcript at or after `cutoff`, newest first: only those the app marks as typed,
-    because they are taken as his words. The answers to dialogs are not among them. Reads backwards under the budget of
+    """The texts of `typed_records`, newest first."""
+    return [human_text(rec) for _, rec in typed_records(path, cutoff)]
+
+
+def typed_records(path, cutoff):
+    """(time, record) of what the developer typed in a transcript at or after `cutoff`, newest first: only what the app marks as
+    typed, because it is taken as his words. The answers to dialogs are not among it. Reads backwards under the budget of
     `last_human_input` (TimeoutError past it)."""
     deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
-    seen, texts, horizon = 0, [], Horizon(cutoff - 300)
+    seen, horizon = 0, Horizon(cutoff - 300)
     for line in iter_lines_reverse(path):
         seen += len(line)
         if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
@@ -267,8 +280,7 @@ def typed_since(path, cutoff):
         except ValueError:
             continue
         if isinstance(rec, dict) and human_input(rec) and _typed(rec):
-            texts.append(human_text(rec))
-    return texts
+            yield ts, rec
 
 
 def last_dialog_answer(path, cutoff):

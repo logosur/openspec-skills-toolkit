@@ -16,7 +16,9 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 import unittest
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import message_frames as MF
@@ -72,6 +74,17 @@ class SwitchNoticeBrake(tpp.Sandbox):
         self.assertNotIn('decision', out)
         self.assertIn('sigue en pausa', out['hookSpecificOutput']['additionalContext'])
         self.assertEqual(self.blocked(), [])
+
+    def test_with_a_library_that_cannot_judge_the_switch_no_notice_passes(self):
+        """The hook ends well on any error of its own, and that would be a pass."""
+        self.event([self.row()])
+        import switch_event
+        for missing in ('path', 'read', 'expired'):
+            older = types.ModuleType('switch_event')
+            older.__dict__.update({k: v for k, v in vars(switch_event).items() if k != missing})
+            for library in (older, None):
+                with self.subTest(missing, library=library), mock.patch.dict(sys.modules, switch_event=library):
+                    self.assertEqual('block', self.decide(self.texts.resume_text() + self.texts.PAUSED_NOTE).get('decision'))
 
     def test_the_tasks_and_watcher_texts_pass_for_their_kinds(self):
         self.event([self.row('tasks')])

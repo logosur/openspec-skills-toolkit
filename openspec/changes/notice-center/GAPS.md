@@ -123,6 +123,9 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-104 | medium | The commonest notice of the old pile asked for nothing: sessions copied from another account | `claude-sessions-sync` | HYDRATED | D12, `low`; its self-test |
 | G-105 | medium | Past the life of the switch, what the watchdog no longer looks at stayed in the notice while a supervision was stopped | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-106 | medium | Without the center, a notice could take the place of another key after a new login, and two simultaneous ones were two | `notice_client._in_its_place` | HYDRATED | D10; `test_notice_client.WithoutTheModule` |
+| G-107 | low | After the life of a switch nobody repeats the audit, so its notice, pressed and not decided, comes back a day later with the text of the last audit. A `check` of its own would close it | `account-switch`, `audit_notify` | NON-BLOCKING | the next change, together with G-108 |
+| G-108 | low | Without the center, a damaged file with a number from 2^31 to 2^32 makes each repetition another notice, because `notify-send` takes none above 2^31 - 1 | `notice_client._in_its_place` | NON-BLOCKING | the next change, together with G-107 |
+| G-109 | low | The desktop app announces each session that an agent archives. The cause is the reanimation task, which opens a session every 15 minutes and archives its earlier run: three of the eight notices of the first hour, and a fourth for a session that was cleared. They do not go through the center, and GNOME keeps three at most | `scheduled-tasks/reanimar-supervisoras` | NON-BLOCKING | the change that stops that task from opening a session each time |
 
 ## Confirmation
 
@@ -137,7 +140,8 @@ A third reading, only of those corrections, found G-54 to G-58. A fourth one, of
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
 to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-99 from
 comparing what is installed with the order of the developer. G-100 to G-104 came from the first hour in use and from
-the pile of notices that was on the desktop, and G-105 and G-106 from a review that ran a case of each correction.
+the pile of notices that was on the desktop, and G-105 and G-106 from a review that ran a case of each correction. G-107 to G-109 were seen after the
+installation: they stay open on purpose, each with the change that takes it.
 
 ## Pending count
 
@@ -145,6 +149,6 @@ the pile of notices that was on the desktop, and G-105 and G-106 from a review t
 |---|---|
 | Pending (FACT / PENDING) | 0 |
 | HYDRATED | 106 |
-| Non-blocking | 0 |
+| Non-blocking | 3 |
 
 Gaps pending (mejora + apply): 0

@@ -1,27 +1,35 @@
 # What the supervision has to notice by itself. See README.md here.
 contract: supervision-signals
-summary: Background work is reviewed by the session that launched it, and the supervisor is only the backup.
+summary: Background work is reviewed by the session that launched it, has a limit, and past it reaches the supervisor.
 paths:
 - global/scripts/lib/supervisor/stalls.py
 - global/scripts/lib/supervisor/reviews.py
+- global/scripts/lib/supervisor/bounded/*.py
+- global/scripts/lib/supervisor/fairness.py
 - global/hooks/task-review
 behaviors:
-- id: SV-REVIEW-OWNER
+- id: SV-REVIEW-OWNER-LIMIT
   statement: The session that launched a helper or a background command has to review it at 15 minutes and every 15 after,
-    whether or not it advanced; the supervisor is told nothing while that session attends.
-  since: eeb2b7c8 2026-12-22
+    whether or not it advanced; the supervisor is told nothing while that session attends and the work is below its limit.
+  since: 8e353f3c 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_the_review_reaches_the_session_at_fifteen_minutes_and_not_the_supervisor
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_attended_review_never_reaches_the_supervisor_and_is_due_again
-- id: SV-REVIEW-BACKUP
-  statement: A review left unattended for the grace reaches the supervisor once, addressed to that session.
-  since: eeb2b7c8 2026-12-22
+- id: SV-REVIEW-BACKUP-REPEATS
+  statement: A review left unattended for the grace reaches the supervisor, addressed to that session, also below the limit
+    of the work; past that limit it is told again every task_review_min until it is attended or the case is closed, except
+    queued work whose queue moves, which is told again from task_max_min.
+  since: 8e353f3c 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_unattended_review_reaches_the_supervisor_after_the_grace_once
-- id: SV-REVIEW-EXEMPT
-  statement: Only a test or a build that really runs is exempt; a queue is not, and a test repeated in a loop is not.
-  since: eeb2b7c8 2026-12-22
+  - scripts/toolkit/tests/pieces/test_background_clauses.py::SessionTest::test_r9_7_nobody_answers
+  - scripts/toolkit/tests/pieces/test_background_replays.py::December29Test::test_the_supervisor_hears_at_the_limit_and_every_fifteen_until_it_ends
+  - scripts/toolkit/tests/pieces/test_background_attacks.py::QueueTest::test_r9_1_the_night_of_the_queue
+- id: SV-REVIEW-EXEMPT-LIMIT
+  statement: Only a test or a build that really runs is exempt, within its own limit; a queue is not, a service is not,
+    and a test repeated in a loop is not.
+  since: 8e353f3c 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_real_test_of_forty_minutes_asks_nothing_of_anybody
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_queue_is_not_a_test
@@ -60,3 +68,113 @@ behaviors:
   since: eeb2b7c8 2026-12-22
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::WatcherTest::test_the_agents_listing_gives_the_last_progress
+- id: SV-WORK-CLOCK
+  statement: The age of a piece of work counts from the first time it was asked for and adds every try that was cut; only an end by itself starts it again.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::ClockTest::test_r1_1_requeued_under_another_label
+  - scripts/toolkit/tests/pieces/test_background_replays.py::ClockTest::test_r1_2_another_session_goes_on_with_it
+  - scripts/toolkit/tests/pieces/test_background_replays.py::ClockTest::test_r1_3_a_test_of_every_edit
+- id: SV-WORK-LIMIT
+  statement: All background work has a limit; a running test has its own and only a runner or compiler process makes a test.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::LimitTest::test_r2_2_a_test_nobody_knows
+  - scripts/toolkit/tests/pieces/test_background_replays.py::LimitTest::test_r2_3_called_a_test
+  - scripts/toolkit/tests/pieces/test_background_replays.py::LimitTest::test_r2_10_queued_in_the_cloud
+- id: SV-WORK-ANSWER
+  statement: An answer is compared with the machine, and correcto is refused without new progress, past the most, repeating itself or without processes.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::AnswerTest::test_r5_1_seventeen_approvals
+  - scripts/toolkit/tests/pieces/test_background_replays.py::AnswerTest::test_r5_2_says_it_goes_well
+  - scripts/toolkit/tests/pieces/test_background_replays.py::AnswerTest::test_r5_4_a_loop_with_new_words
+- id: SV-WORK-CASE
+  statement: Work cut while its review was owed stays open until it runs again, its replacement is seen or why nobody needs it is recorded.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::CaseTest::test_r7_1_killed_and_not_redone
+  - scripts/toolkit/tests/pieces/test_background_replays.py::CaseTest::test_r7_2_replaced_by_nothing
+  - scripts/toolkit/tests/pieces/test_background_replays.py::CaseTest::test_r7_9_said_by_the_one_that_stopped_it
+- id: SV-WORK-OTHER
+  statement: Parking queued work and a way out of the machine queue count only while the session that works is seen to work.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::OtherWorkTest::test_r8_1_nobody_works
+  - scripts/toolkit/tests/pieces/test_background_replays.py::OtherWorkTest::test_r8_2_the_work_stops
+  - scripts/toolkit/tests/pieces/test_background_replays.py::December29Test::test_a_false_exit_is_refused_and_silences_nothing
+- id: SV-WORK-LOOK
+  statement: A look at the work of a session that fails twice running is told to the supervisor, and an error never holds a turn.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::FailingLookTest::test_r13_1_a_record_that_cannot_be_read
+  - scripts/toolkit/tests/pieces/test_background_replays.py::FailingLookTest::test_r13_2_a_plain_folder
+- id: SV-WORK-HOLD
+  statement: The end of the supervisor turn is held a bounded number of times for each notice about work that is still open.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::SupervisorLineTest::test_r9_3_the_turn_of_the_supervisor
+  - scripts/toolkit/tests/pieces/test_background_replays.py::SupervisorLineTest::test_r9_6_just_closed
+- id: SV-WORK-QUIET
+  statement: A session the owner drives, a paused project, a fallback episode and task_review_min 0 keep the supervisor untold without moving a clock.
+  since: f72d8ceb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_replays.py::QuietTest::test_r14_2_the_owner_drives
+  - scripts/toolkit/tests/pieces/test_background_replays.py::QuietTest::test_r14_3_the_pause_or_the_episode_ends
+- id: SV-LIMIT-RECORD
+  statement: Until limits-check passes for this version of the rule, work below task_max_min is called hung to nobody by its
+    limit, which is only recorded, and the controls that existed work as before; what ended without a result, waits for
+    nothing or is past the most is told from the first day.
+  since: 358831ba 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_fairness.py::TrueExitTest::test_both_ask_each_at_its_minute
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_attended_review_never_reaches_the_supervisor_and_is_due_again
+  - scripts/toolkit/tests/pieces/test_background_share.py::RecordTest::test_r16_1_a_hung_command_below_the_most
+  - scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_r16_8_ends_without_a_result
+  - scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_r16_9_a_wait_for_nothing
+  - scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_r16_10_hours_of_approvals
+  - scripts/toolkit/tests/pieces/test_background_share.py::CheckTest::test_r16_7_it_passes
+- id: SV-WORK-ACCOUNT
+  statement: From the first day, work that reaches its limit accounts for itself (what it produced, where its time goes and the
+    hour it ends); a missing account, an hour that passed or two reviews running with nothing measured reach the supervisor.
+  since: 3c507a55 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_15_product_and_hour
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_16_its_hour_passed
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_17_twice_with_nothing
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_18_no_account
+- id: SV-MOST-SIGNED
+  statement: From the first day, work past its most that no other session supervises, that of the supervisor included, goes on only
+    with an hour signed by an agent that is neither above nor below it; and what nobody decided an hour after its most, or could not be
+    looked at for an hour, is told to the owner through the notice center, grouped, not again for 24 hours, and withdrawn when it
+    is decided or gone. A cut with its session is told there only if that session died by itself.
+  since: 81fad556 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_26_nobody_approves_its_own
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_27_one_notice
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_28_decided
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_29_several_at_once
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_31_what_cannot_be_read
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_33_cut_with_its_session
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_34_one_notice_for_each_and_withdrawn
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_34_through_the_notice_center
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_signing.py::RefutedSigningTest::test_whoever_launched_the_work_does_not_sign_for_it
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_signing.py::RefutedSigningTest::test_the_notice_to_the_owner_names_the_program_and_not_the_shell_around_it
+- id: SV-HOUR-GIVEN
+  statement: Until the hour that somebody with the right to give it gave, the answers of the session about that work are accepted,
+    its notice names the hour and never says to cut the work, and its supervisor hears nothing of it while the session answers.
+  since: 81fad556 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_again.py::HealthyWorkTest::test_work_the_supervisor_justified_does_not_keep_waking_its_session
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_again.py::HealthyWorkTest::test_with_the_check_passed_the_supervisor_is_not_told_again_before_the_hour_it_gave
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_32_a_review_that_nobody_attends_within_the_hour
+- id: SV-LOOSE-HOUR
+  statement: From the first day, a process that a session left on its own and that is older than service_max_min goes on only
+    with an hour, 24 hours later at most, and a reason; its session is asked once, and its supervisor is told once for each
+    hour, or at once when that session has ended.
+  since: 0bc2cd81 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_23_nobody_answers_for_it
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_24_its_hour
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_25_its_session_has_ended
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_25_a_session_that_nobody_saw

@@ -1227,7 +1227,7 @@ class DefaultsTest(unittest.TestCase):
         # what would open each exception if it were on
         for rel, data in (('state/account-switch/event.json',
                            {'at': time.time(), 'claimed_by': SENDER, 'claimed_at': time.time(),
-                            'sessions': [{'cliSessionId': TARGET}]}),
+                            'sessions': [{'sessionId': f'local_{TARGET}', 'cliSessionId': TARGET}]}),
                           ('supervisor/locks/b.json', {'session_id': TARGET, 'project': 'project-b'}),
                           ('supervisor/revive.json', {'b': {'session': TARGET, 'planned_at': time.time(),
                                                             'message_sha': hashlib.sha256(b'[reanimar supervisora] go')
