@@ -106,7 +106,7 @@ Without the flag a read returns every item with its field.
 The same question text in two scopes is two items.
 
 A question whose session is gone. An `asked` item whose session (`asked_to`) was archived, no longer exists or was replaced as
-questions session, or that waited a whole clock (24 h), is `open` again in every read, with its reason, its order and where it was asked; `asked_lost_ts` is when.
+questions session, or that waited a whole clock (24 h) the first time it was shown, is `open` again in every read, with its reason, its order and where it was asked; `asked_lost_ts` is when.
 That showing was lost: it does not close the window of the partial batch. Whether a session is gone is said by
 lib/supervisor/kinds.py (`gone`); when that cannot be read, or the library is not there, the item stays `asked`. It is a view:
 the file changes with the next change of that item. An answer from the former session is still accepted.
@@ -311,7 +311,7 @@ SETTLES_H = 48          # how long an answer may still be corrected by the dialo
 
 def reopened(item, named=False):
     """`item`, or a copy that is open again when it was asked in a session that is gone, its dialog never opened, he put it
-    off, or a whole clock passed and he said nothing; answered, when he did answer there and nobody recorded it. While nobody
+    off, or a whole clock passed and he said nothing (once); answered, when he did answer there and nobody recorded it. While nobody
     can tell, it stays asked (`unread` says why). `named`: a dialog is about to show this very item. A copy that has to be
     written has `_was`, for `keep_recovered`."""
     if item.get('status') == 'answered':
@@ -319,7 +319,7 @@ def reopened(item, named=False):
     lost = item.get('status') == 'open' and item.get('asked_lost_ts')
     if item.get('status') != 'asked' and not lost:
         return item
-    old = not lost and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h'))
+    old = not lost and clock_passed(item)
     shut = old and item.get(NOT_OPENED) is not None
     gone = not lost and session_gone(item.get('asked_to'), item.get('project')) is True
     if not (lost or shut or gone or named or age_hours(item.get('asked_ts')) > LATER_H):
@@ -338,9 +338,21 @@ def reopened(item, named=False):
         gone = not lost         # its session ended, not he: it can be shown again at once
     elif shut:
         return not_asked(item)
-    if not (gone or old) or state == 'unknown':
+    if gone and state != 'unknown':
+        return asked_in_vain(item)
+    if not old or item.get(CAME_BACK):
         return item
-    return asked_in_vain(item)
+    return dict(asked_in_vain(item), **{CAME_BACK: source if state == 'unknown' else True})
+
+
+# it came back once because a whole clock passed without an answer, or (its text) without anybody being able to read whether
+# there is one. Left again, it waits for the final batch or for him to write where it was queued. A showing that did not open,
+# was cut, put off or noted does not use it up
+CAME_BACK = 'came_back'
+
+
+def clock_passed(item):
+    return item.get('status') == 'asked' and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h'))
 
 
 def asked_in_vain(item):
@@ -353,9 +365,18 @@ def why_again(item):
 
 
 def not_proven(item):
-    """What sessions say that he answered and no conversation shows. It is no answer: it only goes beside the question."""
-    return [f'not proven: {one["by"] or "a session"} says that he already answered «{one["text"]}» ({one["ts"][:16]}), and it was not '
+    """What goes beside a question: what sessions say that he answered and no conversation shows, which is no answer, and that
+    there may be one that nobody could read."""
+    return [f'not read: he may have answered it already, and it could not be read ({why}): tell him so beside the question'
+            for why in [may_have_answered(item)] if why] + [
+            f'not proven: {one["by"] or "a session"} says that he already answered «{one["text"]}» ({one["ts"][:16]}), and it was not '
             'found: tell him so beside the question' for one in item.get('reported') or []]
+
+
+def may_have_answered(item):
+    """Why an open item that came back may have an answer that nobody could read, or ''."""
+    why = item.get(CAME_BACK)
+    return why if item.get('status') == 'open' and isinstance(why, str) else ''
 
 
 def local_iso(epoch):
@@ -434,8 +455,8 @@ def where_he_spoke(item):
 
 
 def unread(item):
-    """Why nobody can tell whether he answered an item whose session is gone; '' for any other."""
-    if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
+    """Why nobody can tell whether he answered an item whose session is gone, or that waited a whole clock; '' for any other."""
+    if item.get('status') != 'asked' or not clock_passed(item) and session_gone(item.get('asked_to'), item.get('project')) is not True:
         return ''
     state, why, _ = his_answer(item)
     return why if state == 'unknown' else ''
@@ -1106,7 +1127,9 @@ def cmd_list(args):
         if i.get('status') in UNANSWERED:
             print(f'    reason: {i.get("reason") or "none"}{"" if is_admitted(i) else " (not admitted: no dialog may show it)"}')
         if unread(i):
-            print(f'    asked in a session that is gone, and it is not known whether he answered: {unread(i)}')
+            print(f'    it is not known whether he answered where it was asked: {unread(i)}')
+        elif i.get(CAME_BACK) and clock_passed(i):
+            print('    shown twice and not answered: it waits for the final batch, or for him to write where it was queued')
         if i.get('options'):
             print(f'    options: {" / ".join(i["options"])}')
         if i.get('signed') or i.get('sign_told'):

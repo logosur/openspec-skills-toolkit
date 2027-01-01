@@ -90,7 +90,7 @@ def chose_plan_mode(payload):
 ASK_GATE_PRESENCE_MIN = settings.PRESENCE_MIN  # minutes of genuine input that count as "present" (env ASK_GATE_PRESENCE_MIN)
 ASK_GATE_FRESH_MIN = settings.FRESH_MIN  # the last message must be this recent for presence alone to allow a question (env ASK_GATE_FRESH_MIN)
 ASK_GATE_DIALOG_MIN = 10         # minutes a cross-project `deny-dialog` entry lets the session ask once
-ASK_GATE_BUDGET_S = 1.2          # time budget of the transcript scan; past it the gate allows
+ASK_GATE_BUDGET_S = 1.2          # time budget of the transcript scan; past it nobody knows that he is here, and that is «away»
 ASK_GATE_MAX_BYTES = 96 << 20
 
 
@@ -109,17 +109,27 @@ def ask_gate_append(name, line):
         fh.write(line.rstrip('\n') + '\n')
 
 
-def ask_gate_log(session, decision, tool, reason):
-    """One line in decisions.log. Letting a question through also prints its receipt when the wrapper asks for one: without
+def ask_gate_log(session, decision, tool, reason, folder=None):
+    """One line in decisions.log; one that says that the control itself failed ends with the project of its
+    `folder`, for the round of its root (see `control_failures`). Letting a question through also prints its receipt when the wrapper asks for one: without
     it `supervisor-stop-gate` cannot tell a healthy silence from a gate that died, and denies."""
     if decision.startswith('allow') and os.environ.get('ASK_GATE_RECEIPT'):
         print('ask-gate: allowed')
     try:
         clean = re.sub(r'\s+', ' ', str(reason))
         ask_gate_append('decisions.log', '\t'.join((
-            datetime.now().strftime('%Y-%m-%d %H:%M:%S'), str(session or '')[:8], decision, str(tool or ''), clean)))
+            datetime.now().strftime('%Y-%m-%d %H:%M:%S'), str(session or '')[:8], decision, str(tool or ''), clean,
+            *([project_of(folder or os.getcwd())] if decision in CONTROL_FAILED else ()))))
     except Exception:
         pass
+
+
+def project_of(folder):
+    """The project of a folder as the queue names it, or the folder when nobody can tell."""
+    try:
+        return providers.ask_queue_module().project_root(folder)
+    except (Exception, SystemExit):
+        return os.path.realpath(folder)
 
 
 def ask_gate_error(text):
@@ -174,11 +184,15 @@ def session_transcript(payload, session):
 
 def dialog_answer_age(path, now):
     """Seconds since the developer answered a dialog of this session inside the dialog window, else None. Always None
-    while `dialog_presence_min` is off (nothing is read). Raises TimeoutError like the presence scan."""
+    while `dialog_presence_min` is off (nothing is read). A search that runs out of time extends nothing: None, logged."""
     minutes = ask_gate_dialog_minutes()
     if minutes <= 0 or not path:
         return None
-    when = human_turns.last_dialog_answer(path, now - minutes * 60)
+    try:
+        when = human_turns.last_dialog_answer(path, now - minutes * 60)
+    except TimeoutError:
+        ask_gate_error(f'{os.path.basename(path)[:8]} dialog scan over budget: it extends nothing')
+        return None
     return None if when is None else now - when
 
 
@@ -275,7 +289,7 @@ def reason_denial(payload, session):
     code, wrong, _ = judged(payload)
     if not code:
         return ''
-    ask_gate_log(session, f'deny-{code}', payload.get('tool_name'), f'{asked(payload)}: {wrong}')
+    ask_gate_log(session, f'deny-{code}', payload.get('tool_name'), f'{asked(payload)}: {wrong}', payload.get('cwd'))
     role, lock = session_roles.session_role(session, payload.get('cwd'))
     if code == 'unsigned' and role != 'owner':
         lock = root_that_signs(payload.get('cwd'))      # it signs, whoever asks: its questions session is not «supervised»
@@ -293,28 +307,29 @@ def root_that_signs(directory):
         return None
 
 
-def denied_questions(since):
-    """[(when, session, code, question and what is wrong)] that the reason test denied since an epoch, oldest first: what
-    the round of the root shows him, so that nothing he was needed for is lost in silence."""
-    found = []
+CONTROL_FAILED = 'deny-error', 'deny-timeout'
+
+
+def control_failures(checkout, since):
+    """[(when, the question and why)] of the dialogs of a project that were denied since an epoch because the control itself
+    failed, oldest first. A row without its project, from before, is nobody's."""
+    found, ours, mine = [], {}, project_of(checkout)
     try:
         with open(os.path.join(ask_gate_dir(), 'decisions.log'), encoding='utf-8', errors='replace') as fh:
             for line in fh:
                 cols = line.rstrip('\n').split('\t')
-                if len(cols) == 5 and cols[2] in REASON_DENIALS:
-                    try:
-                        when = time.mktime(time.strptime(cols[0], '%Y-%m-%d %H:%M:%S'))
-                    except ValueError:
-                        continue
-                    if when >= since:
-                        found.append((when, cols[1], cols[2][len('deny-'):], cols[4]))
+                if len(cols) != 6 or cols[2] not in CONTROL_FAILED:
+                    continue
+                when = util.parse_ts(cols[0]) or 0
+                if when < since:
+                    continue
+                if cols[5] not in ours:         # the wrapper, which loads nothing, writes the folder alone
+                    ours[cols[5]] = project_of(cols[5]) == mine
+                if ours[cols[5]]:
+                    found.append((when, cols[4]))
     except OSError:
         pass
     return found
-
-
-REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'unsigned', 'options', 'unlike', 'card-repeated', 'recommended',
-                                                       'queue-order', 'error'))
 
 
 def card_marker(item_id):
@@ -427,7 +442,8 @@ def present_verdict(payload, session, now, minutes, proven=False):
     supervised session and in the supervisor. For a tool that asks nothing (the message control) it is only his presence.
     A caller that grants something on it passes `proven`: then a record that only may be his does not count.
 
-    A question that has no admitted reason answers too: the caller's next check, `ask_gate_backstop`, denies it by name."""
+    A question that has no admitted reason answers too: the caller's next check, `ask_gate_backstop`, denies it by name. For a
+    question, a search of his last message that runs out of time is raised (TimeoutError): not known is not here."""
     if payload.get('tool_name') not in QUESTION_TOOLS:
         try:
             return presence(payload, session, now, minutes, proven=proven)
@@ -439,10 +455,7 @@ def present_verdict(payload, session, now, minutes, proven=False):
         return code, wrong
     if not belongs_here(items, session):
         return None
-    try:
-        here = presence(payload, session, now, minutes, his_yes(items, session), proven)
-    except TimeoutError:
-        here = 'presence-unknown', 'presence not known: the search of his last message ran out of time'
+    here = presence(payload, session, now, minutes, his_yes(items, session), proven)
     return here and (here[0], f'{admitted_for(payload)}: {here[1]}')
 
 
@@ -548,10 +561,20 @@ def ask_gate_decide(payload, locks):
             mark_card(payload, session)
         dialog_result(payload, session, not stopped)
         return stopped
+    except TimeoutError:        # an error never opens a dialog, and not knowing that he is here is one (I11)
+        return presence_unread(payload, session)
     except Exception as exc:
         ask_gate_error(f'{session[:8]} {tool} {asked(payload)}\n' + traceback.format_exc().rstrip())
-        ask_gate_log(session, 'deny-error', tool, f'{asked(payload)}: {type(exc).__name__}: {exc}')
+        ask_gate_log(session, 'deny-error', tool, f'{asked(payload)}: {type(exc).__name__}: {exc}', payload.get('cwd'))
         return deny.deny_reason('error', f'{type(exc).__name__}: {util.clip(exc, 160)}', tool == WRAP_UP_TOOL)
+
+
+def presence_unread(payload, session):
+    """The deny json when the search of his last message ran out of time: the item stays in the queue, with its clock."""
+    ask_gate_log(session, 'deny-timeout', payload.get('tool_name'), f'{admitted_for(payload)}: the search of his last message ran out '
+                 'of time; counted as away', payload.get('cwd'))
+    dialog_result(payload, session, False)
+    return deny.deny_unread()
 
 
 def _decide(payload, locks, session, tool):
@@ -582,11 +605,8 @@ def _decide(payload, locks, session, tool):
     if not path:
         return allow(payload, session, 'allow-no-transcript', 'no transcript to judge presence from')
     fresh = ask_gate_fresh_minutes()
-    try:
-        seen = human_turns.last_human_input(path, now - minutes * 60, True)
-        answered_age = dialog_answer_age(path, now)
-    except TimeoutError:
-        return allow(payload, session, 'allow-presence-unknown', 'presence not known: the search of his last message ran out of time')
+    seen = human_turns.last_human_input(path, now - minutes * 60, True)
+    answered_age = dialog_answer_age(path, now)
     age = now - seen[0] if seen else None
     if seen and age < fresh * 60:
         return allow(payload, session, 'allow-fresh', f'developer input {int(age)} s ago')

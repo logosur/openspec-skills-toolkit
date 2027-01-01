@@ -3662,9 +3662,9 @@ def cmd_self_test(args):
         for k, v in saved_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     to_rows = [ln.split('\t') for ln in open(os.path.join(ag_dir, 'decisions.log')).read().splitlines()]
-    check('ask gate: a TimeoutError reading the transcript is not proof of absence -> an admitted question is allowed, and the '
-          'log says that the presence is not known',
-          out == '' and to_rows[-1][2] == 'allow-presence-unknown' and 'presence not known' in to_rows[-1][4])
+    check('ask gate: a TimeoutError reading the transcript counts as absent -> denied, logged deny-timeout, told to repeat it once',
+          'Repite la pregunta una vez' in (json.loads(out or '{}').get('hookSpecificOutput') or {}).get('permissionDecisionReason', '')
+          and to_rows[-1][2] == 'deny-timeout')
     # a big transcript: only the tail inside the window is read
     big = os.path.join(tmp, 'ag', 'big.jsonl')
     filler = json.dumps(a_tool(300, command='x' * 900), separators=(',', ':'))
@@ -3698,9 +3698,9 @@ def cmd_self_test(args):
     log_rows = [ln.split('\t') for ln in open(os.path.join(ag_dir, 'decisions.log')).read().splitlines()]
     decisions = {row[2] for row in log_rows}
     check('ask gate: decisions.log has `ts sid8 decision tool reason` rows for allow and deny',
-          all(len(row) == 5 and row[1] for row in log_rows) and {'deny-absent', 'deny-supervised', 'allow-fresh', 'allow-requested', 'deny-stale-presence', 'allow-mailbox', 'allow-dialog',
+          all(len(row) == 5 + (row[2] in ask_gate.CONTROL_FAILED) and row[1] for row in log_rows) and {'deny-absent', 'deny-supervised', 'allow-fresh', 'allow-requested', 'deny-stale-presence', 'allow-mailbox', 'allow-dialog',
                                                                   'allow-off', 'allow-no-transcript', 'deny-error', 'owner-deny', 'deny-unnamed',
-                                                                  'allow-presence-unknown'} <= decisions)
+                                                                  'deny-timeout'} <= decisions)
 
     # 12. hook Stop: the skill changed on disk after the owner loaded it
     clear_locks()

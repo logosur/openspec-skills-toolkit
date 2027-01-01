@@ -288,6 +288,13 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
                          f'{head}, y un diálogo para la sesión hasta que conteste.')
 
 
+def deny_unread():
+    """Deny json when his conversation could not be read in time: nobody knows that he is here (I11)."""
+    return _deny('Repite la pregunta una vez, tal cual. No se ha podido leer a tiempo si el desarrollador está en esta sesión, y sin '
+                 f'saberlo no se abre un diálogo. Si vuelve a salir esto: {KEEP[0].lower()}{KEEP[1:]}. Ya está en ella, y se le enseñará '
+                 'cuando le toque.')
+
+
 def deny_supervised(lock, minutes):
     """Deny json for a question from a session whose project has a live supervisor lock (it is not the owner)."""
     lock = lock if isinstance(lock, dict) else {}

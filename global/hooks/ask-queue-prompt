@@ -167,7 +167,9 @@ def build_context(root, items, session, kind='own'):
                      + (f' | Opciones: {" / ".join(item["options"])}' if item.get('options') else '')
                      + (' | Sin un segundo lector' if item.get('sign_told') and not item.get('signed') else '')
                      + ''.join(f' | Sin probar, díselo junto a la pregunta: «una sesión dice que ya contestaste "{one["text"]}", y no lo he encontrado»'
-                               for one in item.get('reported') or []))
+                               for one in item.get('reported') or [])
+                     + (' | Díselo junto a la pregunta: «puede que ya la contestaras, y no he podido leerlo»'
+                        if isinstance(item.get('came_back'), str) else ''))
     if kind == 'own':
         lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
                      'La pregunta lleva una línea «Mientras tanto: …» que diga qué sigue en marcha.')

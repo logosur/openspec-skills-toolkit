@@ -104,7 +104,7 @@ the change, or it does not prove the requirement.
 | The same dialog repeated after its denial | Allowed | I2 | `test_question_gate.KindsTest.test_the_identical_retry_is_denied_again` |
 | A dialog allowed because he answered another two days before | Allowed | I5 | `test_question_gate.KindsTest.test_no_kind_of_session_opens_one_without_a_reason_even_if_he_is_there` |
 | The control of questions breaks, or takes longer than its limit | The dialog opens | I11 | `test_question_wrapper.GateDoubleTest.test_a_gate_that_crashes_hangs_or_says_nothing_denies…`, `test_question_refuted.FailureTest` |
-| The search of his last message runs out of time | He is counted as away | I11 | `test_ask_gate_dialog_presence.FreeSessionTest.test_a_scan_over_budget_is_not_proof_of_absence` |
+| The search of his last message runs out of time | He is counted as away | I11 | `test_ask_gate_dialog_presence.FreeSessionTest.test_a_scan_over_budget_counts_as_away`, `…test_his_last_message_is_found_from_the_end…` |
 | The same request at the end of seven turns | Shown each time | I8 | `test_question_gate.KindsTest.test_a_closing_card_is_shown_once` |
 | He answered in a dialog, nobody recorded it and the session went away | Due again: he is asked twice | I16 | `test_question_recovered.RecoveredTest`, `test_supervisor_lock.AskDueTest.test_the_watcher_tells_an_answer_recovered…` |
 | A dialog open for 15 minutes | Copied to the queue without a reason, where nothing can show it | I2 | `test_session_nudge.TestOpenDialog.test_an_open_dialog_is_nudged_once_and_never_copied_to_the_queue` |

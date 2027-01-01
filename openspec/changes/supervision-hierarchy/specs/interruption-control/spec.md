@@ -14,7 +14,14 @@ SHALL state the same test, and the other texts SHALL point to it.
 A dialog, and a question or buttons at the end of a turn, SHALL be allowed only when every question in it names an open
 item of `ask-queue` admitted for one of these reasons: `authorization`, `datum`, `asked`, `radical`, `undetermined` or
 `cost`. A dialog names it in `metadata.source`; the closing card, which has no such field, in its text. This SHALL hold in
-every session. Repeating a denied call SHALL NOT admit it. The denial SHALL say how to decide and go on.
+every session. Repeating a denied call SHALL NOT admit it. The denial SHALL say how to decide and go on. Every round of the
+root SHALL name how many open items have no admitted reason and which ones, and she SHALL give each its reason or close it with
+a note in that round: they are never shown to him as they are.
+
+#### Scenario: Old items without a reason
+- **GIVEN** two open items stored before there were reasons
+- **WHEN** the root closes its round
+- **THEN** the round says that there are two and names them, and it stops when each has its reason or is closed
 
 #### Scenario: Nothing behind it
 - **WHEN** any session opens a dialog that names no item of the queue
@@ -207,8 +214,13 @@ when the question is that of an admitted open item, or his last words there ask 
 
 ### Requirement: I11 An error never opens a dialog
 When this control fails, hangs or cannot read the queue, the dialog SHALL be denied, the question SHALL be written in its
-log, and the denial SHALL say to apply the default and go on. Not knowing whether he is present SHALL NOT deny an admitted
-item: it is shown where it was asked. `ASK_GATE=off`, set by him, SHALL turn the control off. An unanswered or dismissed
+log, and the denial SHALL say to apply the default and go on. The round of the root SHALL tell, once and only when there is
+something, how many dialogs of its project were denied for that since the last round, with the newest question and error. Not knowing whether he is present SHALL count
+as away: no dialog opens, and the item stays in the queue with its clock. So that he is not missed when he is there, his last message
+SHALL be searched from the end of the conversation backwards, and the search SHALL stop where the records leave the presence
+window, whatever the size of the rest: after 64 older records in a row or 8 MB of them, not at the first, because a compaction
+writes records with an old date in between. A search of an answered dialog that runs out of time SHALL extend
+nothing. `ASK_GATE=off`, set by him, SHALL turn the control off. An unanswered or dismissed
 dialog SHALL leave the default in force, and the work SHALL go on. A queue that cannot be
 read SHALL be told and SHALL make the command exit with a code other than 0; a line that cannot be read SHALL be told and kept,
 and the rest listed. A denial SHALL be in one language and give the hours in his local time; it SHALL NOT say whether he is
@@ -216,7 +228,8 @@ there unless it has just read it, nor tell «you decide» without saying to whom
 
 #### Scenario: The queue cannot be read
 - **WHEN** the store of `ask-queue` is unreadable and a session opens a dialog, with him present or not
-- **THEN** it is denied, the log keeps the question and the error, and the round of the root shows both
+- **THEN** it is denied, the log keeps the question and the error, and the next round of the root shows both, once
+- **AND** the round of another project does not show them
 
 #### Scenario: The control breaks or hangs
 - **GIVEN** a control of questions that raises an exception on any input, or that never answers
@@ -230,7 +243,14 @@ there unless it has just read it, nor tell «you decide» without saying to whom
 #### Scenario: The search of his last message runs out of time
 - **GIVEN** an admitted item of something he ordered in this session, and a search of presence that passes its time
 - **WHEN** the session opens its dialog
-- **THEN** it is allowed, and the log says that the presence is not known
+- **THEN** it is denied, the item stays open in the queue, the denial says to repeat the question once, and the log says why
+
+#### Scenario: A very big conversation
+- **GIVEN** a conversation of more than 100 MB
+- **WHEN** his last message in it is of 2 minutes ago
+- **THEN** he is there, and the dialog of an admitted item that belongs there opens
+- **WHEN** his last message is of 3 hours ago, with all the rest after it
+- **THEN** he is away, and the answer comes as fast as in a small one
 
 #### Scenario: The end of a turn
 - **WHEN** the same error happens in the control of the end of a turn
@@ -259,7 +279,8 @@ An item `asked` in a session that was archived, no longer exists, or was replace
 again, with its reason, its order and the session it was asked in kept. Every read of the queue SHALL do it, so that no
 session has to remember it. That lost showing SHALL NOT count for the window of the partial batch. When the state of the
 session cannot be read, the item SHALL stay `asked`. An answer that still comes from the former session SHALL be accepted.
-An item that stays without an answer for a whole clock (24 h) in a session that is alive SHALL be `open` again too. No dialog
+An item that stays without an answer for a whole clock (24 h) in a session that is alive SHALL be `open` again too, once:
+after the second time it waits for the final batch, or for him to write in the session that queued it. No dialog
 SHALL open without its item in the queue: that is why an open dialog is not copied to it.
 
 He SHALL NOT be asked again what he answered and nobody recorded. Before an item counts as due, and before a dialog with it is
@@ -267,7 +288,10 @@ let through, the conversation where it was asked SHALL be read from that hour fo
 that names it, or the one with its text. When it is there, the item SHALL be `answered` with his words and the hour of the
 conversation, and the watcher SHALL tell it once. Only an answer proven as his SHALL count: a dialog that he dismissed, that
 ended by itself or that a subagent opened is none. When the conversation cannot be read, or it does not say which question he
-answered, the item SHALL stay `asked` and the watcher SHALL tell it: it SHALL NOT be due because of that. The reading SHALL be
+answered, or nobody wrote where it was asked, the watcher SHALL tell it, and the item SHALL follow the path of one without an
+answer: `asked` until its clock passes, due once more with a line beside the question that says that an earlier answer may
+exist and could not be read, and then the final batch. Past its clock every item SHALL be due, in the final batch or closed with
+his answer, whatever its session and its conversation are. The reading SHALL be
 bounded in time and size, and a conversation that did not change SHALL be read once.
 
 #### Scenario: Five questions in a replaced session
@@ -289,6 +313,7 @@ bounded in time and size, and a conversation that did not change SHALL be read o
 - **GIVEN** a free session where he is, and a question of his order that opens there
 - **WHEN** he leaves without answering, and the session stays as it is
 - **THEN** the item was in the queue before it opened, it is not shown twice while the clock runs, and it is due after it
+- **AND** when he leaves it a second time, it is due no more before the final batch
 
 #### Scenario: The state cannot be read
 - **WHEN** the record of that session cannot be read
@@ -307,7 +332,8 @@ bounded in time and size, and a conversation that did not change SHALL be read o
 #### Scenario: Its conversation cannot be read
 - **GIVEN** an item `asked` in a session that is gone, whose conversation is not there
 - **WHEN** the queue is listed
-- **THEN** it is still `asked` and not due, and the watcher says that it is not known whether he answered
+- **THEN** it is still `asked` and not due while its clock runs, and the watcher says that it is not known whether he answered
+- **AND** after the clock it is due once, in a live session too, and the line beside it says that he may have answered already
 
 ### Requirement: I18 A dialog shows the text of its item
 Each question of a dialog SHALL be, without its line of what goes on meanwhile, the text of an item that it names, letter by
