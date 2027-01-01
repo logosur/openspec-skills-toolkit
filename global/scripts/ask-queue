@@ -1284,8 +1284,8 @@ def build_parser():
 
 
 def main(argv=None):
-    """Exit code: that of the command; 3 when a queue file is damaged or cannot be read, or its lock is held: what was printed
-    may not be everything, or nothing was written."""
+    """Exit code: that of the command; 3 when a queue file cannot be read, or its lock is held: what was printed may not be
+    everything, or nothing was written. Lines that cannot be read are told on stderr and kept: the rest is valid."""
     global _damaged
     args = build_parser().parse_args(argv)
     _damaged = {}

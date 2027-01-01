@@ -183,6 +183,8 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_resume_desk.test_one_question_with_the_total…` | his message carries `origin: human` | the approval grants |
 | `test_ask_queue`: eight tests that run `asked` | `admit()` gives the items a reason first | I2: one that no dialog may show is not marked |
 | `test_ask_queue.test_an_unreadable_scoped_queue…` | exit 3 and not 0 | I11: a damaged queue is told |
+| `test_account_switch.item` | its items had no reason; now they have one (`datum`) | I2: the old ones are refused by `asked`. The account switch queues nothing itself |
+| `test_account_switch.test_asked_reader_keeps_the_other_projects…`, `test_questions_selection_survives_a_corrupt_queue…` | the broken queue held bytes that are not UTF-8; now it cannot be opened | I11: with the old data nothing is lost any more, and the readable questions of that project are listed too |
 | `test_ask_queue`, classes of the prompt | the items are admitted | I6 |
 | `test_question_wrapper.test_a_gate_whose_code_is_broken_denies` | breaks `question_hook.py` | the code that answers moved there |
 | `selftest.py`, `verdict` | reads the whole denial from its file | I11: short denials |

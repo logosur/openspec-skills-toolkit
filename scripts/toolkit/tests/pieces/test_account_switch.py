@@ -1389,6 +1389,11 @@ class AccountSwitchTest(unittest.TestCase):
         item = self.ask('add', '--project', self.project(project), '--question', question, '--default', 'No',
                         '--why', 'w', '--blocks', 'b')
         if status != 'open':
+            path = self.queue_file(project)      # only an item with a reason may be marked as asked
+            with open(path) as fh:
+                rows = [json.loads(line) for line in fh]
+            with open(path, 'w') as fh:
+                fh.writelines(json.dumps({'admitted': 'datum', **row}) + '\n' for row in rows)
             self.ask('asked', item, '--to', to)
         if status == 'answered':
             self.ask('answer', item, '--text', 'si')
@@ -1444,8 +1449,9 @@ class AccountSwitchTest(unittest.TestCase):
         other = self.item(project='other')
         self.lock(key='demo', mailbox='local_box', checkout=self.project('demo'))
         self.lock(key='other', mailbox='local_other', checkout=self.project('other'))
-        with open(self.queue_file('demo'), 'ab') as fh:
-            fh.write(b'\xff\xfe broken\n')
+        broken = self.queue_file('demo')      # a file that cannot be opened at all
+        os.remove(broken)
+        os.mkdir(broken)
         self.assertEqual(set(self.read_queue(mod)), {other})
         self.assertNotIn(mine, self.read_queue(mod))
 
@@ -1558,8 +1564,9 @@ class AccountSwitchTest(unittest.TestCase):
         self.demo_lock(key='second', mailbox='local_other')
         self.item()
         theirs = self.item(to='local_other', project='second')
-        with open(self.queue_file('demo'), 'ab') as fh:
-            fh.write(b'\xff\xfe broken\n')
+        broken = self.queue_file('demo')      # a file that cannot be opened at all
+        os.remove(broken)
+        os.mkdir(broken)
         rows = self.rows(folder)
         self.assertEqual({k: v['kind'] for k, v in rows.items()},
                          {'local_boss': 'watcher', 'local_hard1': 'hard', 'local_other': 'questions'})

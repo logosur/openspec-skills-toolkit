@@ -210,8 +210,9 @@ when the question is that of an admitted open item, or his last words there ask 
 When this control fails, hangs or cannot read the queue, the dialog SHALL be denied, the question SHALL be written in its
 log, and the denial SHALL say to apply the default and go on. Not knowing whether he is present SHALL NOT deny an admitted
 item: it is shown where it was asked. `ASK_GATE=off`, set by him, SHALL turn the control off. An unanswered or dismissed
-dialog SHALL leave the default in force, and the work SHALL go on. A queue that is damaged SHALL be told, SHALL make the
-command exit with a code other than 0, and SHALL never lose the lines that cannot be read. A denial SHALL say first what to
+dialog SHALL leave the default in force, and the work SHALL go on. A queue that cannot be
+read SHALL be told and SHALL make the command exit with a code other than 0; a line that cannot be read SHALL be told and kept,
+and the rest listed. A denial SHALL say first what to
 do, in three lines at most, with the rest behind a command; one for lack of time SHALL say to repeat the question once.
 
 #### Scenario: The queue cannot be read

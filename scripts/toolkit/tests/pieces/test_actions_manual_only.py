@@ -469,6 +469,7 @@ class SignalAndGateTest(sl.TitlesBase):
         self.assertEqual(len(items), 1, items)
         item = items[0]
         self.assertEqual((item['default'], item['status']), ('No aprobarla', 'open'))
+        self.assertEqual(item['admitted'], 'authorization', 'with no reason no dialog could show it to him')
         self.assertTrue(item['blocks'].startswith('nada'), item['blocks'])
         self.assertIn('ci.yml', item['question'])
         self.assertIn('runs the contract probes on every pull request', item['question'])
