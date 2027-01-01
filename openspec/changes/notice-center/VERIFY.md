@@ -21,7 +21,7 @@ the real desktop (7.2).
 | Every sender goes through it | R8 | tests 5.2 to 5.6, 5.8 | proved |
 | Outside scripts can be covered | R8 | test 5.7; 7.1 | proved · desktop |
 | The state can be inspected | R5 | tests 3.1, 3.5, 3.6 | proved |
-| Reload of the supervision skill in active projects | added by the developer | 7.5 | pending |
+| Reload of the supervision skill in active projects | added by the developer | 7.5 | pending: the supervisor orders it once, with other changes of the same day |
 
 ## Evidence
 
@@ -68,8 +68,26 @@ Not proved here: a press that ends in the explanation open in the app. Its secon
 | Time of a press | 37 s at first, all but 0.4 of it reading the records of the app (G-75); after the correction, 0.4 s plus the model |
 | Processor, 11 quiet minutes | 0.014 s |
 
-Not proved: the press and the close with the hand of the developer, which nobody imitated on their desktop (on a desktop of its own,
-in 1.2), and a real return after an absence. A notice of before this change covered the new one until somebody closes it.
+Installed for the first time at 12:20 and again, with the corrections of the first hour (G-100 to G-106), at 13:33. After the second:
+
+| What | Result |
+|---|---|
+| The notice of the sessions of the other accounts, three times | one matter, only in the list; nothing in the tray |
+| The same key three times with the center missing | one notice, with the last text |
+| The resumes of several projects | one notice, written again with the urgency that shows no banner when two duplicated matters of the earlier key format were taken out by hand; both batches closed by themselves at the first pass of the watchdog, seven minutes after the installation |
+| The notice of a script outside the toolkit, three times and a fourth with it on screen | one notice, "x4", one banner; it leaves when it is resolved |
+| The 67 tests whose notices once reached the desktop | nothing new in the tray |
+| The press of the developer | one: it opened the explanation of the three matters there were |
+
+Not proved on this desktop: that what is on screen leaves when nobody is there and comes back with them (on a desktop of its own, in
+1.2). The only notice of a decision left because its matters ended.
+
+News is redrawn at most every five minutes (`group_interval_s`), so one that comes right after another waits that long.
+
+One hour after the installation, read on the real desktop at 14:34: nothing of the center in the tray, where the day before there were
+383 notices of these programs. There were 15 in all: four of before the installation, and eleven of other programs, among them three of
+the desktop app about archived sessions (G-109). In that hour the center received nothing but the trials, so what it saves is counted
+from the first installation, 12:20: eight notices sent by these programs, two put on screen, none left.
 
 ### 7.4 Compared with the order, by someone who did not write it
 
@@ -80,6 +98,20 @@ Second reading: not yet. A stop told by the earlier version was never shown agai
 list, and a good check of a backup could take away a true notice. G-85 to G-89 are the answer; the last one was in the units of the
 machine, outside this repository. G-85 came from a rehearsal of another session that put a false notice on the real desktop:
 `test_no_desktop.RehearsalTests` fails with the code of 53d02a9f.
+
+Third reading, on 05cdcb92: it matches R1 to R8. What it noted, left as it is:
+
+- a pause and a resume of a project inside one ten-minute gap of the watchdog can leave the second stop without its notice;
+- matters pressed at different hours come back each at its own hour, 24 hours after the press;
+- a restart of the service with a notice on screen shows its banner again;
+- an urgent notice of a program outside the toolkit waits until somebody is there.
+
+Fourth reading, a case run for each correction of the first hour: two of four failed (G-105, G-106), and both hold in 1e680241.
+
+### What is left open
+
+G-107 to G-109 of `GAPS.md`, each with the change that takes it. Besides, notices of before the installation stay in the tray until
+somebody closes them.
 
 ### 7.3 The real log, replayed
 
@@ -103,4 +135,5 @@ strict: the store lists what is open, so a notice withdrawn and told again would
 
 ## Verdict
 
-**IMPLEMENTED**. What is left: 1.2, the cloud run on the final tip (6.4) and the installed service (7.1, 7.2, 7.4, 7.5).
+**IMPLEMENTED, INSTALLED AND CHECKED IN USE**, from 1e680241: 8,001 tests in the cloud without a failure, `behavior_check` green, privacy
+scan clean. What is left is 7.5, which belongs to the supervisor.
