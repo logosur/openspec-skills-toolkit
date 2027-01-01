@@ -23,7 +23,7 @@ ol,ul{list-style:none;margin:0;padding:0}
 li{border-top:1px solid var(--rule);padding:1.25rem 0}
 ol>li{display:grid;grid-template-columns:2.25rem 1fr;column-gap:.5rem}
 .n{font-weight:600;font-variant-numeric:tabular-nums;color:var(--soft)}
-h3{font-size:1.0625rem;line-height:1.45;margin:0 0 .5rem}
+li h2,h3{font-size:1.0625rem;line-height:1.45;margin:0 0 .5rem}
 dl{margin:0;display:grid;grid-template-columns:8.5rem 1fr;gap:.25rem .75rem}
 dt{color:var(--soft)}dd{margin:0}
 .dear{display:inline-block;background:var(--dear-bg);color:var(--dear);border-radius:.25rem;padding:0 .5rem;font-weight:600}
@@ -86,7 +86,7 @@ def pairs(rows):
 def decision_html(row):
     cost = COST_TEXT.get(row.get('undo_cost'), 'No se sabe qué cuesta deshacerla')
     cost = f'<span class="dear">{cost}</span>' if rank(row) == 0 else cost
-    return (f'<li><span class="n">{row["n"]}</span><div><h3>{text(row.get("decision"))}</h3>'
+    return (f'<li><span class="n">{row["n"]}</span><div><h2>{text(row.get("decision"))}</h2>'
             + pairs((('Por qué', text(row.get('reason'))), ('Para deshacerla', text(row.get('undo'))), ('Coste', cost),
                      ('Dónde se ve', place(row.get('where'))), ('Quién decidió', text(row.get('by'))))) + '</div></li>')
 

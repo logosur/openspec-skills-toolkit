@@ -58,7 +58,7 @@ class PageTest(QuestionBase):
             self.decide(f'Text number {n}', 'none' if n % 2 else 'low')
         self.decide('The data of the server moved to the new table', 'high', 'Restore the copy of that day, two hours')
         text = self.page()
-        titles = re.findall(r'<h3>(.*?)</h3>', text)
+        titles = re.findall(r'<li.*?<h[23]>(.*?)</h[23]>', text)
         self.assertEqual(len(titles), 10)
         self.assertEqual(titles[0], 'The data of the server moved to the new table')
         first = text.split('<li>')[1]
@@ -98,13 +98,13 @@ class PageTest(QuestionBase):
         new = self.decide('By name, as he said', 'low', 'Order it by date again', '--replaces', old)
         text = self.page()
         self.assertIn('By name, as he said', text)
-        self.assertNotIn('By date', re.findall(r'<h3>(.*?)</h3>', text))
+        self.assertNotIn('By date', re.findall(r'<li.*?<h[23]>(.*?)</h[23]>', text))
         self.assertEqual([(d['id'], d.get('replaces')) for d in self.register()], [(old, None), (new, old)])
 
     def test_one_changed_before_he_saw_it_is_not_on_the_page(self):
         old = self.decide('By date')
         self.decide('By name', 'low', 'x', '--replaces', old)
-        self.assertEqual(re.findall(r'<h3>(.*?)</h3>', self.page()), ['By name'])
+        self.assertEqual(re.findall(r'<li.*?<h[23]>(.*?)</h[23]>', self.page()), ['By name'])
         self.assertIn('no such decision', self.decide('By size', 'low', 'x', '--replaces', 'd1-x', ok=False))
         self.assertEqual(len(self.register()), 2)
 
@@ -131,7 +131,7 @@ class PageTest(QuestionBase):
         due = self.admitted('--order', 'do it', question='Which phone goes there?')
         self.put(question='Shall I go on?', blocks='nada')      # no reason: the session decides it
         text = self.page()
-        self.assertEqual(re.findall(r'<h3>(.*?)</h3>', text), ['Which colour do you like?'])
+        self.assertEqual(re.findall(r'<li.*?<h[23]>(.*?)</h[23]>', text), ['Which colour do you like?'])
         self.assertIn('The blue one', text)
         self.assertIn(due, self.run_cli('list', '--due', '--project', self.project).stdout)
         self.shown()
@@ -155,7 +155,7 @@ class PageTest(QuestionBase):
         argv = [sys.executable, test_ask_queue.SCRIPT, 'decide', '--project', self.project, '--reason', 'r', '--undo', 'u', '--undo-cost', 'low']
         running = [subprocess.Popen([*argv, '--decision', f'Number {n}'], env=self.env, stdout=subprocess.DEVNULL) for n in range(8)]
         self.assertEqual({p.wait(30) for p in running}, {0})
-        self.assertEqual(self.page('--out', out).count('<h3>'), 8)
+        self.assertEqual(self.page('--out', out).count('<h2>'), 8)
         self.assertEqual(self.path, out)
 
 
