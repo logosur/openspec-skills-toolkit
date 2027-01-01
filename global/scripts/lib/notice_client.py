@@ -17,6 +17,7 @@ Nothing here raises, and a notice takes LIMIT_S at most, whatever fails. `post` 
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -133,41 +134,61 @@ def _notify_send():
     return next((p for p in places if os.access(p, os.X_OK) and os.path.basename(os.path.realpath(p)) != STAND_IN), None)
 
 
-def _place(key) -> str:
-    """The file with the identifier that the notice of this key has on the desktop. It lasts what those identifiers last: the
-    folder of the session of the user, which goes with it."""
+def _desktop(limit) -> str:
+    """Which one is running, or nothing. Its numbers begin again with each one, and then they are those of other notices."""
+    return _output(['gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path', '/org/freedesktop/DBus',
+                    '--method', 'org.freedesktop.DBus.GetNameOwner', 'org.freedesktop.Notifications'], limit) or ''
+
+
+def _place(desktop, key) -> str:
+    """The file with the number that the notice of this key has on this desktop, in the folder that ends with the machine."""
     folder = os.path.expanduser(os.environ.get('NOTICES_HOME') or '~/.claude/state/notices') if rehearsal() else \
         os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
-    return os.path.join(folder, 'claude-plain-notices', hashlib.sha256(str(key).encode(errors='replace')).hexdigest()[:24])
+    return os.path.join(folder, 'claude-plain-notices', hashlib.sha256(f'{desktop}\n{key}'.encode(errors='replace')).hexdigest()[:24])
 
 
-def _shown(place) -> str:
+def _hold(place, until):
+    """Two at once of one key would be two notices. Whoever does not let go in time does not stop this one."""
+    while time.monotonic() < until:
+        try:
+            return fcntl.flock(place, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            time.sleep(0.02)
+
+
+def _in_its_place(sender, key, notice, end) -> bool:
+    """Put it where the one of this key is. False when it did not go, because this desktop or this program cannot do it."""
+    def left():
+        return max(end - time.monotonic(), 0.1)
+    desktop, sent = _desktop(min(1, left() / 2)), False
     try:
-        with open(place, encoding='ascii') as fh:
-            found = fh.read(20).strip()
-        return found if found.isdecimal() else ''
+        if desktop:
+            path = _place(desktop, key)
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            with open(path, 'a+', encoding='ascii', errors='replace') as place:
+                _hold(place, time.monotonic() + left() / 2)
+                place.seek(0)
+                last = place.read(20).strip()
+                last = last if last.isdecimal() and 0 < int(last) < 2 ** 32 else ''
+                out = _output([sender, '-p', *(['-r', last] if last else []), *notice], left())
+                sent = out is not None
+                if sent and out.strip().isdecimal():
+                    place.truncate(0)
+                    place.write(out.strip())
     except (OSError, ValueError):
-        return ''
+        pass
+    return sent
 
 
 def _plain(key, title, text, app, urgent, action, limit=None) -> bool:
     """An ordinary notice, in the place of the one of this key: one that repeats never piles up."""
-    sender = _notify_send()
+    sender, end = _notify_send(), time.monotonic() + (limit or LIMIT_S)
     if not sender:
         return False
     if action:
         text = f"{text}\n{action['label']}: {_command(action['argv'])}"
-    end, place = time.monotonic() + (limit or LIMIT_S), _place(key)
-    last, notice = _shown(place), ['-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text]
-    out = _output([sender, '-p', *(['-r', last] if last else []), *notice], limit)
-    if out is None:     # an old one cannot do it, and a repeated notice is better than none
-        left = end - time.monotonic()
-        return left > 0 and _run([sender, *notice], left)
-    if out.strip().isdecimal() and out.strip() != last:
-        try:
-            os.makedirs(os.path.dirname(place), mode=0o700, exist_ok=True)
-            with open(place, 'w', encoding='ascii') as fh:
-                fh.write(out.strip())
-        except OSError:
-            pass
-    return True
+    notice = ['-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text]
+    if _in_its_place(sender, key, notice, end):
+        return True
+    left = end - time.monotonic()       # a repeated notice is better than none
+    return left > 0 and _run([sender, *notice], left)

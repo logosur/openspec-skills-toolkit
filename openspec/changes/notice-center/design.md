@@ -269,8 +269,9 @@ an informative one stays in the list. The same key and state is not repeated wit
 because nobody is listening: the text ends with the command that does (`notice open`).
 
 Without the module, or when its program fails, the client uses `notify-send` by itself. Each key keeps its own place there:
-the identifier that the desktop gave is kept in the folder of the session of the user, which ends with those identifiers, and
-the next notice of the key takes its place. A `notify-send` that cannot do it sends it as any other.
+the identifier that the desktop gave is kept in the runtime folder of the user, for that desktop only (the numbers begin
+again with each one), and the next notice of the key takes its place; two at once wait for each other. When nobody says which
+desktop it is, or `notify-send` cannot do it, it goes as any other.
 
 A sender waits 5 s at most, all attempts included, and the way round the center never goes through the stand-in, which would
 ask the center again.

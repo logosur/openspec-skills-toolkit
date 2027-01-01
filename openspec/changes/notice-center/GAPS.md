@@ -121,6 +121,8 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-102 | high | It asked for the developer also when none of it had a step for them | `audit_notify` | HYDRATED | D12; `test_notice_senders.Accounts` |
 | G-103 | high | Without the center, each repetition of a notice was another one on the desktop | `notice_client._plain` | HYDRATED | D10; `test_notice_client.WithoutTheModule` |
 | G-104 | medium | The commonest notice of the old pile asked for nothing: sessions copied from another account | `claude-sessions-sync` | HYDRATED | D12, `low`; its self-test |
+| G-105 | medium | Past the life of the switch, what the watchdog no longer looks at stayed in the notice while a supervision was stopped | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-106 | medium | Without the center, a notice could take the place of another key after a new login, and two simultaneous ones were two | `notice_client._in_its_place` | HYDRATED | D10; `test_notice_client.WithoutTheModule` |
 
 ## Confirmation
 
@@ -135,14 +137,14 @@ A third reading, only of those corrections, found G-54 to G-58. A fourth one, of
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
 to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-99 from
 comparing what is installed with the order of the developer. G-100 to G-104 came from the first hour in use and from
-the pile of notices that was on the desktop.
+the pile of notices that was on the desktop, and G-105 and G-106 from a review that ran a case of each correction.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 104 |
+| HYDRATED | 106 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

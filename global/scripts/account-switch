@@ -4635,7 +4635,9 @@ def audit_notify(event, checks, tell=True):
                         save(EVENT, late)
             continue
         due.append(c)
-    said = {check: lines for check, lines in said.items() if lines} if due or before else {}
+    # past the life of the switch the watchdog looks only at the supervisors, and what nobody looks at is not said any more
+    looked = {c["check"] for c in checks} if event_expired(event) else set(said)
+    said = {check: lines for check, lines in said.items() if lines and check in looked} if due or before else {}
     # a state of its own for each news, also for two in one second; the same one while nothing is new
     state = f"{now():.6f}" if due else event.get("audit_state") or ""
     fields = {"state": state, "detail": "\n".join(line for lines in said.values() for line in lines),

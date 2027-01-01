@@ -303,7 +303,12 @@ A command SHALL be stored only if script, subcommand and options are in the conf
 #### Scenario: The same thing told three times without the service
 - **GIVEN** an installation without the module, or one whose program fails
 - **WHEN** a piece posts the same key three times
-- **THEN** the desktop has one notice, with what the last one said
+- **THEN** the desktop has one notice, with what the last one said, also when they are simultaneous
+
+#### Scenario: A new desktop without the service
+- **GIVEN** a notice sent before the developer logged in again
+- **WHEN** its key is posted in the new desktop
+- **THEN** it never takes the place of the notice of another key
 
 #### Scenario: Damaged store
 - **WHEN** a matter file cannot be read

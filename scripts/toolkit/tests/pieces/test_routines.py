@@ -1204,7 +1204,7 @@ class CommandsTest(RoutinesTestCase):
                 mock.patch.object(R.notice_client, 'NOTICE', '/nonexistent'):
             self.assertTrue(REAL_NOTIFY('Title', 'Text one line'))
         sent = [c for c in self.fake_calls if c and c[0] == '/usr/bin/notify-send']
-        self.assertEqual(sent, [['/usr/bin/notify-send', '-p', '-a', 'routines', '-u', 'normal', '--', 'Title', 'Text one line']])
+        self.assertEqual(sent, [['/usr/bin/notify-send', '-a', 'routines', '-u', 'normal', '--', 'Title', 'Text one line']])
         with open(R.NOTIFY_LOG) as fh:
             self.assertTrue(fh.read().rstrip().endswith('\tTitle\tText one line'))
 

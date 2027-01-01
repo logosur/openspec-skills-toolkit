@@ -584,6 +584,22 @@ class SwitchNotice(hard.World):
         self.audit(order)
         self.assertIn('Orden', self.open()[self.KEY]['text'], 'the one that it did not say is still to be told')
 
+    def test_what_nobody_looks_at_any_more_leaves_it(self):
+        """A supervisor stays stopped past the life of the switch, and the watchdog goes on looking only at it."""
+        self.start(supervisors=1)
+        remote = {'check': 'remote_control', 'title': 'RC', 'status': 'difference', 'wrong': 'Sin Remote Control', 'details': ['w1'],
+                  'rows': [{'id': 'w1', 'name': 'w1', 'why': '', 'stop': 0}]}
+        with mock.patch.object(self.mod, 'audit_remote', return_value=remote):
+            for hours in (1.1, 5.5):
+                self.clock(hard.NOW + hours * 3600)
+                self.mod.tell_stopped()
+            self.assertIn('Sin Remote Control: w1', self.open()[self.KEY]['text'])
+            self.clock(hard.NOW + 7 * 3600)
+            self.assertTrue(self.mod.event_expired(self.event()))
+            self.mod.tell_stopped()
+        text = self.open()[self.KEY]['text']
+        self.assertEqual(('w1' in text, 'sup0' in text), (False, True), text)
+
     def last_resort(self, hours=0.6):
         self.clock(hard.NOW + hours * 3600)
         self.mod.last_resort(self.event())
