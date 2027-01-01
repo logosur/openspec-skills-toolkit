@@ -1993,7 +1993,7 @@ def owes_another(row, batches, at):
     told nothing yet, owes other ones: that question was born later and nobody else brings it."""
     return bool(row["kind"] == "questions" and row.get("batches")) and not set(row["batches"]) & set(batches) \
         and delivered_at(row["cliSessionId"], at) is None and not ran_turn_since(row["cliSessionId"], at) \
-        and not leave_alone(row["sessionId"], row.get("cwd"))
+        and not leave_alone(row["sessionId"], row.get("cwd")) and not paused_project(row.get("cwd"))
 
 
 def owed_questions(event):

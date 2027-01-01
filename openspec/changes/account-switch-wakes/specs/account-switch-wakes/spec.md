@@ -324,7 +324,7 @@ the total cost. While it holds the place no other session SHALL be told and no w
 SHALL pass on when its session has no process, or after an hour without a dialog on screen. Several projects stopped at once
 SHALL give one desktop notice.
 
-A questions session listed for a batch that ends before it was told anything SHALL be listed again for the next one its project owes.
+A questions session listed for a batch that ends before it was told anything SHALL be listed again for the next one its project owes, unless that project is paused.
 The session that asks SHALL never wait for the answer it has to ask for: the questions session of an open batch is not held by
 the cost of its own wake, in a wave or at the send, also when it is in that batch itself. After a switch each one that owes a
 question SHALL be woken right after the supervisors, with a text that says which batches to present, and SHALL be told once.
