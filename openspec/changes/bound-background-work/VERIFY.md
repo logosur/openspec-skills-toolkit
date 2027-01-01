@@ -204,6 +204,9 @@ Of the second attack (`test_bounded_refuted_again`) these asked for something el
 | the justified work | its session is woken twice at most in those three hours | it is asked every 15 minutes, every answer is accepted, the text names the hour and never says to cut | `SV-REVIEW-OWNER-LIMIT` promises the question; less often is in GAPS, for after the answer of the owner |
 | the session that ended, the work of the supervisor | only the watchers ran | the watchdog runs too, every 10 minutes, as on a machine | the notice of R16e leaves from there |
 
+`MachineRoleStandbyTest` (of `main`) has a table of processes of its own: with that of the real machine, its old loose processes gave a second notice. No expected
+value of it changed.
+
 The older replays were written for a grace of 15 and a second look at 10. The amended text says 10 and 5 (D8), and that gives most of the rows:
 
 | Replay (`test_background_replays`) | It said | It says | The requirement that gives it |

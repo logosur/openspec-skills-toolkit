@@ -1172,7 +1172,8 @@ class MachineRoleStandbyTest(TitlesBase):
                 fh.write(f'#!/bin/sh\necho "$@" >> {log}\nexit 0\n')
             os.chmod(path, 0o755)
             self.env['SUPERVISOR_' + name.upper()] = path
-        self.env.update(MACHINE_ROLE_HOST='this-host', SUPERVISOR_WATCHDOG_CLOUD='0')
+        # its own table of processes: the old ones of the real machine are told to its owner (`bounded/owner.py`)
+        self.env.update(MACHINE_ROLE_HOST='this-host', SUPERVISOR_WATCHDOG_CLOUD='0', SUPERVISOR_PROC_ROOT=self.mkdir('proc'))
 
     def role(self, value):
         with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:
