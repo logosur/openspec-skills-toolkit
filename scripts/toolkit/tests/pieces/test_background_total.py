@@ -198,6 +198,47 @@ class FirstRoundTest(TotalBase):
         self.assertEqual(simulate(self, scenario), ([], [370]))
 
 
+class AssignmentTest(TotalBase):
+    """The time of a helper is that of its last order: the message that woke it after it had finished (R16f)."""
+
+    def ordered(self, w, how, at, looks):
+        """A helper launched at the start that gets a message at the minute `at`, with the looks of `looks`: (the first minute at
+        which its supervisor hears that it is cut; the first at which the owner does; whether its own age is said)."""
+        w.timer = True
+        helper = w.helper('crawl', 'implementar la pantalla')
+
+        def script(minute):
+            writes(w, helper, minute)
+            if minute != at:
+                return
+            if how != 'message':
+                text = [{'type': 'text', 'text': 'Entregado.'}]
+                cut = {'isApiErrorMessage': True, 'error': 'rate_limit'} if how == 'cut' else {}
+                w.record(helper, 'assistant', text, message={'role': 'assistant', 'content': text, 'stop_reason': 'end_turn'}, **cut)
+            woken = {'kind': 'task-notification' if how == 'notice' else 'coordinator'}
+            w.record(helper, 'user', 'Otra pieza: la cabecera.', isMeta=True, origin=woken)
+            writes(w, helper, minute + 1)
+        for minute in (at, looks[0]) if looks[0] > at else ():
+            w.now = w.case.now = w.start + minute * 60
+            script(minute)
+        w.run(0, script, looks)
+        told = [(m, text) for m, who, text in w.log if who == 'supervisor' and ' crawl ' in text]
+        return [m for m, text in told if SPENT in text][:1], self.owner(w)[:1], any('existe desde hace' in text for _, _, text in w.log)
+
+    def test_r16_48_one_that_finished_and_was_given_another_piece(self):
+        for speaks in (True, False):
+            for how, expected in (('finished', ([660], [180], True)), ('message', ([360], [180], False)), ('notice', ([360], [180], False)),
+                                  ('cut', ([360], [180], False))):
+                with self.subTest(how=how, speaks=speaks):
+                    self.assertEqual(simulate(self, self.ordered, how, 300, range(0, 691, 15), speaks=speaks), expected)
+
+    def test_r16_48_before_the_first_look(self):
+        """Twenty-five hours old and ten minutes into its last order: it is not late."""
+        for how, expected in (('finished', [1670]), ('message', [1500 + 10])):
+            with self.subTest(how=how):
+                self.assertEqual(simulate(self, self.ordered, how, 1490, range(1500, 1691, 10), speaks=False)[1], expected)
+
+
 class CutTest(TotalBase):
     def signed(self, w, task, *hours):
         """Given at each of those minutes until the next one."""

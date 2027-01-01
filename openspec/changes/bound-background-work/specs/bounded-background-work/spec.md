@@ -391,8 +391,9 @@ result of another test, while a runner executes; and, for a helper or a session,
 in R4c, or an order that brought news. What never gave any of them SHALL be said to be unmeasured.
 
 The counters SHALL be kept for each file, and each look compared with the one before. What a file that is not the output of the task said at the first look SHALL
-only be where its counters begin. A counter that goes down SHALL be another pass: it is no progress itself, and what goes above it is, up to 3 times for a file; from
-then on it is a repetition, and only a counter above the last pass counts.
+only be where its counters begin. A counter that goes down SHALL be another pass: it is no progress itself, and what goes above it always is, however many passes there are.
+A counter cannot tell a batch, which counts each item from zero, from a loop, and SHALL NOT try: a loop that never ends is for the total of its time (R16f), which reads
+no text. Of a file that was written again from its beginning only its last counter SHALL be compared.
 
 #### Scenario: R4.2 A counter
 
@@ -442,8 +443,8 @@ then on it is a repetition, and only a counter above the last pass counts.
   another phase with another total; one that goes round from 1 to 5 for ever; a log in which something else writes `950/1000` once; and a log written again with the
   same counter
 - **WHEN** it is looked at each minute
-- **THEN** the first two have the same answers and notices; the second pass and the other phase are progress from their second and first number; the round one stops
-  being progress at its fourth turn; what something else wrote counts once at most and hides nothing that the work writes later; and the same counter again is never progress
+- **THEN** the first two have the same answers and notices; the second pass and the other phase are progress from their second and first number; the round one is
+  progress at each turn, as a batch of many files is, and its total ends it; what something else wrote counts once at most and hides nothing that the work writes later; and the same counter again is never progress
 
 ### Requirement: R4b Activity is not progress
 
@@ -1179,7 +1180,8 @@ before spent, and SHALL be told at once when that is all of it; this also holds 
 of the same goal that had spent its time is gone. It SHALL begin anew only when a try ends by itself, or after `goal_memory_min` without news.
 
 The time of a helper SHALL count from its last order: from its launch, or from the message that woke it again after it gave its answer. An order sent in the middle
-of a turn SHALL NOT start it again. The commands that it launches have a clock of their own.
+of a turn SHALL NOT start it again. Both facts are read in its record, its answer and then the message, also when no look was between them; the notice of a
+command of its own and what follows a cut are not orders. The age of the helper since its launch SHALL be said as a datum and never as a fault. The commands that it launches have a clock of their own.
 
 After that minute only an order of the owner of the machine SHALL give more: `--order` names one message of his by its id, typed by him in the session that signs or
 in that of the work, and later than that minute. What it means SHALL NOT be judged by the program. It SHALL be kept whole with its hour and shown in the periodic
@@ -1272,6 +1274,14 @@ work from the first round. When the mark cannot be read or written, or is missin
 - **WHEN** the next round looks
 - **THEN** it is told to be cut: no round gives the whole time anew
 - **AND** when the mark could not be written at the first look, that look keeps nothing, and the next one is the first
+
+#### Scenario: R16.48 A helper that is given one piece after another
+
+- **GIVEN** a helper of 300 minutes that gives its answer and then gets another message; one that gets it without having finished; one that is woken by the notice of its
+  own command, and one that goes on after a cut; and one of 25 hours that finished and got its last order ten minutes before the first look of all
+- **WHEN** nobody decides about them
+- **THEN** the first is told to be cut at 660, which is the whole total of its last piece, and its age is said; the other three at 360; and the last one is not told to the
+  owner in the first hour, while one of the same age that never finished is
 
 ### Requirement: R16b The records switch it on
 

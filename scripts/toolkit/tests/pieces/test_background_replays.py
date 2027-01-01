@@ -591,13 +591,14 @@ class ProgressTest(ReplayBase):
         return self.replay(scenario)
 
     def test_r4_18_a_counter_that_begins_again(self):
-        """A second pass and a third count from their second number; what goes round and round stops being progress."""
+        """Each pass counts from its second number, however many there are: a batch and a loop say the same here. What never ends is
+        for the total of its time (R16f)."""
         two = self.moved(lambda m: f'processed {m % 30 + 1}/1000', 59)
         self.assertEqual(two, [m for m in range(59) if m != 30])
         phase = self.moved(lambda m: f'copied {m + 1}/40' if m < 20 else f'checked {m - 19}/90', 40)
         self.assertEqual(phase, list(range(40)))
         for before in ('', 'processed 900/1000\n'):
-            self.assertLessEqual(max(self.moved(lambda m: f'processed {m % 5 + 1}/1000', 70, before)), 25)
+            self.assertEqual(self.moved(lambda m: f'processed {m % 5 + 1}/1000', 70, before), [m for m in range(70) if m % 5 or not m])
 
     def test_r4_18_written_by_something_else_once(self):
         """It may count once, and it does not hide what the work does later."""

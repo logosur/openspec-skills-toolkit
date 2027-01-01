@@ -15,7 +15,6 @@ BEFORE_S = 60                   # the start of a task is known to the minute
 KEPT = 4000                     # lines remembered of each thread
 ORDERS = 200
 SAME = 3                        # from the third time, the same result or the same error is a repetition
-PASSES = 3                      # the times that a counter may begin again and still be progress
 BACK_S = 15 * 60                # an error that does not come back in this time is over
 COUNTER = re.compile(r'(?<![\d/.])(\d{1,7})\s*(?:/|of|de)\s*(\d{1,7})(?![\d/])|(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?%')
 WAITING = re.compile(r'\b(?:retry(?:ing)?|attempts?|timed? ?out|waiting|refused|denied|reint\w*|esper\w+|queued?|pending|'
@@ -117,7 +116,8 @@ def output(seen, paths, now, test=False, start=0, own=None):
         try:
             stat = os.stat(path)
             at = offsets.get(path, 0)
-            at = 0 if stat.st_size < at else max(at, stat.st_size - OUTPUT_BYTES)
+            again = stat.st_size < at
+            at = 0 if again else max(at, stat.st_size - OUTPUT_BYTES)
             if stat.st_size == at:
                 continue
             with open(path, 'rb') as fh:
@@ -127,7 +127,7 @@ def output(seen, paths, now, test=False, start=0, own=None):
             continue
         text, when = data.decode('utf-8', 'replace'), min(now, stat.st_mtime)
         if path in offsets or path == own:
-            said(seen, text, when, test, path)
+            said(seen, text, when, test, path, again)
         else:
             held(seen, text, when, test, path, stat.st_mtime >= start - BEFORE_S)
         offsets[path] = stat.st_size
@@ -151,24 +151,22 @@ def read_lines(text, test):
 def held(seen, text, at, test, path, written):
     """The first look at a file that was there before. Its results are not remembered: the task may write the same ones."""
     counters, results = read_lines(text, test)
-    seen.setdefault('counts', {})[path] = {total: [values[-1], -1] for total, values in counters.items()}
+    seen.setdefault('counts', {})[path] = {total: values[-1] for total, values in counters.items()}
     if written and (counters or results):
         advance(seen, at)
 
 
-def said(seen, text, at, test=False, path=''):
-    """What a file gained since the last look: a counter above the last one, or the result of a test while one executes. A lower
-    counter is another pass, and counts again from there; after PASSES of them it is a repetition, and only a higher one
-    counts."""
+def said(seen, text, at, test=False, path='', again=False):
+    """What a file gained since the last look: a counter above the one before it, or the result of a test while one executes. A
+    lower counter begins another count and is not progress alone; the next one is. Of a file that was written `again` from its
+    beginning only the last counter says something."""
     counters, results = read_lines(text, test)
     counts = seen.setdefault('counts', {}).setdefault(path, {})
     for total, values in counters.items():
-        top, passes = counts.get(total, (0, 0))
-        if max(values) > top:
-            counts[total] = [max(values), passes]
+        steps = [counts.get(total, 0)] + (values[-1:] if again else values)
+        if any(b > a for a, b in zip(steps, steps[1:])):
             advance(seen, at)
-        elif max(values) < top and passes < PASSES:
-            counts[total] = [max(values), passes + 1]
+        counts[total] = steps[-1]
     known = seen.get('results', [])
     fresh_ones = list(dict.fromkeys(m for m in map(mark_of, results) if m not in known))
     if fresh_ones:
