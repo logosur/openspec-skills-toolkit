@@ -409,7 +409,7 @@ class WorkSessionsTests(Cut):
                 with mock.patch.object(providers, 'account_switch_module', lambda: self.mod):
                     cut = closable.closable_report({'key': 'demo', 'checkout': self.tmp}, {}, rows=[row], kids={}, now=self.now)[3]
                     self.assertEqual(['switch'], [c['reason'] for c in interrupted.resumable_cuts(cut, self.now)])
-                    self.assertEqual([f'CUT {sid} switch'], list(interrupted.lines_due(f'demo-{closed}', cut, self.now)), 'its supervisor is told')
+                    self.assertEqual([f'CUT {sid} switch'], interrupted.announce_cuts(f'demo-{closed}', cut, self.now), 'its supervisor is told')
                     self.write(sid, [self.parts('text', self.now - 5, 'end_turn')], self.now - 5)
                     self.assertEqual({}, providers.switch_cuts(), 'until it moves')
 
