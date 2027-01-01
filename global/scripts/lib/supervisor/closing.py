@@ -75,27 +75,39 @@ def is_helper_row(row, owner):
 
 
 def other_supervision(project):
-    """What marks a session as supervision of another scope, for a repository with declared scopes: (ids, titles).
+    """What marks a session as supervision of another scope, for a repository with declared scopes: (ids, titles,
+    owners).
 
     `ids`: sessions that own or ever owned a lock of another scope, with their helpers (a supervisor opened at the
     repository root reads as main by directory, but its lock says whose it is). `titles`: the folded supervisor titles
     of every OTHER scope of the repository (main and each declared label, never the caller's own): a session titled so
     that no lock registers cannot have its scope resolved, and the scope it is titled for is the one that may close it.
     A superseded supervisor of the caller's own scope stays a close candidate, or `release` would count it as open for
-    ever. Both empty without declared scopes."""
+    ever. `owners` are those of `scope_owners`. All empty without declared scopes."""
     if 'subproject' not in project:
-        return set(), set()
+        return set(), set(), []
     own = project['subproject']
     scopes = {None: None, **{key: spec['label'] for key, spec in subprojects.declarations(project).items()}}
     titles = {util.fold_text(' '.join(settings.supervisor_title(project['name'], label).split()))
               for key, label in scopes.items() if key != own}
-    return subprojects.sibling_session_ids(project), titles
+    return subprojects.sibling_session_ids(project), titles, scope_owners(project)
+
+
+def scope_owners(project):
+    """For the root of a repository with declared scopes, one owner record for each scope, its lock when it has one, so
+    that the helpers of every scope are recognised. [] for the view of a scope and without declared scopes."""
+    if not subprojects.whole_project(project):
+        return []
+    locks = {lock.get('subproject'): lock for lock in lock_mod.all_lock_files()
+             if lock_mod.base_key_of(lock) == project['key']}
+    return [locks.get(key) or {'project': project['name'], 'subproject': key, 'checkout': project['checkout']}
+            for key in subprojects.declarations(project)]
 
 
 def is_other_supervision_row(row, found):
     """True for a census row that `other_supervision` (its result `found`) marks as supervision, never project work."""
-    ids, titles = found
-    if row['id'] in ids or row.get('cli') in ids:
+    ids, titles, owners = found
+    if row['id'] in ids or row.get('cli') in ids or any(is_helper_row(row, owner) for owner in owners):
         return True
     return util.fold_text(' '.join((row.get('title') or '').split())) in titles
 

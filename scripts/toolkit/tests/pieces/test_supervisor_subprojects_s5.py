@@ -90,7 +90,7 @@ print(json.dumps(sub.change_owner({declaration!r}, {folder!r}, {slug!r})))
             self.change(slug)
         self.assertEqual(self.ids('app-web'), ['app-web-ui'])
         self.assertEqual(self.ids('marketing'), ['marketing-launch'])
-        self.assertEqual(self.ids('main'), ['shared-foundations'])
+        self.assertEqual(self.ids('main'), ['app-web-ui', 'marketing-launch', 'shared-foundations'])
 
     def test_nested_openspec_trees_of_declared_paths_are_discovered_with_their_source_directory(self):
         self.change('app-web-ui')
@@ -101,7 +101,7 @@ print(json.dumps(sub.change_owner({declaration!r}, {folder!r}, {slug!r})))
         self.assertEqual(web['app:web-shell']['dir'], 'app/openspec/changes/web-shell')
         self.assertEqual(web['app-web-ui']['dir'], 'openspec/changes/app-web-ui')
         self.assertEqual(self.ids('marketing'), ['marketing:landing'])
-        self.assertEqual(self.ids('main'), [])
+        self.assertEqual(self.ids('main'), ['app-web-ui', 'app:web-shell', 'marketing:landing'])
 
     def test_a_nested_change_belongs_to_its_path_even_when_a_sibling_glob_matches_its_slug(self):
         self.change('marketing-launch', tree='app')
@@ -135,11 +135,11 @@ class SubprojectBacklogCliTest(BacklogBase):
     def test_two_disjoint_backlogs_and_the_exit_code_of_each(self):
         self.assertEqual(self.ids('app-web'), ['app-web-ui'])
         self.assertEqual(self.ids('marketing'), ['marketing-launch'])
-        self.assertEqual(self.ids('main'), ['shared-foundations'])
-        for scope in ('app-web', 'marketing', 'main'):
+        self.assertEqual(self.ids('main'), ['app-web-ui', 'marketing-launch', 'shared-foundations'])
+        for scope, work in (('app-web', 1), ('marketing', 1), ('main', 3)):
             text = self.run_cli('backlog', '--dir', self.repo_path, '--subproject', scope)
             self.assertEqual(text.returncode, 7, text.stderr)
-            self.assertEqual(text.stdout.splitlines()[-1], 'BACKLOG work=1 parked=0')
+            self.assertEqual(text.stdout.splitlines()[-1], f'BACKLOG work={work} parked=0')
 
     def test_a_scope_with_no_work_exits_zero(self):
         os.remove(os.path.join(self.repo_path, 'openspec/changes/marketing-launch/tasks.md'))
@@ -212,7 +212,7 @@ print(json.dumps([[w['id'] for w in work], view['subproject']]))
         with open(script, 'w') as fh:
             fh.write('import json\nprint(json.dumps([{"id": "u1", "rule": "r", "proposal": {"text": "do it"}}]))\n')
         for scope, expected in (('app-web', ['app-web-ui']), ('marketing', ['marketing-launch']),
-                                ('main', ['shared-foundations', 'u1'])):
+                                ('main', ['app-web-ui', 'marketing-launch', 'shared-foundations', 'u1'])):
             self.assertEqual(self.ids(scope), expected, scope)
 
 

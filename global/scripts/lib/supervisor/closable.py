@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, transcripts, unshown, util, verdicts
+from . import census, closing, interrupted, lock as lock_mod, projects, settings, subprojects, transcripts, unshown, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -59,6 +59,14 @@ def read_holds(key, now=None, expired=False):
 HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding it again counts as a renewal
 
 
+def holds_for(project, now):
+    """The holds that park a session in this view (`subprojects.scope_keys`)."""
+    found = {}
+    for key in subprojects.scope_keys(project):
+        found.update(read_holds(key, now))
+    return found
+
+
 def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
@@ -82,7 +90,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if isinstance(rec.get('sessionId'), str) and census.pid_alive(rec.get('pid')):
             pids[rec['sessionId']] = rec['pid']
-    holds = read_holds(project['key'], now)
+    holds = holds_for(project, now)
     mine = {i for i in ((owner or {}).get('session_id'),) if i}
     candidates, held, working, cut = [], [], [], []
     scan = {}

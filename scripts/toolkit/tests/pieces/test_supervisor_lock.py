@@ -4190,6 +4190,10 @@ class SubprojectSessionsBase(SubprojectAcquireBase):
         rows = data if command == 'sessions' else data['open']
         return sorted(r['id'] for r in rows)
 
+    def of_main(self):
+        """The sessions of `main` itself in the root's census, which covers every scope."""
+        return sorted(r['id'] for r in self.census('sessions', '--subproject', 'main') if r['subproject'] is None)
+
     def populate(self):
         """app-web by path, app-web by branch, marketing by explicit assignment at the root, main by default."""
         self.session('local_app', os.path.join(self.repo_path, 'app'))
@@ -4209,12 +4213,12 @@ class SubprojectAssignTest(SubprojectSessionsBase):
     def test_a_root_worker_is_assigned_by_either_id_form(self):
         self.session('local_root')
         self.session('local_other')
-        self.assertEqual(self.ids('main'), ['local_other', 'local_root'])
+        self.assertEqual(self.of_main(), ['local_other', 'local_root'])
         r = self.run_cli('assign', '--dir', self.repo_path, '--session', 'local_root', '--subproject', 'app-web')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith('ASSIGNED local_root -> app-web'), r.stdout)
         self.assertEqual(self.ids('app-web'), ['local_root'])
-        self.assertEqual(self.ids('main'), ['local_other'])
+        self.assertEqual(self.of_main(), ['local_other'])
         by_cli = self.run_cli('assign', '--dir', self.repo_path, '--session', 'cli_local_other', '--subproject',
                               'marketing')
         self.assertEqual(by_cli.returncode, 0, by_cli.stderr)
@@ -4278,7 +4282,7 @@ print(json.dumps([sub.read_assignment(projects.resolve({self.repo_path!r}), 'loc
             r = self.run_cli('beat', '--dir', self.repo_path, '--session', session, flag, helper)
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.ids('marketing'), ['local_box', 'local_closer'])
-        self.assertEqual(self.ids('main'), ['local_mainbox'])
+        self.assertEqual(self.of_main(), ['local_mainbox'])
         self.assertEqual(self.stored()['local_mainbox'], 'main')
 
     def test_no_declarations_write_nothing_on_helper_registration(self):
@@ -4294,13 +4298,16 @@ class SubprojectCensusTest(SubprojectSessionsBase):
         self.populate()
         self.assertEqual(self.ids('marketing'), ['local_mkt'])
         self.assertEqual(self.ids('app-web'), ['local_app', 'local_branch'])
-        self.assertEqual(self.ids('main'), ['local_main'])
+        everything = ['local_app', 'local_branch', 'local_main', 'local_mkt']
+        self.assertEqual(self.ids('main'), everything)
         for scope, expected in (('marketing', ['local_mkt']), ('app-web', ['local_app', 'local_branch']),
-                                ('main', ['local_main'])):
+                                ('main', everything)):
             self.assertEqual(self.ids(scope, 'open'), expected)
         rows = self.census('sessions', '--subproject', 'app-web')
         self.assertEqual({r['subproject'] for r in rows}, {'app-web'})
-        self.assertEqual({r['subproject'] for r in self.census('sessions', '--subproject', 'main')}, {None})
+        self.assertEqual({r['id']: r['subproject'] for r in self.census('sessions', '--subproject', 'main')},
+                         {'local_app': 'app-web', 'local_branch': 'app-web', 'local_mkt': 'marketing',
+                          'local_main': None})
 
     def test_the_scope_defaults_to_the_directory(self):
         self.populate()
@@ -4373,14 +4380,14 @@ class SubprojectClosingTest(SubprojectSessionsBase):
         base = self.base['key']
         self.assertEqual(self.closable('app-web'), (base + '--app-web', ['local_app']))
         self.assertEqual(self.closable('marketing'), (base + '--marketing', ['local_mkt']))
-        self.assertEqual(self.closable('main'), (base, ['local_main_worker']))
+        self.assertEqual(self.closable('main'), (base, ['local_app', 'local_main_worker', 'local_mkt']))
 
     def test_a_root_opened_supervisor_is_never_listed_by_a_sibling_scope(self):
         # the owner of `app-web` was opened at the repository root and never assigned: its directory says main
         self.session('local_app-web')
         for scope in ('main', 'marketing', 'app-web'):
             self.assertNotIn('local_app-web', self.closable(scope)[1], scope)
-        self.assertNotIn('local_app-web', self.ids('main'))
+        self.assertIn('local_app-web', self.ids('main'))
         self.assertNotIn('local_app-web', self.ids('marketing'))
         self.assertIn('local_app-web', self.ids('app-web'))
         listed = {r['id']: r['subproject'] for r in self.census('sessions', '--all-subprojects')}
@@ -4450,7 +4457,7 @@ print(lock._module('subprojects').registered_scopes(p)['local_shared'])
         path = os.path.join(self.home, '.claude', 'supervisor', 'closable', self.base['key'] + '.json')
         with open(path) as fh:
             cache = json.load(fh)
-        self.assertEqual([e['id'] for e in cache['closable']], ['local_main_worker'])
+        self.assertEqual(sorted(e['id'] for e in cache['closable']), ['local_app', 'local_main_worker', 'local_mkt'])
 
     def test_a_root_closer_finds_its_registered_lock_in_wait_closer(self):
         for scope, closer in (('app-web', 'local_app_closer'), ('marketing', 'local_mkt_closer')):
@@ -4546,17 +4553,17 @@ class SubprojectWatchTest(SubprojectSessionsBase):
         own = self.watch('marketing', lambda: self.session('local_new_mkt', os.path.join(self.repo_path, 'marketing')))
         self.assertIn('NEW local_new_mkt', own)
         main_leak = self.watch('main', lambda: self.session('local_new_mkt2', os.path.join(self.repo_path, 'marketing')))
-        self.assertNotIn('NEW local_new_mkt2', main_leak)
+        self.assertIn('NEW local_new_mkt2', main_leak)   # the census of main is the whole project
 
     def test_allidle_is_independent_per_lock(self):
         self.acquire_all()
         self.session('local_busy_app', os.path.join(self.repo_path, 'app'), status='busy', updated=2 ** 42)
         main = self.watch('main', timeout='6', extra=('--all-idle-after', '1'))
         app = self.watch('app-web', timeout='4', extra=('--all-idle-after', '1'))
-        self.assertTrue(any(line.startswith('ALLIDLE') for line in main), main)
+        self.assertEqual([line.split()[0] for line in main], ['TIMEOUT'], main)   # the root counts app-web's as its own
         self.assertEqual([line.split()[0] for line in app], ['TIMEOUT'], app)
         announced = os.path.join(self.home, '.claude', 'supervisor', 'announced')
-        self.assertTrue(os.path.isfile(os.path.join(announced, self.base['key'] + '.allidle.json')))
+        self.assertFalse(os.path.exists(os.path.join(announced, self.base['key'] + '.allidle.json')))
         self.assertFalse(os.path.exists(os.path.join(announced, self.base['key'] + '--app-web.allidle.json')))
 
     def test_queued_job_events_filter_by_the_recorded_cwd(self):
