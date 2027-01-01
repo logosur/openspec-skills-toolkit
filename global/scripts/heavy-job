@@ -128,8 +128,11 @@ queue held by one of them keeps short jobs out (reason `reserved`), as for memor
   - disk has a bound: a waiter held by `disk` for `admission_disk_max_wait_min` (30, above 0) without a break exits 75 naming
     the filesystem, with the cancellation `disk-timeout` and no tombstone ($HEAVY_JOB_DIR/disk-wait.json is for `status`).
   - CPU: a compile-and-test job waits (`cpu-pressure`) while PSI `some` avg60 of /proc/pressure/cpu is above
-    `admission_cpu_some_max_pct` (0: off). After `admission_cpu_escape_after_min` (20) above it, with no gated `run` in
-    a slot, one job goes in (`cpu_escape` in the ledger) and the clock starts again. Short and rest jobs never wait for it.
+    `admission_cpu_some_max_pct` (0: off). After `admission_cpu_escape_after_min` (20) above it, one waiting job goes in when the
+    gated `run` jobs that hold slots use together less than `admission_cpu_escape_jobs_max_pct` (25) of the machine (0: when there
+    is none): then the load is not theirs. A job that cannot be measured (no json, less than 10 s seen, a container client
+    in its tree) counts as busy. The ledger says `cpu_escape` and the clock starts again. Short and rest jobs never wait for it.
+  - Both escapes are for who waits: a `--no-wait` try neither renews their clocks nor starts through them.
 The waiters of a queue share one scan of /proc (`scan.json` in the state dir, reused for `scan_share_s`, 15; 0: off); the
 job that is about to start always looks again.
 `status` prints the I/O reading and the free space with their limits, why a job would wait (`io-pressure` or `disk`), whether
@@ -426,7 +429,8 @@ CONFIG = _load_config('heavy-job', {'reap_grace_s': 10, 'orphan_min_rss_mib': 25
                                     'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
                                     'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
                                     'admission_disk_max_wait_min': 30, 'scan_share_s': 15,
-                                    'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20})
+                                    'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20,
+                                    'admission_cpu_escape_jobs_max_pct': 25})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
 # Task watchdog settings (vitals and the checkpoint yield). A wrong value falls back to its default with one stderr
@@ -2494,12 +2498,14 @@ def pressure_wait_info(block, reason='pressure', name=PRESSURE_WAIT_FILE):
 # I/O pressure and free-disk admission (design heavy-job-io-admission)
 # --------------------------------------------------------------------------------------------------------
 
-# The seven keys of the config piece, all new. 0 turns a limit off; the two durations must be above 0. Fractions are
+# These keys of the config piece. 0 turns a limit off; the two durations must be above 0. Fractions are
 # accepted (a test waits seconds, not minutes); a wrong value falls back to its default with one stderr line.
 IO_DEFAULTS = {'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0, 'admission_disk_min_free_pct': 0,
                'admission_io_escape_after_min': 20, 'admission_disk_max_wait_min': 30,
-               'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20}
-IO_PERCENT_KEYS = ('admission_io_full_max_pct', 'admission_disk_min_free_pct', 'admission_cpu_some_max_pct')
+               'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20,
+               'admission_cpu_escape_jobs_max_pct': 25}
+IO_PERCENT_KEYS = ('admission_io_full_max_pct', 'admission_disk_min_free_pct', 'admission_cpu_some_max_pct',
+                   'admission_cpu_escape_jobs_max_pct')
 IO_POSITIVE_KEYS = ('admission_io_escape_after_min', 'admission_disk_max_wait_min', 'admission_cpu_escape_after_min')
 
 
@@ -2553,12 +2559,62 @@ def cpu_block(settings, some):
             'text': f'cpu-pressure: CPU saturada {some:g} % > {limit:g} % (PSI some avg60): se espera a que baje'}
 
 
+CPU_USE_S = float(os.environ.get('HEAVY_JOB_CPU_USE_S', '10'))   # the shortest window that says what a job uses
+CONTAINER_CLIENTS = {'docker', 'docker-compose', 'podman', 'nerdctl', 'ddev'}
+_CPU_USE = {}                 # of this waiter: job -> (when, CPU ticks of its tree), the start of its window
+
+
+def jobs_cpu_pct(jobs):
+    """The share of the whole machine's CPU that the trees of these running jobs use together, or None when it cannot be
+    told: a job without information, one seen for less than CPU_USE_S by this waiter, or one that works through a
+    container client (what it runs hangs from another process). A process that ended counts through its parent. The windows
+    start again together, once all of them have been read, and any that nobody looked at for a while starts again alone."""
+    root, now, total, known, kept, latest = proc_root(), time.monotonic(), 0.0, True, {}, {}
+    for info in jobs:
+        try:
+            pids = tree_pids(root, int(info['pid']))
+            ticks = sum(tree_cpu_ticks(root, pid) for pid in pids)
+        except (TypeError, KeyError, ValueError):      # no json, or a process that is gone
+            known = False
+            continue
+        key = (info['pid'], info.get('started_ts'))
+        since, before = _CPU_USE.get(key, (now, ticks))
+        if now - since > 12 * CPU_USE_S or ticks < before:
+            since, before = now, ticks
+        kept[key], latest[key] = (since, before), (now, ticks)
+        if now - since < CPU_USE_S or any(container_client(root, pid) for pid in pids):
+            known = False
+        else:
+            total += 100.0 * (ticks - before) / (os.sysconf('SC_CLK_TCK') or 100) / (now - since) / (os.cpu_count() or 1)
+    _CPU_USE.clear()
+    _CPU_USE.update(latest if known else kept)
+    return total if known else None
+
+
+def tree_cpu_ticks(root, pid):
+    """CPU ticks of a process and of its children that already ended."""
+    data = _read_bytes(os.path.join(root, str(pid), 'stat'))
+    return sum(map(int, data[data.rindex(b')') + 2:].split()[11:15])) if data else 0
+
+
+def container_client(root, pid):
+    argv = (_read_bytes(os.path.join(root, str(pid), 'cmdline')) or b'').split(b'\0')[:2]    # also `bash /x/docker`
+    return any(os.path.basename(part.decode('utf-8', 'replace')) in CONTAINER_CLIENTS for part in argv)
+
+
 def cpu_escape_open(spec, directory, held, settings, now):
-    """The CPU can stay busy with work no job started: after `admission_cpu_escape_after_min` above the limit, and with no
-    gated `run` job holding a slot, one job goes in."""
+    """The CPU can stay busy with work no job started: after `admission_cpu_escape_after_min` above the limit, one job goes in
+    when the gated `run` jobs that hold slots use together less than `admission_cpu_escape_jobs_max_pct` of the machine (0:
+    when there is none). One that cannot be measured counts as busy."""
     since = wait_since(CPU_WAIT_FILE)
-    return since is not None and now - since >= settings['admission_cpu_escape_after_min'] * 60 \
-        and not gated_run_holds_slot(spec, directory, held)
+    if since is None or now - since < settings['admission_cpu_escape_after_min'] * 60:
+        return False
+    jobs = gated_runs(spec, directory, held)
+    if not jobs:
+        return True
+    limit = settings['admission_cpu_escape_jobs_max_pct']
+    used = jobs_cpu_pct(jobs) if limit > 0 else None
+    return used is not None and used < limit
 
 
 def _number(value):
@@ -2683,23 +2739,22 @@ def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, setti
     return block
 
 
-def gated_run_holds_slot(spec, directory, held):
-    """Does a `run` job that the I/O rule gates hold a slot of `spec`'s own pool (`held`, as `probe_slots` found them in
-    `directory`) or of another pool? A held slot without a json counts as one; a `hold` and a rest-group job the rule does
-    not gate (typecheck, lint, light) do not: an emulator never ends, and a stream of `tsc` would keep the escape shut for
-    ever (design D5). Jobs nothing wrapped are not looked at."""
-    def gated(where, i):
-        info = read_info(where, i)
-        return info is None or (info.get('mode') == 'run' and info.get('io_gated', True))
-    if any(gated(directory, i) for i in held):
-        return True
+def gated_runs(spec, directory, held):
+    """The information of each `run` job that the I/O rule gates and that holds a slot of `spec`'s own pool (`held`, as
+    `probe_slots` found them in `directory`) or of another pool; None for a held slot without a json, which counts as one. A
+    `hold` and a rest-group job the rule does not gate (typecheck, lint, light) do not count: an emulator never ends, and a
+    stream of `tsc` would keep the escape shut for ever (design D5). Jobs nothing wrapped are not looked at."""
+    places = [(directory, i) for i in held]
     for name, count in ((CPU_POOL, slot_count), (LIGHT_POOL, light_slot_count), (SHORT_POOL, short_slot_count)):
-        if name == spec['name'] or count() < 1:
-            continue
-        other = pool_spec(name)
-        if any(gated(other['dir'], i) for i in held_slots(other['dir'], other['n'])):
-            return True
-    return False
+        if name != spec['name'] and count() >= 1:
+            other = pool_spec(name)
+            places += [(other['dir'], i) for i in held_slots(other['dir'], other['n'])]
+    infos = [read_info(where, i) for where, i in places]
+    return [info for info in infos if info is None or (info.get('mode') == 'run' and info.get('io_gated', True))]
+
+
+def gated_run_holds_slot(spec, directory, held):
+    return bool(gated_runs(spec, directory, held))
 
 
 def reserved_cpu_head_fits(unwrapped, now, arrived):
@@ -5443,7 +5498,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                     # the memory pressure rule was evaluated (light jobs never wait for it)
                     pressure_wait_mark(block is not None and block['reason'] in ('pressure', 'app-scope'))
                 escaped = False
-                if block is not None and block['reason'] == 'io-pressure':
+                # the emergency exits are for who waits: a `--no-wait` try has another way, and every one of them would take
+                # the exit from a job in the queue, or keep its clock running for nobody
+                if block is not None and block['reason'] == 'io-pressure' and not no_wait:
                     pressure_wait_mark(True, IO_WAIT_FILE)
                     if io_escape_open(spec, directory, held, ios, time.time(), unwrapped, ticket and ticket['ts']):
                         # the pressure may come from outside the semaphore: let one job through, the other rules still apply
@@ -5451,7 +5508,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                                                io_escape=True, **readings)
                         escaped = block is None
                 cpu_escaped = False
-                if block is not None and block['reason'] == 'cpu-pressure':
+                if block is not None and block['reason'] == 'cpu-pressure' and not no_wait:
                     pressure_wait_mark(True, CPU_WAIT_FILE)
                     if cpu_escape_open(spec, directory, held, ios, time.time()):
                         block, cpu_escaped = None, True
@@ -5494,8 +5551,8 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                         pressure_wait_mark(False, IO_WAIT_FILE)     # only an admission that passed the rule restarts it
                     if cpu_escaped:
                         print('heavy-job: la CPU lleva más de '
-                              f'{ios["admission_cpu_escape_after_min"]:g} min saturada y no corre ningún trabajo pesado: '
-                              'arranco este por la salida de emergencia (cpu_escape).', file=sys.stderr)
+                              f'{ios["admission_cpu_escape_after_min"]:g} min saturada y los trabajos pesados en marcha casi no '
+                              'la usan: arranco este por la salida de emergencia (cpu_escape).', file=sys.stderr)
                     if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0:
                         pressure_wait_mark(False, CPU_WAIT_FILE)      # the next one waits its own time
                     if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
@@ -5516,14 +5573,14 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                 disk_timeout_exit(block, time.monotonic() - disk_since)
         else:
             disk_since = None
-        if io_gated and ios['admission_io_full_max_pct'] > 0:
+        if io_gated and ios['admission_io_full_max_pct'] > 0 and not no_wait:
             # The escape clock measures how long the reading has been above the limit with a job under the rule waiting
             # (design D5): every such waiter that did not pass the rule renews it, also one that found no free slot or
             # stands behind the queue and never evaluated it, or the record would expire while the escaped job runs.
             io_now = io_reading() if io_now is _UNREAD else io_now
             if io_block(ios, io_now) is not None:
                 pressure_wait_mark(True, IO_WAIT_FILE)
-        if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0 and cpu_block(ios, cpu_reading()):
+        if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0 and not no_wait and cpu_block(ios, cpu_reading()):
             pressure_wait_mark(True, CPU_WAIT_FILE)     # like the I/O clock: whatever rule this poll reports
         waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)

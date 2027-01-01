@@ -31,6 +31,15 @@ notes:
     optional preflight checks); everywhere else `check` says LOCAL and nothing changes. It launches cloud sessions
     with the Claude Code CLI (`claude --cloud`, which needs `script` for a pseudo-terminal) and reads results back
     from the branch cloud-tests-results of the project's remote.
+  - >-
+    The cloud runs one suite of a project at a time. A suite whose recipe declares `here` (the command that runs it on a
+    developer's machine; `affected.here: true` for the selected tests) starts on this machine when the cloud would leave it in
+    the queue and heavy-job admits it at once. The cloud-tests config key `here` decides per machine: `auto` (on where the
+    threads and memory give more than one slot), `when-queued` or `off`. Without `here` in the recipe nothing runs here.
+  - >-
+    The CPU limit of heavy-job (`admission_cpu_some_max_pct`, off by default) has an exit for load that is not its own: after
+    `admission_cpu_escape_after_min` one waiting job starts when the running ones use together less than
+    `admission_cpu_escape_jobs_max_pct` (25) of the machine.
   - "Projects that must never go to the cloud are listed in the cloud-tests config piece (excluded_names, excluded_owners, excluded_paths); by default none is."
   - >-
     A cloud run that the pump finds more than 3 hours past its deadline is expired, not relaunched (its requester is

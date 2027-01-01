@@ -27,6 +27,7 @@
   "admission_disk_max_wait_min": 30,
   "admission_cpu_some_max_pct": 0,
   "admission_cpu_escape_after_min": 20,
+  "admission_cpu_escape_jobs_max_pct": 25,
   "scan_share_s": 15,
   "app_scope_globs": [
     "app.slice/app-com.anthropic.Claude-*.scope",

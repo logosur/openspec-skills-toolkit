@@ -1,0 +1,99 @@
+# Behaviour contract of the place where cloud-tests runs a suite. How to add one, how the gates fail: README.md here.
+contract: cloud-local-route
+summary: A suite the cloud would leave waiting starts on this machine when there is room for it now.
+paths:
+- global/scripts/cloud-tests
+- global/config/cloud-tests.json
+behaviors:
+- id: CR-RECIPE-SAYS-HERE
+  statement: A suite runs on this machine only when its recipe declares how, with a command it already declares for that
+    suite, and never to build an app, call Gradle, start an emulator or render video.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RecipeTest::test_no_key_no_change
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RecipeTest::test_a_command_that_is_not_the_suite
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RecipeTest::test_wrong_shapes_say_what_is_wrong
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RecipeTest::test_here_may_be_a_local_command
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RecipeTest::test_an_app_build_an_emulator_or_a_render_never_runs_here
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RecipeTest::test_the_job_has_the_kind_of_the_classifier
+- id: CR-SAME-REQUEST
+  statement: A request the cloud would leave in its queue starts on this machine in the same call when heavy-job admits
+    it at once, and otherwise says why not.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_busy_runner_and_a_free_machine
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_account_out_of_usage
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_the_cloud_cannot_start
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_the_cloud_cannot_start_and_there_is_no_room
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_free_runner_goes_to_the_cloud
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_the_checkout_has_other_code
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_a_red_is_told_and_not_reused
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_newer_code_replaces_the_run_here
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_an_affected_run_runs_its_steps_without_the_setup
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_no_free_slot
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_somebody_waits
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_more_memory_than_there_is
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_an_ml_suite_needs_two_slots
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_a_heavy_job_that_does_not_answer_is_no_room
+- id: CR-LOOKED-AT-AGAIN
+  statement: Each pass of the pump looks again at this machine for the oldest queued run that can run here.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_a_slot_frees_later
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_the_real_pump_starts_it_and_lives_while_it_runs
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_the_oldest_first_and_one_per_pass
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_the_path_of_who_asked
+- id: CR-RESULT-OF-THE-CODE
+  statement: A run here gives a result only for exactly the requested code, run to its end; any other goes back to the
+    cloud queue.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_the_code_changes_meanwhile
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_the_suite_leaves_a_file
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_exits_that_are_not_a_result
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_time_limit_stops_the_whole_group
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_a_step_that_does_not_exist
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_steps_run_one_after_another_and_one_red_is_a_red
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_a_request_inside_a_heavy_job_takes_its_own_slot
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_the_stopped_job_gives_the_run_back
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_killed_also_with_the_account_at_its_limit
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_a_reservation_nobody_fulfils
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_a_run_that_had_waited_almost_three_hours
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_a_late_result_writes_nothing
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_a_newer_run_makes_it_superseded
+- id: CR-ONE-RUN
+  statement: A run here is one run for every reader, is started once, and no local copy of it is allowed or killed by
+    mistake.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_wait_poll_and_a_second_request
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_an_unknown_state_is_not_green
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_one_an_older_version_sent_to_the_cloud
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_a_cloud_result_that_arrives_late_counts
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::GuardTest::test_a_copy_by_hand_is_refused_and_the_run_goes_on
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::GuardTest::test_a_suite_that_wraps_itself
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::GuardTest::test_the_mark_of_another_run_opens_nothing
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReservationTest::test_two_at_the_same_time
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReservationTest::test_here_run_without_the_token_does_nothing
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReservationTest::test_the_ledger_is_free_while_a_job_starts
+- id: CR-NOT-A-CLOUD-PROOF
+  statement: A request for a cloud result never runs here nor takes a result from here.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::CloudOnlyTest::test_forced_to_the_cloud
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::CloudOnlyTest::test_forced_while_it_runs_here
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::CloudOnlyTest::test_a_queued_run_is_kept_for_the_cloud
+- id: CR-EACH-MACHINE
+  statement: Each machine decides if it runs suites, by default from its own size, and the wait of each place is
+    measured.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ModeTest::test_auto_follows_the_machine
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ModeTest::test_the_word_of_the_config_wins
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ModeTest::test_a_wrong_value_is_auto_and_says_so
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ModeTest::test_a_small_machine
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ModeTest::test_off_starts_nothing
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ModeTest::test_the_shipped_default_is_auto
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::MeasureTest::test_both_places
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::MeasureTest::test_nothing_yet
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::MeasureTest::test_check_names_the_suites

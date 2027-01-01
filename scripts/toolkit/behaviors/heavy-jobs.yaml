@@ -346,3 +346,28 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_the_slots_file_reaches_them_too
   - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_a_clamped_weight_grows_back_with_the_pool
   - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_lowered_slots_hold_a_waiter_back
+- id: HJ-CPU-ESCAPE-BY-USE
+  statement: With the CPU saturated for long, one waiting job starts when the running ones use little of the machine;
+    one that cannot be measured counts as busy.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::EscapeTest::test_a_light_job_no_longer_shuts_it
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::EscapeTest::test_a_job_that_is_the_cause_keeps_it_shut
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::EscapeTest::test_zero_means_any_job_keeps_it_shut
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::EscapeTest::test_only_a_held_emulator_opens_it_as_before
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::EscapeTest::test_the_clock_starts_again_after_each_start
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::EscapeTest::test_a_suite_in_a_container_counts_as_busy
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_the_share_of_the_whole_machine
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_a_child_that_ended_counts_through_its_parent
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_two_jobs_that_started_apart_are_added
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_an_old_window_is_not_used
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_what_cannot_be_read_is_unknown
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_a_container_client_anywhere_in_the_tree
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_a_held_slot_without_information_keeps_it_shut
+- id: HJ-ESCAPES-FOR-WAITERS
+  statement: A try with `--no-wait` neither renews the clocks of the CPU and I/O escapes nor starts through them.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::WithoutWaitingTest::test_every_try_exits_75_and_leaves_no_clock
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::WithoutWaitingTest::test_a_try_does_not_take_the_exit_from_a_job_that_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::WithoutWaitingTest::test_the_same_with_the_io_pressure
