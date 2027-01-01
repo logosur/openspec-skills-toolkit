@@ -68,6 +68,16 @@ def local_text(moment, tzinfo, other_day):
     return shown.strftime('el %d-%m a las %H:%M' if other_day else 'las %H:%M')
 
 
+def own_settings(test, home):
+    """For as long as `test` lasts this process reads settings under `home` only. The program reads some of them while it
+    runs (the budget of wake-ups, the resume approval), so patching only while a module loads leaves a loaded module
+    reading those of whoever runs the tests."""
+    own = mock.patch.dict(os.environ, {'HOME': home,
+                                       'CLAUDE_TOOLKIT_CONFIG_DIR': os.path.join(home, '.claude', 'toolkit', 'config')})
+    own.start()
+    test.addCleanup(own.stop)
+
+
 class AccountSwitchTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix='account-switch-state-')
@@ -88,6 +98,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.queue = tempfile.mkdtemp(prefix='account-switch-queue-')   # nor the real ask queue
         for d in (self.home, self.queue):
             self.addCleanup(shutil.rmtree, d, True)
+        own_settings(self, self.home)
         self.queue_bin = ASK_QUEUE
         # Existing tests run without credentials/usage fixtures; opt out of quota admission in the base fixture
         # (ResumeAdmissionTest tests admission with the real defaults).
@@ -3519,6 +3530,7 @@ class ResumeAdmissionTest(unittest.TestCase):
         self.home = tempfile.mkdtemp(prefix='account-switch-adm-home-')
         self.addCleanup(shutil.rmtree, self.state, True)
         self.addCleanup(shutil.rmtree, self.home, True)
+        own_settings(self, self.home)
 
     def module(self):
         spec = importlib.util.spec_from_loader('account_switch_adm',
@@ -3634,6 +3646,7 @@ class ModuleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='account-switch-mod-')
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_settings(self, self.mkdir('home'))
         self.state = self.mkdir('state')
         self.projects = self.mkdir('projects')
         self.app = self.mkdir('app')
