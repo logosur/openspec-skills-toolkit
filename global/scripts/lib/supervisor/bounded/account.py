@@ -4,7 +4,7 @@ import time
 
 from .. import settings, util
 from . import exits
-from .limits import cap
+from .limits import cap, longest
 
 DECISIONS = ('justified', 'relieved', 'stopped')
 
@@ -119,7 +119,14 @@ def facts(acc, view, now, missing=True):
             acc['silent'] = acc.get('until', 0)
             out.append('dos revisiones seguidas sin que el programa haya medido nada')
         since = owed(acc, view, now)
-        due = since is not None and now - since >= cap(settings.TASK_REVIEW_GRACE_MIN)
+        # with an accepted hour that has not come, its session is asked again and the supervisor hears nothing
+        kept = not acc.get('bare') and (acc.get('until') or 0) > now
+        due = since is not None and not kept and now - since >= cap(settings.TASK_REVIEW_GRACE_MIN)
+        # what was told before the work got to the most of age, its hour for one, does not put off the notice of its age
+        most = now - view['counted'] + longest(view['mode']) if view['old'] else 0
+        if most and not view['queued']:
+            due = now - most >= cap(settings.TASK_REVIEW_GRACE_MIN)
+            told = told if told and told >= most + cap(settings.TASK_REVIEW_GRACE_MIN) else None
         again = told is None or now - told >= every
         if view['queued'] and told is not None and not view['old']:
             again = again and not view['moving'] and now >= view['still'] + cap(settings.TASK_HARD_LIMIT_MIN)

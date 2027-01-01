@@ -15,7 +15,8 @@ from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, ans
 DAY = 86400
 HANGS = {'hang-still': 'still', 'hang-loop': 'loop', 'hang-wait': 'wait'}
 PROVOKED = [word for name in HANGS for word in ('--provoked', name)]
-NEW, QUEUED_JOB = 'python3 crawl.py', '~/.claude/scripts/heavy-job run --label {} -- python3 crawl.py'
+# each job runs a program of its own: two with the same one are the same work
+NEW, QUEUED_JOB = 'python3 crawl.py', '~/.claude/scripts/heavy-job run --label shots -- python3 {}.py'
 
 
 def accounted(w, task, minute=None, *extra, **kw):
