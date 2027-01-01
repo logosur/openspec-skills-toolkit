@@ -39,7 +39,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   aunque el trabajo muera.
   Emulador que debe seguir encendido: `heavy-job hold --kind emulator --label '<avd>' -- <comando>`.
 - **Dos grupos, cada uno con su cola:** compilar apps y correr tests comparten los huecos de CPU (`default_slots` de la
-  pieza de configuración `heavy-job`, 4 por defecto); instalar dependencias, comprobar tipos y lint tienen los suyos
+  pieza de configuración `heavy-job`; por defecto salen de los hilos y la RAM de la máquina, y si el número cambia lo ven
+  también los trabajos que ya esperan); instalar dependencias, comprobar tipos y lint tienen los suyos
   («resto», 3 por defecto), que no esperan detrás de una suite. Decide el comando, no `--kind`. Un script va al resto
   solo con `--kind install|typecheck|lint|light`, y usarlo para un script que compila o corre tests es esquivar el
   semáforo.
