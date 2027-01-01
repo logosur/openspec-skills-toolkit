@@ -2,6 +2,7 @@
 import re
 
 from .. import settings, util
+from . import limits
 
 GENERIC = set('''sigue siguen seguir en marcha trabajando trabaja trabajo ok vale bien todo toda correcto correcta esta estan
 haciendo hace lo que debe normal avanza avanzando progresa activo activa tarea task ayudante agente proceso orden comando
@@ -55,7 +56,7 @@ def untrue(clock, view, seen, loop, gone, now):
         return 'sus procesos ya no existen: lee su salida y relánzala o di que no hace falta'
     if not served and clock.get('reviewed') and advanced <= clock['reviewed']:
         return 'el programa no ha medido ningún avance desde la revisión anterior (actividad no es avance)'
-    if view['past'] and (served or view['mode'] == 'test' or now - advanced > settings.TASK_REVIEW_MIN * 60):
-        return (f'ha pasado su límite de {util.span(view["limit"])} y una respuesta no lo alarga: llévala a la nube, '
+    if view['past'] and (served or now - advanced > settings.TASK_REVIEW_MIN * 60):
+        return (f'{limits.why_past(view)} y una respuesta no lo alarga: llévala a la nube, '
                 'párala y rehazla de otra forma, o registra una salida')
     return ''

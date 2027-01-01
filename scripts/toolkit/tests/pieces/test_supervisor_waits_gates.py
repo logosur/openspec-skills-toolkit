@@ -95,19 +95,16 @@ class OwnerGateTest(GateBase):
 
     def test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow(self):
         # review C-c: one block per turn end for all of them, not one per wait on consecutive turn ends
-        self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=40 * 60, cwd=self.repo_dir)
-        self.add_wait(103, self.cli_pid, 'until [ -f /tmp/third-result ]; do sleep 5; done', age=50 * 60, cwd=self.repo_dir)
+        # younger than 40 minutes: from there the account that nobody gave (TASKOVERDUE) holds the turn on its own
+        self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=31 * 60, cwd=self.repo_dir)
+        self.add_wait(103, self.cli_pid, 'until [ -f /tmp/third-result ]; do sleep 5; done', age=32 * 60, cwd=self.repo_dir)
         self.watch(timeout='2')
         first = self.stop('cli-sup')
         for pid in (101, 102, 103):
             self.assertIn(f'--sent local_a --pid {pid}', first)
         self.assertEqual(first.count('waits --text local_a'), 1)
         self.assertIn('waits --text local_a', self.stop('cli-sup'))          # the second block of the limit of 2
-        for _ in range(2):                                  # no third for the dead waits: the same work is past its limit
-            held = self.stop('cli-sup')
-            self.assertIn('TASKOVERDUE local_a', held)
-            self.assertNotIn('waits --text', held)
-        self.assertEqual(self.stop('cli-sup'), '')                           # and nothing more, for any of the three
+        self.assertEqual(self.stop('cli-sup'), '')                           # and no third, for any of the three
 
     def test_the_supervisors_own_dead_wait(self):
         self.cli_run('waits', '--dir', self.repo_dir, '--sent', 'local_a', '--pid', '101', '--delivery', 'delivered')

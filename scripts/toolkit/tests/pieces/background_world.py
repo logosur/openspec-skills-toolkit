@@ -6,6 +6,8 @@ result is the timeline of who was told what. Each world runs in its own forked p
 and the library is loaded fresh with the paths of that world."""
 import contextlib
 import fcntl
+import functools
+import glob
 import io
 import json
 import multiprocessing
@@ -260,11 +262,15 @@ class World:
         time.time = lambda: self.now
         if speaks:
             self.passed(case)
-        from supervisor import cli, providers, reviews
+        from supervisor import cli, projects, providers, reviews
+        # which repository a folder belongs to does not change in a world: one `git` for each folder, not two a minute
+        projects.common_dir_of = functools.lru_cache(None)(projects.common_dir_of)
+        cli.build_parser = functools.lru_cache(None)(cli.build_parser)
         self.lib_cli, self.reviews, self.providers = cli, reviews, providers
         providers.heavy_job_state = self.heavy
         providers.notify = lambda title, text: self.log.append((self.minute, 'owner', f'{title}: {text}')) or True
         # the account of R16d goes with every answer: the latest hour that the program admits
+        self.hours = {}
         self.accounts = '--until' in self.cli_call('review', '--help')[1]
         self.watcher(True)
         self.project = {'key': case.key, 'checkout': case.repo_dir, 'name': 'demo'}
@@ -545,15 +551,28 @@ class World:
 
     def review(self, task, doing, did, verdict='correcto', session='cli-a', ordered='yes', *extra, by=None):
         if self.accounts and '--until' not in extra and '--expect-min' not in extra and '--exit' not in extra:
+            if self.hours.get(task, 0) <= self.now:         # a new hour only when the one it gave has passed
+                self.hours[task] = (self.now + 30 * 60) // 60 * 60
             extra = (*extra, '--produced', did, '--time-in', doing,
-                     '--until', time.strftime('%H:%M', time.localtime(self.now + 6 * 3600)))
+                     '--until', time.strftime('%H:%M', time.localtime(self.hours[task])))
         os.environ['CLAUDE_CODE_SESSION_ID'] = by or session
         self.call(session, 'Bash', {'command': f'~/.claude/scripts/supervisor-lock review --session {session} --task {task}'})
         result = self.cli_call('review', '--session', session, '--dir', self.rows[0]['cwd'], '--task', task, '--doing',
                                doing, '--as-ordered', ordered, '--verdict', verdict, '--did', did, *extra)
         os.environ['CLAUDE_CODE_SESSION_ID'] = 'cli-a'
         self.done.append((self.minute, 'review') + result)
+        if task in self.hours and not self.accounted(self.hours[task]):
+            del self.hours[task]                            # nobody had asked for an hour yet
         return result
+
+    def accounted(self, hour):
+        """Whether the ledger keeps `hour` as the one that some work gave."""
+        for path in glob.glob(os.path.join(self.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'goals-*.json')):
+            with open(path) as fh:
+                if any(h['at'] == hour for g in json.load(fh)['goals'].values() for name in ('clock', 'shadow')
+                       for h in ((g.get(name) or {}).get('acc') or {}).get('hours', [])):
+                    return True
+        return False
 
     def case_exit(self, task, *extra, by='cli-a', session='cli-a'):
         """An answer about a task that is over: no sentences, only the way out."""

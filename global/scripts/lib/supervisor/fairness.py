@@ -128,7 +128,13 @@ def valid_record(key, kind, job, now=None):
     rec = record_of(key, kind, job)
     if not rec or not 0 <= now - rec['at'] < renew_s(kind):
         return None
-    return rec if kind != 'exits' or still_true(key, rec, now) else None
+    return rec if kind != 'exits' or not limits_speak() or still_true(key, rec, now) else None
+
+
+def limits_speak():
+    """Whether the limits of background work refuse and tell, or only record (R16): until then an exit is as it was."""
+    from .bounded import share
+    return share.speaks()
 
 
 def produces(sessions, cwd, now):
@@ -302,7 +308,7 @@ def _check_run(args, project):
     state = waits.cloud_run_state(run, project.get('checkout'), project.get('base_key') or project['key'])
     if state is None:
         util.die(f'--run {run}: cloud-tests has no run with that id for this project (a run of another project does not count, or its ledger cannot be read)', 2)
-    if state not in ('queued', 'sent'):
+    if state not in ('queued', 'sent') and limits_speak():
         util.die(f'--run {run}: that run is {state}, not queued or sent: it takes nothing off the queue', 2)
     return run
 
@@ -333,7 +339,7 @@ def cmd_queue_exit(args):
     if entry is None:
         util.die(f'--job {args.job}: no job of this project waits in the machine queue with that pid or id', 2)
     now = time.time()
-    who = None if args.exit == 'cloud' else answering(args, entry['job'], project.get('checkout'), now)
+    who = None if args.exit == 'cloud' or not limits_speak() else answering(args, entry['job'], project.get('checkout'), now)
     write_record(project['key'], 'exits', entry['job'], {
         'exit': args.exit, 'run': run, 'reason': reason, 'session': owner.get('session_id'), 'at': now, 'who': who,
         'checkout': project.get('checkout'), 'base_key': project.get('base_key')})

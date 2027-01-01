@@ -115,3 +115,57 @@ Not by the author.
 | `NotProgressTest` | 11 | R1.10, R1.13, R1.7, R1.8, R4.12, R4.13, R4.8, R4.9, R5.4, R5.6, R6.9 | — |
 | `QueueTest` | 2 | R8.6, R9.1 | — |
 | `RunnerTest` | 1 | R2.3 | — |
+
+## Expected values that changed in tests already written
+
+The minutes come from the amended text; none was changed to follow the code.
+
+| Test | It said | It says | The requirement that gives it |
+|---|---|---|---|
+| `HealthyTest` R4.10, R4.11, R4.14, R4.15 | the supervisor hears nothing | it hears at 60, once | R16d: the hour given at 30 is at most 30 minutes away, and passing it is told once (design D2, "advances, approved every 15 minutes") |
+| `HiddenWorkTest` R0.5 | the session hears of the hung command at `[15, 20]` | at `[15, 20, 30]`: at 30 the review of its helper wakes it, and the text names the command too | R3, R3.4: one text names everything that is owed |
+| `HealthyTest` R2.15 (fixture) | the result of a cloud run as a number | as the ledger writes it, a record with `exit` and `duration_s` | the real form of the ledger |
+| `NotProgressTest` R1.7 (fixture) | every wait of the helper ends with `ok` | it ends with the word that its order prints | R4c: what is written in the order is not news |
+| `LostEndTest` R7.13 (fixture) | the command of the helper was also launched by the session | only the helper launches it | R0c |
+
+The older replays were written for a grace of 15 and a second look at 10. The amended text says 10 and 5 (D8), and that gives most of the rows:
+
+| Replay (`test_background_replays`) | It said | It says | The requirement that gives it |
+|---|---|---|---|
+| nobody answers: R1.1, R1.5, R7.1, R9.2 to R9.6, R13.1, R13.2, the text of R7.2, R9.3 | the supervisor at 30, 45… | at 25, 40, 55… | R9: owed since 15, and the grace is 10 |
+| R1.2 | 51 | 46, and the first session answers once | R9; the time of both sessions is one (R1) |
+| R1.4 | `[20, 35, 50]` | `[25, 40]` | R9: the third cut owes the review at 15; a refused answer is not recorded |
+| first `correcto` accepted, then nothing advances: both nights, R3.2, R8.1, R9.1, R5.1 | the session at 15, 25, 40… | at 15, 20, 35… | R3b: the second look is at 5 |
+| R5.2 | answers at 15 and 30, supervisor at 45 | at 15 and 20, supervisor at 30 | R3b, R9 |
+| R2.2, R2.9, R2.5 and R2.4 | supervisor at 5 after the limit | at 10 after it | R9 |
+| R2.5, R2.11 (servers and held slots) | the session hears once | every 15 minutes, also with time given; the supervisor at 40, or 100 with time until 90 | R2d |
+| R2.6 | the supervisor between 120 and 125 | the session every 15 to 120; the supervisor at 60, 90 and 120 (its hour passed) and at 130 (its age) | R16d, R2b |
+| R2.8, R8.3 | parked work is asked about once | every 15 minutes, and the supervisor at 145 | R8 |
+| R3.1 | nothing for the supervisor | at 25 | R9: nobody answered |
+| R6.1, R6.4 | nothing at 70; supervisor at 70 | with progress, nothing; without it, 80, and 75 when it stops at 36 | R6, R9 |
+| R6.5 | twice, in two ranges | the session every 15 to 120, then at 150; the supervisor at 60, 90, 120, 130 and 160 | R6b, R16d |
+| R8.2 | 46 or 47 | 65 | R8: 15 without other work, then the grace |
+| the night of the battery | it printed results that only a test runner gives; the supervisor at 45, 60… | its fixture prints a counter; the supervisor at 40, 55… | R4 (fixture); R16d: no account was accepted since 30 |
+| the night of the short waits | the first `correcto` accepted; supervisor at 30, 45 | refused; supervisor at 25, 40, 55 | R4d, R5: the same order with the same result; R9 |
+| R4.5 (fixture) | every file read has the same content | each has its own | R4: a line read that is new |
+| R9.4 (fixture) | nobody answers | its session answers, and the line comes at the limit | R9 |
+| R3.4 | the command of a helper named inside the line of its helper | in a line of its own | R3c |
+| R0.1 | 30 | 25 | R9: nobody answered |
+
+`test_background_matrix`: with the same two values. Nobody answers: supervisor at 25 and 40. A first `correcto` with nothing to show: the
+session at 15, 20, 35 and 50, and the supervisor at 30 and 45. A test nobody knows: 30, and 40 for its supervisor.
+
+The tests of the controls that existed (`test_supervisor_reviews`, `test_supervisor_waits_gates`) are those of `main`, with every expected value as it
+was. They found two faults of the product: `REVIEWLATE` was missing from the events that wake a supervisor on guard, and it was silenced for
+work that the limits had already named. The starting data of five of them changed, because their work got to its limit inside the test, where R16d asks
+for an account from installation:
+
+| Test | It started with | It starts with | The requirement that asks there |
+|---|---|---|---|
+| `test_an_attended_review_never_reaches_the_supervisor_and_is_due_again` | a helper of 16 minutes, looked at again at 30 | of 15.5, looked at again at 29.5 | R16d: the account is asked at 30 |
+| `test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes` | the same | the same | R16d |
+| `test_a_real_test_of_forty_minutes_asks_nothing_of_anybody` | a test nobody knows, of 40 minutes | one that usually takes 40 | R2, R16d: a test is asked at its own limit, 30 when nobody knows it |
+| `test_the_own_watchers_are_not_tasks_but_an_agent_that_chains_them_is` | waits of 33 minutes for a job and a run that do not exist | of 28, for a job of 10 minutes and a run that exist | R2e, R16a: a wait for what does not exist is told |
+| `test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow` | waits of 40 and 50 minutes | of 31 and 32 | R16d, R9c: without an account in the grace, the turn is held from 40 |
+
+The simulated session gives a new hour only when the one that it gave has passed (design D2); before, it gave a later one in each answer.

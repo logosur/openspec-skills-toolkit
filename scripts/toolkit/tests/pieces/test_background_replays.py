@@ -34,6 +34,19 @@ def answering(w, *tasks, verdict='correcto', **kw):
     return child
 
 
+def parks(w, task, *others):
+    """The session parks `task` the first time it is asked, and answers `correcto` for it and for `others` after that."""
+    answering(w, task, *others)
+    later = w.child
+
+    def child(text):
+        if f'orden {task} ' in text and not any(what == 'review' for _, what, *_ in w.done):
+            answer(w, task, '--exit', 'park', verdict='atascada')
+        else:
+            later(text)
+    w.child = child
+
+
 def codes(w):
     return [code for *_, code, _ in w.done]
 
@@ -68,7 +81,7 @@ def night(w, supervisor=None, until=234):
         if minute < 15 or minute >= 225:
             if minute == 225:
                 battery.run()
-            battery.advance()
+            battery.print(f'captura {minute + 1}/300')
         elif minute == 15:
             battery.rest()
             battery.queue()
@@ -84,11 +97,11 @@ class December29Test(ReplayBase):
     def test_the_supervisor_hears_at_the_limit_and_every_fifteen_until_it_ends(self):
         out = self.replay(night)
         self.assertEqual(out['session'], list(range(15, 234, 15)))
-        # approved at 15 with progress: the limit is then 45
-        self.assertEqual(out['supervisor'], list(range(45, 234, 15)))
+        # approved at 15 with progress, and no account of it was accepted since 30
+        self.assertEqual(out['supervisor'], list(range(40, 234, 15)))
         self.assertEqual([m for m, _, code, _ in out['done'] if not code], [15], 'approved past its limit')
         first = next(t for _, who, t in out['log'] if who == 'supervisor')
-        self.assertIn('45 min', first)
+        self.assertIn('40 min', first)
         self.assertIn('cola', first)
 
     def test_a_false_exit_is_refused_and_silences_nothing(self):
@@ -96,7 +109,7 @@ class December29Test(ReplayBase):
             w.done.append((w.minute, 'exit') + w.exit_queue(battery, 'other-work', MEANWHILE))
         out = self.replay(night, claims, 100)
         self.assertEqual({code for _, what, code, _ in out['done'] if what == 'exit'}, {2})
-        self.assertEqual(out['supervisor'], [45, 60, 75, 90])
+        self.assertEqual(out['supervisor'], [40, 55, 70, 85, 100])
 
     def test_the_turn_of_the_supervisor_is_held_twice_for_each_step(self):
         def scenario(w):
@@ -120,7 +133,7 @@ class December29Test(ReplayBase):
             out = night(w, moves, 72)
             return w.moved, out['supervisor']
         moved, told = self.replay(scenario)
-        self.assertEqual((moved and moved[0], told), (0, [45]), moved)
+        self.assertEqual((moved and moved[0], told), (0, [40]), moved)
 
 
 class December5Test(ReplayBase):
@@ -138,7 +151,7 @@ class December5Test(ReplayBase):
 
     def test_a_loop_that_waits_for_a_word_that_never_comes(self):
         session, supervisor, approved = self.night_of('until grep -q passed /tmp/none.log; do sleep 60; done')
-        self.assertEqual(session, [15] + list(range(25, 212, 15)))
+        self.assertEqual(session, [15] + list(range(20, 212, 15)))
         self.assertEqual((supervisor, approved), (list(range(30, 212, 15)), [15]))
 
     def test_a_wait_of_the_toolkit_on_a_queued_job(self):
@@ -147,7 +160,7 @@ class December5Test(ReplayBase):
             w.case.add_proc(990, 1, ['python3', 'heavy-job', '_detached', 'j1'], age=0)
             w.case.write(f'{w.case.jobs}/j1/runner.json', json.dumps({'pid': 990, 'admitted': None}))
         session, supervisor, approved = self.night_of('heavy-job wait j1 --timeout 28800', queued)
-        self.assertEqual((session[:3], supervisor[:3], approved), ([15, 25, 40], [30, 45, 60], [15]))
+        self.assertEqual((session[:3], supervisor[:3], approved), ([15, 20, 35], [30, 45, 60], [15]))
 
 
 class December22Test(ReplayBase):
@@ -166,7 +179,7 @@ class December22Test(ReplayBase):
             w.say('cli-a', 'el ayudante sigue')
             w.run(55, script)
             return w.told('session'), w.told('supervisor', 'TASKOVERDUE local_a'), [m for m, _, code, _ in w.done if not code]
-        self.assertEqual(self.replay(scenario), ([15, 25, 40, 55], [30, 45], [15]))
+        self.assertEqual(self.replay(scenario), ([15, 30, 45], [25, 40, 55], []))
 
 
 # ---------------------------------------------------------------- R0 to R2d: what counts, its clock and its limit
@@ -177,7 +190,7 @@ class WhatCountsTest(ReplayBase):
             w.detached('d1', ['node', 'capture.js'], queued=True)
             w.run(31)
             return w.told('session', 'orden d1')[:1], w.told('supervisor', 'orden d1')[:1]
-        self.assertEqual(self.replay(scenario), ([15], [30]))
+        self.assertEqual(self.replay(scenario), ([15], [25]))
 
     def test_r0_2_a_helper_silent_for_four_hours(self):
         def scenario(w):
@@ -216,6 +229,7 @@ class ClockTest(ReplayBase):
         def scenario(w):
             w.join('local_b', 'cli-b')
             work = w.command('one', 'node shots.js').run()
+            w.child = lambda _: w.minute == 15 and answer(w, 'one')
 
             def script(minute):
                 if minute == 20:
@@ -252,9 +266,9 @@ class ClockTest(ReplayBase):
                     runs.append(w.command(f'run{minute}', 'timeout 900 node shots.js').run())
             answering(w, *(f'run{m}' for m in range(0, 55, 5)))
             w.run(52, script)
-            return w.told('supervisor'), w.text('supervisor', 35), [code for m, _, code, _ in w.done if m >= 15]
+            return w.told('supervisor'), w.text('supervisor', 40), [code for m, _, code, _ in w.done if m >= 15]
         told, text, approvals = self.replay(scenario)
-        self.assertEqual(told, [20, 35, 50])
+        self.assertEqual(told, [25, 40])
         self.assertIn('intentos', text)
         self.assertEqual(text.count('orden run'), 1, 'one case')
         self.assertEqual(set(approvals), {2}, 'the session may not approve it')
@@ -271,7 +285,7 @@ class ClockTest(ReplayBase):
                     w.command('two', 'node shots.js', cwd=tree).run()
             w.run(52, script)
             return w.told('supervisor', 'orden one'), w.told('supervisor', 'orden two'), w.told('session', 'orden two')[:1]
-        self.assertEqual(self.replay(scenario), ([30, 45], [51], [36]))
+        self.assertEqual(self.replay(scenario), ([25, 40], [46], [36]))
 
     def test_r1_6_killed_inside_a_pipe(self):
         def scenario(w):
@@ -279,7 +293,7 @@ class ClockTest(ReplayBase):
             w.run(31, lambda m: m == 20 and work.end(notify=True, code=0))
             return w.told('supervisor', 'orden piped'), w.listing()
         told, listed = self.replay(scenario)
-        self.assertEqual(told, [30])
+        self.assertEqual(told, [25])
         self.assertIn('piped', listed)
 
     def test_r1_7_waits_in_pieces(self):
@@ -293,7 +307,7 @@ class ClockTest(ReplayBase):
                     waiting.append(w.call(helper, 'Bash', {'command': 'sleep 300; cat result.txt'}, None))
             w.run(31, script)
             return w.told('session')[:1], w.told('supervisor', 'TASKOVERDUE')[:1]
-        self.assertEqual(self.replay(scenario), ([15], [30]))
+        self.assertEqual(self.replay(scenario), ([15], [25]))
 
 
 class LimitTest(ReplayBase):
@@ -307,9 +321,7 @@ class LimitTest(ReplayBase):
         def scenario(w):
             self.helper_that_advances(w, 130)
             return w.told('session'), w.told('supervisor')
-        session, supervisor = self.replay(scenario)
-        self.assertEqual(session[:3], [15, 30, 45])
-        self.assertTrue(supervisor and 120 <= supervisor[0] <= 125, supervisor)
+        self.assertEqual(self.replay(scenario), (list(range(15, 121, 15)), [60, 90, 120, 130]))
 
     def test_r2_7_a_test_then_work(self):
         def scenario(w):
@@ -352,17 +364,17 @@ class LimitTest(ReplayBase):
                 for key, work in runs.items():
                     if key != 'short':
                         work.advance()
-            w.run(171, script)
+            w.run(176, script)
             return (w.told('session', 'orden long-now'), w.told('supervisor', 'orden long-now'),
                     w.told('session', 'orden short-now'), w.told('supervisor', 'orden short-now'))
-        self.assertEqual(self.replay(scenario), ([], [], [166], [171]))
+        self.assertEqual(self.replay(scenario), ([], [], [166], [176]))
 
     def test_r2_2_a_test_nobody_knows(self):
         def scenario(w):
             work = w.command('suite', 'bash run_suite.sh', 'test').run()
-            w.run(36, lambda m: work.advance())
+            w.run(41, lambda m: work.advance())
             return w.told('session'), w.told('supervisor')
-        self.assertEqual(self.replay(scenario), ([30], [35]))
+        self.assertEqual(self.replay(scenario), ([30], [40]))
 
     def test_r2_8_a_long_queue_first(self):
         def scenario(w):
@@ -375,10 +387,11 @@ class LimitTest(ReplayBase):
                     work.run()
                 if minute > 100:
                     work.advance()
-            w.child = lambda _: answer(w, 'suite', '--exit', 'park', verdict='atascada')
+            parks(w, 'suite')
             w.run(120, script)
             return w.told('session'), w.told('supervisor'), codes(w)
-        self.assertEqual(self.replay(scenario), ([15], [], [0]))
+        # parked, it is still asked every 15 minutes (R8); nothing once it executes, which is from 100
+        self.assertEqual(self.replay(scenario), (list(range(15, 100, 15)), [], [0] * 6))
 
     def test_r2_9_hung_again(self):
         def scenario(w):
@@ -388,9 +401,9 @@ class LimitTest(ReplayBase):
                 if minute == 29:
                     killed(runs.pop())
                     w.command('again', 'bash run_suite.sh', 'test').run()
-            w.run(36, script)
+            w.run(41, script)
             return w.told('session')[:1], w.told('supervisor')
-        self.assertEqual(self.replay(scenario), ([30], [35]))
+        self.assertEqual(self.replay(scenario), ([30], [40]))
 
     def test_r2_3_called_a_test(self):
         def scenario(w):
@@ -419,6 +432,7 @@ class LimitTest(ReplayBase):
     def test_r2_10_queued_in_the_cloud(self):
         def scenario(w):
             w.cloud('queued')
+            w.child = lambda _: answer(w, RUN_ID)
             w.run(31)
             return w.told('supervisor', RUN_ID)
         self.assertEqual(self.replay(scenario), [30])
@@ -436,19 +450,15 @@ class LimitTest(ReplayBase):
             def child(text):
                 for name in ('web-long', 'web-plain', 'avd-long', 'avd-plain'):
                     if f'orden {name} ' in text:
-                        long = ('--expect-min', '90') if name.endswith('long') else ()
+                        long = ('--expect-min', '90') if name.endswith('long') and w.minute == 15 else ()
                         answer(w, name, *long)
             w.child = child
             w.run(100)
             return {name: (w.told('session', f'orden {name} '), w.told('supervisor', f'orden {name} ')[:1])
                     for name in ('web-long', 'web-plain', 'avd-long', 'avd-plain')}
         told = self.replay(scenario)
-        for name in ('web-plain', 'avd-plain'):
-            self.assertEqual(told[name][1], [30], name)
-        for name in ('web-long', 'avd-long'):
-            session, supervisor = told[name]
-            self.assertEqual(session[:2], [15, 90], name)
-            self.assertTrue(supervisor and 90 <= supervisor[0] <= 95, (name, supervisor))
+        for name, first in (('web-plain', 40), ('avd-plain', 40), ('web-long', 100), ('avd-long', 100)):
+            self.assertEqual(told[name], ([15, 30, 45, 60, 75, 90], [first]), name)
 
     def test_r2_11_a_service_in_name_only(self):
         def scenario(w):
@@ -473,14 +483,14 @@ class SessionTest(ReplayBase):
         def scenario(w):
             self.hanging(w, 29, lambda w: answering(w, 'piece'))
             return w.told('session'), w.told('supervisor')
-        self.assertEqual(self.replay(scenario), ([15, 25], []))
+        self.assertEqual(self.replay(scenario), ([15, 20], []))
 
     def test_r3_1_a_command_that_hangs(self):
         def scenario(w):
             self.hanging(w, 29)
             return w.told('session'), w.told('supervisor'), w.text('session', 15)
         session, supervisor, text = self.replay(scenario)
-        self.assertEqual((session, supervisor), ([15], []))
+        self.assertEqual((session, supervisor), ([15], [25]))
         self.assertIn('15 min', text)
 
     def test_r3_3_nothing_alive_and_a_case_open(self):
@@ -502,7 +512,7 @@ class SessionTest(ReplayBase):
                 writes(w, helper, minute)
             answering(w, 'docs')
             w.run(36, script)
-            return w.told('session', 'su orden «node render.js»')
+            return w.told('session', '«node render.js»: ')
         self.assertEqual(self.replay(scenario)[:1], [35])
 
     def test_r3_5_before_stopping(self):
@@ -548,7 +558,8 @@ class ProgressTest(ReplayBase):
         def scenario(w):
             helper = w.helper('review', 'revisar las pantallas')
             answering(w, 'review')
-            w.run(40, lambda m: m % 2 == 0 and w.call(helper, 'Read', {'file_path': f'/x/screens/{m}.png'}))
+            w.run(40, lambda m: m % 2 == 0 and w.call(helper, 'Read', {'file_path': f'/x/screens/{m}.md'},
+                                                      f'pantalla {WORDS[m]}, con {WORDS[m * 3]}'))
             return [(m, code) for m, _, code, _ in w.done], w.told('supervisor')
         self.assertEqual(self.replay(scenario), ([(15, 0), (30, 0)], []))
 
@@ -622,7 +633,7 @@ class AnswerTest(ReplayBase):
             answering(w, 'piece')
             w.run(46, lambda m: work.print(f'{WORDS[m]} {WORDS[(m * 3) % len(WORDS)]}'))
             return [(m, code) for m, _, code, _ in w.done][:2], w.told('supervisor')[:1]
-        self.assertEqual(self.replay(scenario), ([(15, 0), (30, 2)], [45]))
+        self.assertEqual(self.replay(scenario), ([(15, 0), (20, 2)], [30]))
 
     def build(self, w, until, stops=999, text=None):
         work = w.command('build', 'bash make_app.sh', 'build').run()
@@ -635,13 +646,13 @@ class AnswerTest(ReplayBase):
         return work
 
     def test_r6_1_a_build_that_advances(self):
-        def scenario(w, stops):
+        def scenario(w, stops, until):
             w.child = lambda _: answer(w, 'build', '--expect-min', str(70 if w.minute < 70 else 80))
-            self.build(w, 72, stops)
+            self.build(w, until, stops)
             return w.told('session'), w.told('supervisor'), codes(w)
-        self.assertEqual(self.replay(scenario, 999), ([30, 70], [], [0, 0]))
+        self.assertEqual(self.replay(scenario, 999, 79), ([30, 70], [], [0, 0]))
         # it stops at 45: at 70 its last progress is too old for a second extension
-        self.assertEqual(self.replay(scenario, 45), ([30, 70], [], [0, 2]))
+        self.assertEqual(self.replay(scenario, 45, 80), ([30, 70], [80], [0, 2]))
 
     def test_r6_2_a_test_that_hung(self):
         def scenario(w):
@@ -655,9 +666,9 @@ class AnswerTest(ReplayBase):
     def test_r6_4_it_hangs_after_the_extension(self):
         def scenario(w):
             w.child = lambda _: w.minute == 30 and answer(w, 'build', '--expect-min', '120')
-            self.build(w, 71, 36)
+            self.build(w, 75, 36)
             return codes(w), w.told('session'), w.told('supervisor')[:1]
-        self.assertEqual(self.replay(scenario), ([0], [30, 65], [70]))
+        self.assertEqual(self.replay(scenario), ([0], [30, 65], [75]))
 
     def silent_test(self, w, until):
         work = w.command('suite', 'bash run_suite.sh', 'test').run()
@@ -677,13 +688,11 @@ class AnswerTest(ReplayBase):
             given = []
 
             def gives(lines):
-                if not given:
+                if w.minute == 130:
                     given.append(answer(w, 'docs', '--expect-min', '150', by='cli-sup')[0])
-            LimitTest.helper_that_advances(self, w, 156, gives)
-            return given, w.told('supervisor')
-        given, told = self.replay(scenario)
-        self.assertEqual((given, len(told)), ([0], 2), told)
-        self.assertTrue(120 <= told[0] <= 125 and 150 <= told[1] <= 155, told)
+            LimitTest.helper_that_advances(self, w, 160, gives)
+            return given, w.told('session'), w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([0], [*range(15, 121, 15), 150], [60, 90, 120, 130, 160]))
 
     def test_r6_6_nobody_above(self):
         def scenario(w):
@@ -731,7 +740,7 @@ class CaseTest(ReplayBase):
         def scenario(w):
             self.cut(w)
             return w.told('supervisor', 'orden a')
-        self.assertEqual(self.replay(scenario), [30, 45, 60])
+        self.assertEqual(self.replay(scenario), [25, 40, 55])
 
     def test_r7_4_killed_before_anybody_asked(self):
         def scenario(w):
@@ -803,10 +812,10 @@ class CaseTest(ReplayBase):
                 if minute == 33:
                     w.case_exit('a', '--exit', 'replaced', '--by', 'b')
             self.cut(w, then=then)
-            return codes(w), w.told('supervisor', 'orden b'), w.text('supervisor', 45)
+            return codes(w), w.told('supervisor', 'orden b'), w.text('supervisor', 40)
         done, told, text = self.replay(scenario)
-        self.assertEqual((done, told), ([0], [45, 60]))
-        self.assertIn('44 min', text)
+        self.assertEqual((done, told), ([0], [40, 55]))
+        self.assertIn('39 min', text)
 
     def test_r7_9_said_by_the_one_that_stopped_it(self):
         def scenario(w):
@@ -816,10 +825,10 @@ class CaseTest(ReplayBase):
                 if minute == 46:
                     w.case_exit('a', '--exit', 'not-needed', '--reason', UNNEEDED, by='cli-sup')
             self.cut(w, then=then)
-            return codes(w), w.told('session'), w.told('supervisor'), w.text('supervisor', 45)
+            return codes(w), w.told('session'), w.told('supervisor'), w.text('supervisor', 40)
         done, session, supervisor, text = self.replay(scenario)
         self.assertEqual(done, [0, 0], done)
-        self.assertEqual(([m for m in session if m > 33], supervisor), ([], [30, 45]))
+        self.assertEqual(([m for m in session if m > 33], supervisor), ([], [25, 40]))
         self.assertIn(UNNEEDED, text)
 
 
@@ -836,8 +845,7 @@ class OtherWorkTest(ReplayBase):
             if extra:
                 extra(minute, job)
 
-        w.child = lambda text: w.minute < stops and 'orden piece' in text and answer(
-            w, 'piece', '--exit', 'park', verdict='atascada')
+        parks(w, 'piece')
         w.run(until, script)
         return job
 
@@ -856,15 +864,15 @@ class OtherWorkTest(ReplayBase):
             return out, w.told('session'), w.told('supervisor')
         (result, record), session, supervisor = self.replay(scenario)
         self.assertTrue(refused(result), result)
-        self.assertEqual((record, session, supervisor), (None, [15, 25], [30]))
+        self.assertEqual((record, session, supervisor), (None, [15, 20], [30]))
 
     def test_r8_2_the_work_stops(self):
         def scenario(w):
-            self.parked(w, 47, 32)
+            self.parked(w, 66, 41)
             return codes(w)[0], w.told('supervisor'), answer(w, 'piece', '--exit', 'park', verdict='atascada')
         first, told, again = self.replay(scenario)
         self.assertEqual(first, 0)
-        self.assertIn(told[:1], ([46], [47]))
+        self.assertEqual(told, [65])
         self.assertTrue(refused(again), again)
 
     def test_r8_3_real_work_goes_on(self):
@@ -872,15 +880,10 @@ class OtherWorkTest(ReplayBase):
             helper = w.helper('docs', 'escribir la guía')
             job = w.command('piece', 'bash a.sh', 'test').queue(2)
 
-            def child(text):
-                if 'orden piece ' in text:
-                    answer(w, 'piece', '--exit', 'park', verdict='atascada')
-                if 'ayudante docs ' in text:
-                    answer(w, 'docs')
-            w.child = child
-            w.run(130, lambda m: m % 2 == 0 and writes(w, helper, m))
+            parks(w, 'piece', 'docs')
+            w.run(146, lambda m: m % 2 == 0 and writes(w, helper, m))
             return w.told('session', 'orden piece '), w.told('supervisor', 'orden piece ')
-        self.assertEqual(self.replay(scenario), ([15], []))
+        self.assertEqual(self.replay(scenario), (list(range(15, 136, 15)), [145]))
 
     def test_r8_4_a_hung_command(self):
         def scenario(w):
@@ -901,7 +904,7 @@ class SupervisorLineTest(ReplayBase):
             w.run(225)
             return w.told('session'), w.told('supervisor'), [m for m, _, code, _ in w.done if not code]
         session, supervisor, approved = self.replay(scenario)
-        self.assertEqual(session, [15] + list(range(25, 226, 15)))
+        self.assertEqual(session, [15] + list(range(20, 226, 15)))
         self.assertEqual((supervisor, approved), (list(range(30, 226, 15)), [15]))
 
     def lines(self, w, until, names, late=0):
@@ -914,19 +917,20 @@ class SupervisorLineTest(ReplayBase):
         return [(m, t) for m, who, t in w.log if who == 'supervisor']
 
     def test_r9_2_one_step_one_line(self):
-        told = self.replay(self.lines, 44, ('a', 'b', 'c'))
-        self.assertEqual([m for m, _ in told], [30])
+        told = self.replay(self.lines, 39, ('a', 'b', 'c'))
+        self.assertEqual([m for m, _ in told], [25])
         for name in ('a', 'b', 'c'):
             self.assertIn(f'orden {name} ', told[0][1])
 
     def test_r9_5_a_second_one(self):
         told = self.replay(self.lines, 32, ('a', 'b'), 1)
-        self.assertEqual([m for m, _ in told], [30, 31])
+        self.assertEqual([m for m, _ in told], [25, 26])
         self.assertIn('orden b ', told[1][1])
 
     def test_r9_4_behind_another_project(self):
         def scenario(w):
             w.command('suite', 'bash run_suite.sh', 'test').queue(2)
+            answering(w, 'suite')
             w.run(30)
             return w.text('supervisor', 30), w.case_time(0)
         text, since = self.replay(scenario)
@@ -967,7 +971,7 @@ class OwnWorkTest(ReplayBase):
             w.sup = lambda lines: answer(w, 'own', session='cli-sup')
             w.run(41)
             return w.told('supervisor', 'TASKREVIEW'), codes(w)
-        self.assertEqual(self.replay(scenario), ([15, 25, 40], [0, 2, 2]))
+        self.assertEqual(self.replay(scenario), ([15, 20, 35], [0, 2, 2]))
 
     def test_r10_2_a_relay(self):
         def scenario(w):
@@ -977,10 +981,10 @@ class OwnWorkTest(ReplayBase):
                 if minute == 46:
                     w.owner = 'local_sup2'
             w.run(61, script)
-            return w.told('supervisor'), w.text('supervisor', 60)
+            return w.told('supervisor'), w.text('supervisor', 55)
         told, text = self.replay(scenario)
-        self.assertEqual(told, [30, 45, 60])
-        for word in ('aviso 3', '60 min'):
+        self.assertEqual(told, [25, 40, 55])
+        for word in ('aviso 3', '55 min'):
             self.assertIn(word, text)
 
 
@@ -989,18 +993,19 @@ class FailingLookTest(ReplayBase):
         def scenario(w):
             w.join('local_b', 'cli-b')
             w.command('piece', 'python3 crawl.py', session='cli-b').run()
-            listing = w.reviews.tasks_of
+            from supervisor.bounded import worklist
+            listing = worklist.tasks_of
 
             def broken(session, *args):
                 if session == 'cli-a':
                     raise ValueError('registro roto')
                 return listing(session, *args)
-            w.reviews.tasks_of = broken
+            worklist.tasks_of = broken
             w.child_awake = False
             w.run(31)
             return w.told('supervisor', 'registro roto'), w.text('supervisor', 1), w.told('supervisor', 'local_b')
         broken, text, other = self.replay(scenario)
-        self.assertEqual((broken, other), ([1, 16, 31], [30]))
+        self.assertEqual((broken, other), ([1, 16, 31], [25]))
         self.assertIn('TASKOVERDUE local_a', text)
 
     def test_the_turn_is_still_held_when_the_look_fails(self):
@@ -1010,7 +1015,8 @@ class FailingLookTest(ReplayBase):
 
             def broken(*args):
                 raise ValueError('registro roto')
-            w.reviews.look = broken
+            from supervisor.bounded import engine
+            engine.look = broken
             return w.stop()
         self.assertIn('orden piece', self.replay(scenario))
 
@@ -1023,7 +1029,7 @@ class FailingLookTest(ReplayBase):
                       cwd=plain).run()
             w.run(31)
             return w.told('session')[:1], w.told('supervisor', 'TASKOVERDUE')
-        self.assertEqual(self.replay(scenario), ([15], [30]))
+        self.assertEqual(self.replay(scenario), ([15], [25]))
 
 
 class QuietTest(ReplayBase):

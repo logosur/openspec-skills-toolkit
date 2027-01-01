@@ -118,7 +118,7 @@ def facts(acc, view, now, missing=True):
     if missing and view['old']:
         # the rule of the supervisor says when: here only since when it is owed, and the notices of it that were given
         most = now - view['counted'] + longest(view['mode'])
-        if overdue.due({'due': most, 'told': acc.get('ruled'), 'ruled': acc.get('ruled')}, view, now):
+        if overdue.due({'due': most, 'ruled': acc.get('ruled')}, view, now):
             acc['ruled'] = now
             out.append(f'lleva {util.span(view["counted"])} ' + ('en cola' if view['queued'] else 'y es lo más que se admite'))
     elif missing and not out:
