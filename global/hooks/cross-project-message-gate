@@ -1405,10 +1405,20 @@ def resume_where(ids, project) -> tuple:
     return where, batch_text
 
 
+def questions_batch(ids):
+    """The open batch of expensive resumes that one of these ids has to ask about, or None."""
+    try:
+        import resume_batch
+        return resume_batch.questions_session_of_open_batch(ids)
+    except Exception:
+        return None
+
+
 def resume_exception(payload, sid, to, text, ids, label):
     """Return a decision, or None to ask the normal approval gate."""
     exempt = developer_drives(payload, sid)
-    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX)
+    # the batch's own notice, or the one a switch of account owes to the session through which he is asked
+    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX) or bool(_RUN.get("switch") and questions_batch(ids))
     if exempt or notice:
         try:
             from supervisor import handoff
@@ -1423,11 +1433,7 @@ def resume_exception(payload, sid, to, text, ids, label):
         log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
         return False
     if notice:
-        try:
-            import resume_batch
-            batch = resume_batch.questions_session_of_open_batch(ids)
-        except Exception:
-            batch = None
+        batch = questions_batch(ids)
         if batch:
             log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
             return False

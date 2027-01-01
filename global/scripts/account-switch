@@ -41,7 +41,9 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
      questions again, unchanged. It stays pending until it receives that, is archived, or the queue shows none of them
      still asked to it (a queue that cannot be read keeps it). An owner or closer is never listed this way.
   4d. Where the repository declares subprojects, every scoped lock keeps its own owner, closer and questions session:
-     none is merged by repository. A watcher of a subproject lock is told to rearm `wait --subproject <id>` (or
+     none is merged by repository. The one that has to ask him about the expensive resumes that wait for his yes is
+     listed too, with the batches it owes (`batches`, owed_questions()): it is never held by the cost of its own
+     wake, and its text says what to present. A watcher of a subproject lock is told to rearm `wait --subproject <id>` (or
      `wait-closer --subproject <id>`), and its questions session gets only the questions recorded for its own scope.
   4e. A session that was idle on a background wait and is neither a supervisor nor cut by the limit (a command waiting
      on a test run, a monitor, a subagent) leaves no trace in its transcript either, so none of the kinds above lists
@@ -1690,6 +1692,79 @@ def admit_resume_memory(event):
     adm["memory_deferred"] = waiting
 
 
+def questions_desks():
+    """{local id: the open batches it owes a question about} of every questions session through which he is asked about the
+    expensive resumes (lib/resume_batch.py) and that a message may wake. An empty list: its batches owe nothing now. {} with
+    the approval off, or when it cannot be read."""
+    try:
+        import resume_batch
+        import resume_cost
+        if not resume_cost.load()["enabled"]:
+            return {}
+        owed = {}
+        for batch in resume_batch.open_batches().values():
+            for session in batch.get("questions_sessions") or []:
+                if session.get("local") and not resume_batch.cannot_be_told(session):
+                    owed.setdefault(session["local"], [])
+        for wake in resume_batch.pending_wakes():
+            if wake["session"] in owed and not wake["blocked"]:
+                owed[wake["session"]].append(wake["batch"])
+        return owed
+    except Exception:
+        return {}
+
+
+def wake_delivered(batches):
+    """The questions session holds the notice: the task that revives sessions has nothing to tell it again."""
+    try:
+        import resume_batch
+        for batch in batches:
+            resume_batch.wake_done(batch, now())
+    except Exception:
+        pass
+
+
+def owed_questions(event):
+    """The questions sessions that have to ask him about the expensive resumes, as rows of the event: each is listed with the
+    batches it owes (`batches`), whatever stopped it, so that the waves bring it back right after the supervisors and its
+    notice says what to present. They died with the switch like everybody else, and most batches are born while the switch is
+    admitted. Left out: one at work, archived, asleep by order, of a paused project, or whose thread is too long to be
+    reopened (`questions_desks`). True when `event` changed."""
+    desks, changed = questions_desks(), False
+    if not desks:
+        return False
+    rows = {s["sessionId"]: s for s in event["sessions"]}
+    for sid, batches in sorted(desks.items()):
+        row = rows.get(sid)
+        if row and row.get("batches") and delivered_at(row["cliSessionId"], event["at"]) is not None:
+            wake_delivered([b for b in batches if b in row["batches"]])
+            continue
+        if not batches or (row and (row["kind"] == "watcher" or row.get("paused") or row.get("batches") == batches
+                                    or settled(row, event["at"]))):
+            continue
+        if not row:
+            rec = record_elsewhere(sid)
+            cli, cwd = rec.get("cliSessionId"), rec.get("cwd")
+            if not cli or leave_alone(sid, cwd) or paused_project(cwd) or not stopped_now(sid) \
+                    or delivered_at(cli, event["at"]) is not None:
+                continue
+            row = {"sessionId": sid, "cliSessionId": cli, "title": rec.get("title") or "?", "cwd": cwd}
+            event["sessions"].append(row)
+        row.pop("wake", None)
+        row.update(kind="questions", batches=batches)
+        changed = True
+    return changed
+
+
+def stopped_now(sid):
+    """True when a message would start a cold turn of this session (lib/supervisor/stopped.py); False when it cannot be told."""
+    try:
+        import resume_cost
+        return resume_cost.supervisor_module("stopped").stopped(sid, now=now())[0]
+    except Exception:
+        return False
+
+
 APPROVAL_WHY = ("aprobación", "denegada")   # resume_why of a row the resume approval holds (change resume-cost-approval)
 
 
@@ -1747,7 +1822,7 @@ def row_text(s):
     if kind == "tasks":
         return tasks_text() + (PAUSED_NOTE if paused else "")
     if kind == "questions":
-        return questions_text(s.get("asked") or [], s["subproject"] if "subproject" in s else ANY_SCOPE)
+        return questions_row_text(s)
     if kind == "remote":
         return remote_text() + (PAUSED_REMOTE_NOTE if paused else "")
     return resume_text() + (PAUSED_NOTE if paused else "")
@@ -1762,8 +1837,13 @@ class Approvals:
         self.switch = {"switch": event.get("id")} if supervisors_pass() else {}
 
     def ask(self, rows):
-        """The rows of `rows` that may go now, in order."""
-        new = [s for s in rows if s["sessionId"] not in self.asked]
+        """The rows of `rows` that may go now, in order. The questions session of an open batch is not asked about: he is asked
+        through it, so it would wait for its own answer (the sender gate has the same exception)."""
+        desks = questions_desks() if any(s.get("kind") == "questions" for s in rows) else {}
+        ask_him = {s["sessionId"] for s in rows if s.get("kind") == "questions" and s["sessionId"] in desks}
+        for sid in ask_him:
+            self.held.pop(sid, None)
+        new = [s for s in rows if s["sessionId"] not in self.asked | ask_him]
         if new and self.in_use is not False:
             answer = resume_approval([s["sessionId"] for s in new], texts={s["sessionId"]: row_text(s) for s in new},
                                      **self.switch)
@@ -1772,6 +1852,10 @@ class Approvals:
                 verdict = (answer or {}).get(s["sessionId"])
                 if verdict is not None:
                     self.held[s["sessionId"]] = "denegada" if verdict[0] == "DENIED" else "aprobación"
+            desks = questions_desks() if self.held else {}      # the answers may have opened the batch of one of these
+            for s in new:
+                if s.get("kind") == "questions" and s["sessionId"] in desks and self.held.get(s["sessionId"]) == "aprobación":
+                    del self.held[s["sessionId"]]
         self.asked |= {s["sessionId"] for s in new}
         return [s for s in rows if s["sessionId"] not in self.held]
 
@@ -1814,6 +1898,7 @@ def admit_resume(event):
         return json.dumps({"rows": [s for s in event["sessions"] if s.get("kind") != "remote"],
                            "admission": event.get("admission")}, sort_keys=True)
     before = snapshot()
+    owed_questions(event)
     approvals, again = Approvals(event), []
     for s in event["sessions"]:
         if s.get("kind") != "remote" and s.get("resume_why") in APPROVAL_WHY:   # asked again: his answer may have come
@@ -1823,6 +1908,9 @@ def admit_resume(event):
     approvals.ask(sorted((s for s in again if not settled(s, event["at"])), key=wake_order()))
     admit_resume_plan(event, approvals)
     admit_resume_approval(event, approvals)
+    if owed_questions(event):      # a question born in this very pass: its session takes a place that is free now
+        admit_resume_plan(event, approvals)
+        admit_resume_approval(event, approvals)
     admit_resume_memory(event)
     if switch_event.waiting(event):
         event["admission"]["held_at"] = now()   # the switch's lifetime counts from the last time a row waited
@@ -2544,6 +2632,20 @@ def questions_text(ids, scope=ANY_SCOPE):
             "tu turno. Si el comando falla, presenta las que en tu conversación no tengan respuesta del desarrollador.")
 
 
+def questions_row_text(row):
+    """What the questions session of this event row receives: to present again the dialog it had open (`asked`), and to ask
+    about the resumes that wait for his yes (`batches`); either or both."""
+    scope = row["subproject"] if "subproject" in row else ANY_SCOPE
+    batches = " y ".join(f"`~/.claude/scripts/resume-approval show {b} --dialog`" for b in row.get("batches") or [])
+    if not batches:
+        return questions_text(row.get("asked") or [], scope)
+    order = (f"ejecuta {batches} y presenta ahora al desarrollador, en un diálogo, lo que diga: son sesiones paradas que "
+             "esperan su visto bueno para volver, y solo tú se lo preguntas.")
+    if row.get("asked"):
+        return f"{questions_text(row['asked'], scope)} Después, {order}"
+    return f"{MARKER} La cuenta de Claude cambió y tu proceso se cerró. {order[0].upper()}{order[1:]}"
+
+
 def notice_forms(row):
     """The texts this event row may be sent, as compiled regexes that must match from the marker on: what send_blocks()
     prints for it, in the variants that fit (2026-12-10: project-pause's brake lets through only these, and not any
@@ -2552,10 +2654,9 @@ def notice_forms(row):
     recomputes from the queue, so any ids fit there and the rest of the text is exact."""
     kind, paused = row.get("kind"), bool(row.get("paused"))
     if kind == "questions":
-        scope = row["subproject"] if "subproject" in row else ANY_SCOPE
         token = "IDSPLACEHOLDER"
-        pattern = re.escape(questions_text([token], scope)).replace(token, r"[^\s`]+(?: [^\s`]+)*")
-        return [re.compile(pattern)]
+        pattern = re.escape(questions_row_text(dict(row, asked=[token] if row.get("asked") or not row.get("batches") else [])))
+        return [re.compile(pattern.replace(token, r"[^\s`]+(?: [^\s`]+)*"))]
     if kind == "watcher":
         scope = row.get("subproject")
         paused_form = watcher_text(scope) + PAUSED_WATCHER_NOTE
@@ -2593,7 +2694,7 @@ def pending_sessions(event):
         if s.get("kind") == "questions":
             queue = queue_items() if queue is None else queue
             ids = unanswered_ids(queue, s)
-            if ids:
+            if ids or s.get("batches"):
                 out.append(dict(s, asked=ids))
             continue
         if s.get("kind") == "remote":
@@ -2620,6 +2721,8 @@ def settled(s, since):
         return True
     if s.get("kind") == "remote" and s["sessionId"] in rc_restored({"at": since}):
         return True   # the app gave its Remote Control back (he opened it, or another task woke it)
+    if s.get("kind") == "questions" and not s.get("asked") and s.get("batches"):
+        return not set(s["batches"]) & set(questions_desks().get(s["sessionId"]) or [])   # asked or answered elsewhere
     return s.get("kind") != "questions" and ran_turn_since(cli, since)
 
 
@@ -2823,8 +2926,9 @@ def session_line(s):
     if s["kind"] == "watcher" and s.get("subproject"):
         watcher = f" (vigilante del subproyecto {s['subproject']}: lleva el texto de su ámbito)"
     note = {"hard": " (se cortó con el error del límite)",
-            "questions": " (sesión de preguntas: lleva su propio texto; preguntas sin contestar: "
-                         + ", ".join(s.get("asked") or []) + ")",
+            "questions": " (sesión de preguntas: lleva su propio texto; " + "; ".join(
+                f"{what}: {', '.join(s[key])}" for key, what in (("asked", "preguntas sin contestar"),
+                                                                 ("batches", "reanudaciones por decidir")) if s.get(key)) + ")",
             "watcher": watcher,
             "tasks": " (no se cortó, pero sus tareas en segundo plano murieron: lleva el texto de tareas)",
             "remote": " (solo perdió el Remote Control: lleva el texto corto)"}.get(s["kind"], "")
@@ -2862,7 +2966,7 @@ def send_blocks(sessions):
     blocks.append((tasks_text() + PAUSED_NOTE, tasks_paused,
                    "Y a estas otras, de un proyecto en pausa, que tenían tareas en segundo plano que murieron con el "
                    "cambio, exactamente este otro texto, no los anteriores"))
-    blocks += [(questions_text(x.get("asked") or [], x["subproject"] if "subproject" in x else ANY_SCOPE), [x],
+    blocks += [(questions_row_text(x), [x],
                 "Y a esta sesión de preguntas, exactamente su propio texto, no el de otra")
                for x in sessions if x["kind"] == "questions"]
     # last: they only need a turn for the app to re-link Remote Control, and each send starts a process
@@ -3268,11 +3372,12 @@ def _remote_look(caller, own):
             return "no", "no hay ningún cambio de cuenta en curso", None
         if not holds_claim(event, caller):
             return "no", "este cambio de cuenta lo lleva otra sesión", None
-        changed, held, wave = False, False, None
+        changed, held, wave = "admission" in event and owed_questions(event), False, None
         left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
         if "admission" in event and (left or spent_words(event)):
             could = {s["sessionId"] for s in left if not s.get("resume_deferred")}
-            changed = admit_resume(event)
+            changed = admit_resume(event) or changed
+            left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
             if any(not s.get("resume_deferred") and s["sessionId"] not in could for s in left):
                 save(EVENT, event)
                 return "mine", None, event

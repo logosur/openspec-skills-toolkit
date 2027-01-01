@@ -23,7 +23,7 @@ SWITCH = str(REPO_ROOT / 'global' / 'scripts' / 'account-switch')
 SUPERVISORS = 6
 
 
-class SwitchEndToEnd(BatchHarness):
+class SwitchWorld(BatchHarness):
     def setUp(self):
         super().setUp()
         no_units(self)
@@ -36,6 +36,7 @@ class SwitchEndToEnd(BatchHarness):
         loader = importlib.machinery.SourceFileLoader('account_switch_e2e', SWITCH)
         self.mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('account_switch_e2e', loader))
         loader.exec_module(self.mod)
+        self.real_settled = self.mod.settled
         for name, value in (('now', lambda: self.now), ('cli_profile', lambda *a, **k: ({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'x')),
                             ('usage', lambda *a, **k: {'five_hour': {'utilization': self.pct}}),
                             ('wake_budget', lambda ids: None),
@@ -86,6 +87,8 @@ class SwitchEndToEnd(BatchHarness):
         desk.take('here', self.now)
         return {s['session'] for s in batches.dialog('desk', now=self.now)['sessions']}
 
+
+class SwitchEndToEnd(SwitchWorld):
     def test_every_supervisor_is_woken_or_in_the_question_and_his_yes_wakes_the_rest(self):
         self.assertEqual(['local_sup5'], [s for s in self.tick() if s in self.sups], 'the cheap one goes at once')
         self.tick()
