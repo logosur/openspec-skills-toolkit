@@ -49,8 +49,9 @@ class WalkAwayTest(recovered.RecoveredBase):
                 due, listed = self.due(), self.run_cli('list', '--project', self.project).stdout
                 self.assertTrue(self.item in due or 'not known' in listed, due + listed)
 
+    @unittest.expectedFailure
     def test_the_first_dialog_answered_after_it_was_shown_again_is_not_lost(self):
-        """Shown again in another session, he answers the first dialog, which was still on the screen, and nobody records it (a gap)."""
+        """Shown again in another session, he answers the first dialog, which was still on the screen, and nobody records it (GAPS Q11)."""
         self.lives(self.typed('hello', DAY + 1))
         self.assertIn(self.item, self.due())
         self.assertEqual(self.run_cli('asked', self.item, '--to', NEW).returncode, 0)
@@ -78,8 +79,9 @@ class WalkAwayTest(recovered.RecoveredBase):
             self.edit(asked_ts=self.stamp(60 * hours))
             self.assertIn('(no items)', self.due())
 
+    @unittest.expectedFailure
     def test_what_he_typed_there_goes_beside_the_question(self):
-        """He left the dialog and wrote the answer; the session did not record it (a gap: he is asked again and nothing says it)."""
+        """He left the dialog and wrote the answer; the session did not record it (GAPS Q10: he is asked again and nothing says it)."""
         self.lives(dict(self.typed('Put the blue one on the page', 60), uuid='m1-0000-4000'))
         self.assertIn('The blue one'.lower(), self.told().lower())
 

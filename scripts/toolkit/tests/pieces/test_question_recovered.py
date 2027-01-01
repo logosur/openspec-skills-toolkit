@@ -2,6 +2,7 @@
 
 The queue is the real command as a separate process, over a transcript written here; whether the session is gone is the double of
 `test_question_reopened`."""
+import itertools
 import json
 import os
 import subprocess
@@ -167,7 +168,7 @@ class WalkAwayTest(RecoveredBase):
     def test_the_one_he_left_comes_back(self):
         for marked in (True, False):
             with self.subTest(marked=marked):
-                self.edit(status='open', asked_ts=None, asked_to=None, asked_not_opened=None, asked_lost_ts=None)
+                self.edit(status='open', asked_ts=None, asked_to=None, asked_n=None, asked_not_opened=None, asked_lost_ts=None)
                 if marked:
                     self.assertEqual(self.run_cli('asked', self.item, '--to', NEW).returncode, 0)
                 self.assertTrue(self.opens({'metadata': {'source': f'ask-queue:{self.item}'}}))
@@ -180,6 +181,58 @@ class WalkAwayTest(RecoveredBase):
                     self.edit(status='asked', asked_ts=self.stamp(30), asked_lost_ts=None)
                     self.gone({NEW: True})      # the session was closed with the dialog open
                     self.assertIn(self.item, self.due())
+
+    def test_it_comes_back_by_its_clock_once(self):
+        """The second time he leaves it, it waits for the final batch, or for him to write where it was queued."""
+        def shown(opened=True):
+            self.assertEqual(self.run_cli('asked', self.item, '--to', NEW).returncode, 0)
+            if opened:
+                self.edit(asked_not_opened=None)
+            self.edit(asked_ts=self.stamp(60 * 25))
+            return self.item in self.due()
+        self.assertTrue(shown())
+        self.assertTrue(shown(opened=False), 'a dialog that did not open uses nothing up')
+        self.assertFalse(shown())
+        self.assertIn(self.item, self.run_cli('list', '--project', self.project, '--open', '--unasked').stdout)
+        self.assertIn('it waits for the final batch', self.run_cli('list', '--project', self.project).stdout)
+        self.gone({NEW: True})
+        self.assertIn(self.item, self.due(), 'nor one that was cut with its session')
+
+
+class NoneIsLostTest(RecoveredBase):
+    """Past its clock no question is in a place that nobody reads: it is due, in the final batch or closed with his answer."""
+    def test_every_state_is_in_one_of_the_three(self):
+        self.edit(asked_ts=self.stamp(60 * 25), ts=self.stamp(60 * 26), asked_not_opened=None)
+        base = self.stored()
+        cases = list(itertools.product(('open', 'asked'), (OLD, None), (None, True)))
+        ids = [f'{self.item}{n}' for n in range(len(cases))]
+        says = {'yes': self.dialog((Q, 'The blue one'), ids=ids), 'no': [self.typed('hello', 60)], 'not here': None,
+                'which one?': self.dialog(('Shall we open on Monday?', 'yes'), ('Is the colour right?', 'no'), ids=ids)}
+        for answer, gone in itertools.product(says, (True, False, None)):
+            with open(self.store(), 'w') as fh:
+                for name, (status, where, back) in zip(ids, cases):
+                    fh.write(json.dumps({**base, 'id': name, 'status': status, 'asked_to': where, 'came_back': back}) + '\n')
+            self.left(*(says[answer] or says['no']))
+            if says[answer] is None:
+                os.unlink(self.path)
+            self.gone({OLD: gone})
+            due, batch, listed = self.due(), self.run_cli('list', '--project', self.project, '--open', '--unasked', '--json').stdout, \
+                self.run_cli('list', '--project', self.project).stdout
+            for name, (status, where, back) in zip(ids, cases):
+                with self.subTest(answer=answer, gone=gone, status=status, where=where, back=back):
+                    answered = self.stored(name)['status'] == 'answered'
+                    unread = where is None or answer not in ('yes', 'no')
+                    self.assertTrue(answered or name in due or f'"{name}"' in batch)
+                    if status == 'open':
+                        self.assertIn(name, due)
+                        continue
+                    self.assertEqual(answered, not unread and answer == 'yes')
+                    if answered:
+                        continue
+                    self.assertEqual(name in due, not back or gone is True and not unread)
+                    line = listed.split(f'\n{name}  ' if name != ids[0] else f'{name}  ')[1].split(f'\n{self.item}')[0]
+                    self.assertIn('not read: he may' if unread and not back else 'not known whether he answered' if unread
+                                  else 'shown twice and not answered' if back and gone is not True else '(again: ', line)
 
 
 class SourceTest(RecoveredBase):

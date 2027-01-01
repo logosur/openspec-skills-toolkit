@@ -62,6 +62,8 @@ def _of_the_owner(payload, owner, local, session):
     if not ask_gate.parked_tool_kind(payload):
         try:
             verdict = ask_gate.present_verdict(payload, session, time.time(), ask_gate.ask_gate_presence_minutes())
+        except TimeoutError:
+            return ask_gate.presence_unread(payload, str(session))
         except Exception:
             ask_gate.ask_gate_error(f'{str(session)[:8]} owner presence\n' + traceback.format_exc().rstrip())
             verdict = None

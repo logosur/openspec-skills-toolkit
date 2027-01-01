@@ -1,9 +1,11 @@
 """The commands of the hierarchy from `supervisor-lock` itself (change supervision-hierarchy, H3, H4, H20, H22, H37)."""
 import json
 import os
+import subprocess
+import sys
 import time
 
-from scripts.toolkit.tests.pieces import test_supervisor_lock as base
+from scripts.toolkit.tests.pieces import test_ask_queue, test_supervisor_lock as base
 from scripts.toolkit.tests.pieces.test_supervisor_lock import ENTRY, LOADER  # noqa: F401
 
 
@@ -171,6 +173,59 @@ class GuardTest(HierarchyCli):
         self.assertNotIn('SIN CERRAR', self.beat('local_root', '--round', '3', '--saw', 'nada'))
         self.assertEqual(self.scoped_record('main')['round_done']['saw'], 'nada')
         self.assertNotIn('Control de la', self.beat('local_root'))
+
+    def test_the_round_names_the_questions_without_a_reason(self):
+        """Nobody shows him one of those (I2): the root gives each its reason, or closes it, and none is lost in a list."""
+        folder = self.env.setdefault('ASK_QUEUE_DIR', os.path.join(self.home, '.claude', 'state', 'ask-queue'))
+        self.env['ASK_QUEUE_BIN'] = test_ask_queue.SCRIPT
+        cli = lambda *args: subprocess.run([sys.executable, test_ask_queue.SCRIPT, *args], env=self.env, capture_output=True, text=True)  # noqa: E731
+        self.assertNotIn('SIN MOTIVO', self.beat('local_root', '--round', '1', '--saw', 'nada'))
+        for name in ('first', 'second'):
+            done = cli('add', '--project', self.repo_path, '--question', f'{name}?', '--default', 'd', '--why', 'w', '--blocks', 'b')
+            self.assertEqual(done.returncode, 0, done.stderr)
+        name, = (one for one in os.listdir(folder) if one.endswith('.jsonl'))
+        with open(os.path.join(folder, name)) as fh:
+            first, second = (json.loads(line)['id'] for line in fh)
+        said = self.beat('local_root', '--round', '2', '--saw', 'nada')
+        self.assertRegex(said, f'PREGUNTAS SIN MOTIVO: 2\\. .*{first} {second}')
+        self.assertEqual(cli('close', first, '--note', 'decided: d').returncode, 0)
+        said = self.beat('local_root', '--round', '3')
+        self.assertRegex(said, f'PREGUNTAS SIN MOTIVO: 1\\. .*{second}')
+        self.assertNotIn(first, said)
+
+    def failed(self, folder, why, minutes=5, tail=True):
+        """A dialog that was denied because the control itself failed, as the gate writes it."""
+        folder_of_log = self.env.setdefault('ASK_GATE_DIR', os.path.join(self.home, 'gate'))
+        os.makedirs(folder_of_log, exist_ok=True)
+        row = [time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(time.time() - 60 * minutes)), 'cli-1', 'deny-error', 'AskUserQuestion',
+               f'Spend 12 dollars?: {why}', *([folder] if tail else [])]
+        with open(os.path.join(folder_of_log, 'decisions.log'), 'a') as fh:
+            fh.write('\t'.join(row) + '\n')
+
+    def started(self, minutes):
+        """The lock, as if its round were that old."""
+        lock = self.scoped_record('main')
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(time.time() - 60 * minutes))
+        lock['started'] = stamp
+        if lock.get('round_done'):
+            lock['round_done']['at'] = stamp
+        self.write_scoped_record('main', lock)
+
+    def test_the_round_tells_once_that_the_control_of_questions_failed(self):
+        self.env['ASK_QUEUE_BIN'] = test_ask_queue.SCRIPT
+        self.started(30)
+        self.failed(self.repo_path, 'no answer in 4 s', minutes=9)
+        self.failed(self.repo_path, 'KeyError: id')
+        self.failed(self.repo_path, 'of a former version', minutes=4, tail=False)
+        said = self.beat('local_root', '--round', '1', '--saw', 'nada')
+        self.assertRegex(said, 'CONTROL DE PREGUNTAS CON FALLOS: 2 .*Spend 12 dollars.: KeyError: id')
+        self.assertNotIn('CON FALLOS', self.beat('local_root', '--round', '2', '--saw', 'nada'))
+
+    def test_a_failure_in_another_project_is_not_told_here(self):
+        self.env['ASK_QUEUE_BIN'] = test_ask_queue.SCRIPT
+        self.started(30)
+        self.failed(self.home, 'KeyError: id')
+        self.assertNotIn('CON FALLOS', self.beat('local_root', '--round', '1', '--saw', 'nada'))
 
 
 class ScopeTest(HierarchyCli):

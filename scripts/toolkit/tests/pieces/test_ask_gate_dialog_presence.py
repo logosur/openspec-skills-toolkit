@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from unittest import mock
 
 from scripts.toolkit.tests.pieces.test_supervisor_lock import ENTRY, LOADER, TitlesBase
 
@@ -184,10 +185,34 @@ class FreeSessionTest(DialogPresenceBase):
             self.assertIn('ni ha contestado un diálogo en esta sesión hace menos de 15 min', text)
         self.assertIn('no ha escrito en esta sesión en los últimos 20 min', off)   # the old wording is intact
 
-    def test_a_scan_over_budget_is_not_proof_of_absence(self):
-        # I11: not knowing whether he is here does not deny an admitted question (it counted as away before)
-        self.assertEqual(self.run_with_args(ON).strip(), 'allowed')
-        self.assertEqual(self.last_decision()[2], 'allow-presence-unknown')
+    def test_a_scan_over_budget_counts_as_away(self):
+        self.assertEqual(self.run_with_args(ON).strip(), 'deny')
+
+    def test_his_last_message_is_found_from_the_end_however_big_the_conversation(self):
+        """I11: here when he wrote 2 minutes ago, away when it was 3 hours ago, and away when it cannot be read in time."""
+        item = self.stored()
+        source = {'questions': [], 'metadata': {'source': f'ask-queue:{item}'}}
+        filler = json.dumps({**self.result(0, 'toolu_x'), 'timestamp': 'WHEN', 'toolUseResult': 'x' * 100_000}, separators=(',', ':'))
+        for name, his, since, until, decision in (('here', 2, 180, 3, 'allow-fresh'), ('3 h ago', 181, 180, 0.1, 'deny-absent'),
+                                                  ('not read', 19, 15, 0.1, 'deny-timeout')):
+            with self.subTest(name):
+                records = self.transcript([])
+                with open(records, 'w') as fh:
+                    lines = [(since - n * (since - until) / 1100, None) for n in range(1100)] + [(his, self.typed(his))]
+                    for mins, record in sorted(lines, key=lambda one: -one[0]):
+                        fh.write((json.dumps(record) if record else filler.replace('WHEN', self.stamp(mins))) + '\n')
+                self.assertGreater(os.path.getsize(records), 100 << 20)
+                began = time.monotonic()
+                with mock.patch.object(self, 'transcript', lambda _: records):
+                    out = self.ask([], tool_input=source)
+                self.assertLess(time.monotonic() - began, 6)        # the whole process, on a machine with other work
+                os.unlink(records)
+                self.assertEqual(self.last_decision()[2], decision)
+                self.assertEqual(out is None, name == 'here')
+                with open(os.path.join(self.env['ASK_QUEUE_DIR'], 'p-x.jsonl')) as fh:
+                    self.assertEqual(json.loads(fh.read())['status'], 'open')
+        self.assertIn('Repite la pregunta una vez', out['permissionDecisionReason'])
+        self.assertIn('No se ha podido leer a tiempo', out['permissionDecisionReason'])
 
     def run_with_args(self, env):
         code = LOADER + '''
@@ -344,5 +369,5 @@ class NoLimitTest(DialogPresenceBase):
         self.assertIsNone(self.ask([self.typed(30 * HOURS)] + self.dialog(5 * HOURS) + self.busy()))
         self.assertDenied(self.ask([self.typed(30 * HOURS)] + self.dialog(11 * HOURS) + self.busy()))
 
-    def test_a_scan_over_budget_is_not_known_either(self):
-        self.assertEqual(FreeSessionTest.run_with_args(self, FOREVER).strip(), 'allowed')
+    def test_a_scan_over_budget_still_counts_as_away(self):
+        self.assertEqual(FreeSessionTest.run_with_args(self, FOREVER).strip(), 'deny')

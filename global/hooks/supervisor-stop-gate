@@ -41,7 +41,7 @@ without_python() {
     *) return ;;
   esac
   mkdir -p "$folder" 2>/dev/null &&
-    printf '%s\t-\tdeny-error\t%s\tpython3 does not run: %s\n' "$(date '+%F %T')" "$tool" "$1" >> "$folder/decisions.log" 2>/dev/null
+    printf '%s\t-\tdeny-error\t%s\tpython3 does not run: %s\t%s\n' "$(date '+%F %T')" "$tool" "$1" "$PWD" >> "$folder/decisions.log" 2>/dev/null
   printf '%s%s%s' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": ' \
     '"Aplica la opción por defecto (la que mejor se deshace; en un límite duro, no hacerlo), anótala en tu informe y sigue. ' \
     'No se ha podido comprobar si esta pregunta le toca al desarrollador: python3 no arranca, y un fallo nunca abre un diálogo."}}'
@@ -79,7 +79,8 @@ try:
     os.makedirs(folder, exist_ok=True)
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     with open(os.path.join(folder, "decisions.log"), "a", encoding="utf-8") as log:
-        log.write("\t".join((now, str(event.get("session_id") or "")[:8], "deny-error", str(tool), text + ": " + why)) + "\n")
+        log.write("\t".join((now, str(event.get("session_id") or "")[:8], "deny-error", str(tool), text + ": " + why,
+                             os.path.realpath(str(event.get("cwd") or os.getcwd())))) + "\n")
     with open(os.path.join(folder, "errors.log"), "a", encoding="utf-8") as log:
         log.write(now + " supervisor-stop-gate: " + why + ": " + text + "\n")
 except OSError:

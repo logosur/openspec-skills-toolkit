@@ -132,6 +132,7 @@ class CaseSetTest(QuestionBase):
             line = fh.read().splitlines()[-1].split('\t')
         self.assertEqual(line[2], 'deny-error')
         self.assertIn(case['text'][:40], line[4])
+        self.assertEqual(line[5], os.path.realpath(self.project))
         with open(os.path.join(self.gate, 'errors.log')) as fh:
             self.assertIn(case['text'][:40], fh.read())
 
@@ -296,18 +297,6 @@ class KindsTest(DialogPresenceBase):
         outs = [(run.stdout.read(), run.wait(60), run.stdout.close())[0] for run, _ in runs]
         self.assertEqual([bool(o) for o in outs], [False, True, False, True])
         self.assertEqual(sorted(d[2] for d in self.decisions()), ['allow-fresh'] * 2 + ['deny-unnamed'] * 2)
-
-    def test_the_round_reads_what_was_denied(self):
-        self.put('free')
-        code = ('import importlib.util, importlib.machinery, sys, json\n'
-                'l = importlib.machinery.SourceFileLoader("sl", sys.argv[1])\n'
-                'm = importlib.util.module_from_spec(importlib.util.spec_from_loader("sl", l)); l.exec_module(m)\n'
-                'print(json.dumps(m._module("ask_gate").denied_questions(0)))')
-        done = subprocess.run([sys.executable, '-c', code, test_ask_queue.LOCK_SCRIPT], env=self.env, text=True,
-                              capture_output=True)
-        ((_, session, kind, text),) = json.loads(done.stdout or '[]') or [(0, done.stderr, '', '')]
-        self.assertEqual((session, kind), ('cli-free'[:8], 'unnamed'))
-        self.assertIn('Which phone', text)
 
     def test_off_is_off(self):
         out = self.ask([self.typed(200)], env={'ASK_GATE': 'off'}, tool_input=self.input(ASK))

@@ -80,6 +80,7 @@ class GateDoubleTest(WrapperBase):
                     self.assertIn('Aplica la opción por defecto', reason)
                     line = self.log().splitlines()[-1].split('\t')
                     self.assertEqual((line[1], line[2], line[3]), (SESSION[:8], 'deny-error', tool))
+                    self.assertEqual(line[5], os.path.realpath(self.project))
         self.assertIn('Spend 12 dollars?', self.log())
         self.assertIn('Spend 12 dollars?', self.log('errors.log'))
 

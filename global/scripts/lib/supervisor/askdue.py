@@ -6,6 +6,7 @@ from `beat`. The supervisor then sends the due items to its questions session, t
 Reading the queue is advisory: any failure gives no line and never changes what the caller prints or returns.
 """
 import os
+import time
 import traceback
 
 from . import census, cloud, interruptions, kinds, lock, providers, session_roles, settings, signing, subprojects, util
@@ -33,6 +34,33 @@ def askdue_state(project):
         except OSError:
             pass
         return None
+
+
+def undecided_line(checkout):
+    """[the line of the round of the root with the open questions that have no admitted reason], or []: nobody shows him one of
+    those, so without this they would be lost in a list."""
+    try:
+        queue = providers.ask_queue_module()
+        left = queue.partial_batch_state(queue.project_root(checkout))['again']
+    except (Exception, SystemExit):     # a queue that cannot be read is told by `_due_events`
+        return []
+    if not left:
+        return []
+    return [f'PREGUNTAS SIN MOTIVO: {len(left)}. Así no se le enseñan nunca. En esta ronda, a cada una su motivo con su prueba '
+            f'(`~/.claude/scripts/ask-queue add … --reason …`), o decídela y ciérrala con una nota: {" ".join(i["id"] for i in left)}']
+
+
+def failures_line(checkout, since):
+    """[the line of the round of the root with the dialogs of its project that were denied since the last one because the control
+    of questions itself failed], or []."""
+    from . import ask_gate
+    found = ask_gate.control_failures(checkout, since)
+    if not found:
+        return []
+    when, why = found[-1]
+    why = why if len(why) <= 280 else f'{why[:110]} […] {why[-160:]}'         # the question, and at its end the error
+    return [f'CONTROL DE PREGUNTAS CON FALLOS: {len(found)} diálogo(s) denegado(s) desde la última ronda porque falló el propio control. '
+            f'El último, a las {time.strftime("%H:%M", time.localtime(when))}: {why}']
 
 
 def still_to_ask(item):
@@ -249,8 +277,8 @@ def _former_lines(project, now):
         for i in items if i.get('status') == 'answered' and i.get('recovered_ts')
         and util.age_seconds(i['recovered_ts']) < RECOVERED_FOR_S], float('inf'), now)
     return told + (cloud.announce_once(project['key'], 'askunread', [(','.join(sorted(unread)), (
-        f'ASKDUE unread {len(unread)} {",".join(unread)} (preguntadas en una sesión que ya no está, y no se sabe si las contestó: '
-        f'{"; ".join(dict.fromkeys(unread.values()))}. No salen como pendientes. Mira tú esa conversación: si contestó, '
+        f'ASKDUE unread {len(unread)} {",".join(unread)} (ya preguntadas, y no se sabe si las contestó: '
+        f'{"; ".join(dict.fromkeys(unread.values()))}. Al pasar un día desde que se le enseñaron salen otra vez, una sola. Antes, mira tú esa conversación: si contestó, '
         '`ask-queue answer <id> --message <id de su mensaje>`; si no, márcala con `ask-queue asked <id> --to <sesión de preguntas>` y '
         'preséntasela)'))], ASKDUE_REANNOUNCE_S, now) if unread else [])
 

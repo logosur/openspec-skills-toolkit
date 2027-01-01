@@ -65,10 +65,11 @@ def close_round(owner, number, saw):
     checkout = owner.get('checkout')
     if number is None or owner.get('subproject') or not settings.hierarchy_on(checkout):
         return []
-    from . import root_gate
+    from . import askdue, root_gate
     last = owner.get('round_done') or {}
     since = util.parse_ts(last.get('at') or owner.get('started')) or 0
-    lines = [root_gate.round_line(owner.get('key'), settings, since, cwd=checkout)]
+    lines = [root_gate.round_line(owner.get('key'), settings, since, cwd=checkout), *askdue.undecided_line(checkout),
+             *askdue.failures_line(checkout, since)]
     saw = ' '.join(str(saw or '').split())
     if saw:
         owner['round_done'] = {'round': number, 'at': util.now_iso(), 'saw': saw[:300]}
