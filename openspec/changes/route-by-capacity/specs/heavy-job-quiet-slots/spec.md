@@ -99,3 +99,44 @@ When the tree of a running job has a live container client, its `vitals` in `sta
 - **GIVEN** a job whose tree has used no CPU for an hour, with a live `docker exec` in it
 - **WHEN** `status` is asked
 - **THEN** it says that the job works in a container that cannot be measured from outside, and the supervision reads `unknown`
+
+### Requirement: LR26 — A waiter goes on with the version that is installed
+A job that waits in a queue SHALL load the program again, in the same process, once two looks in a row see another program, module or
+configuration on disk. It SHALL keep its place, job id, environment and waiting time, and SHALL NOT be queued again in the ledger nor pass
+again the guards that let it in. It SHALL stay with what it runs when the installed program does not load or does not say that it knows how
+to go on. A job that runs already, and a `--no-wait` try, SHALL NOT change.
+
+#### Scenario: A version installed while two jobs wait
+- **GIVEN** a pool that is full, and two jobs waiting
+- **WHEN** another version is installed
+- **THEN** both run it before they enter, in the order in which they arrived, with the ticket and the job id they had
+
+#### Scenario: A detached job
+- **GIVEN** a detached job that waits, whose environment is only in its process
+- **WHEN** another version is installed
+- **THEN** its command gets that same environment, and `wait` answers with its exit code
+
+#### Scenario: A version that cannot go on
+- **GIVEN** a job that waits
+- **WHEN** the installed program does not load, or is one from before this rule
+- **THEN** the job keeps its place with the program it has, and enters when its turn comes
+
+#### Scenario: The limit of the wait
+- **GIVEN** a job with `--max-wait` of four seconds that has waited one
+- **WHEN** it loads the program again
+- **THEN** it leaves three seconds later, with the whole wait in the ledger
+
+#### Scenario: The job that asked for a detached one ends
+- **GIVEN** a detached job that waits, asked for by another job, and that has loaded the program again
+- **WHEN** the job that asked for it ends, and what it left running is stopped
+- **THEN** the detached one goes on waiting, and enters
+
+#### Scenario: A stop while it loads
+- **GIVEN** a job that is loading the program again
+- **WHEN** it is told to stop
+- **THEN** it leaves with the same code, record and turn to come back to as at any other moment of the wait
+
+#### Scenario: A version that changes while it is tried
+- **GIVEN** a job that is trying the installed program
+- **WHEN** another one is put in its place before the job loads it
+- **THEN** the job does not load what it has not tried

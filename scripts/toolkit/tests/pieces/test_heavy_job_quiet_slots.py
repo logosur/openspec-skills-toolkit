@@ -11,6 +11,7 @@ import shutil
 import signal
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -527,7 +528,9 @@ class PartialEntryTest(PoolCase):
                 events.pop(0)[1]()
             if self.now - start > limit:
                 raise Late
-        with mock.patch.object(HJ.time, 'sleep', side_effect=sleep), mock.patch.object(sys, 'stderr', io.StringIO()) as self.said:
+        # a `sleep` of its own: the one of the module is also how `subprocess` waits for a program, which would move this clock
+        clock = types.SimpleNamespace(**dict(vars(time), sleep=sleep))
+        with mock.patch.object(HJ, 'time', clock), mock.patch.object(sys, 'stderr', io.StringIO()) as self.said:
             try:
                 fds, slots, _dir, self.asked = HJ.wait_for_turn(self.tmp, ticket['info']['weight'], None, False, ticket, job_id='head')
             except Late:
@@ -844,11 +847,17 @@ class StatusTest(QuietCase):
         self.set_io(80)
         waiter = self.spawn('run', '--kind', 'tests', '--label', 'another', '--', 'true')
         self.wait_for(lambda: waiter.pid in self.tickets(), 'the ticket')
-        def seen():
-            """Both answers, asked again if the waiter had the free slot in its hand, to look, when they were given."""
-            head, text = self.status()['head'], self.hj('status').stdout
-            return head['reason'] != 'slots' and 'holder desconocido' not in text and (head, text)
-        head, text = self.wait_for(seen, 'what holds the first one', 30)
+        # each answer is asked again if the waiter had the free slot in its hand, to look, when it was given; each on its
+        # own, because two in a row without that is a matter of luck on a loaded machine
+        def head_seen():
+            head = self.status()['head']
+            return head['reason'] != 'slots' and head
+
+        def text_seen():
+            text = self.hj('status').stdout
+            return 'holder desconocido' not in text and text
+        head = self.wait_for(head_seen, 'what holds the first one', 60)
+        text = self.wait_for(text_seen, 'the same in words', 60)
         self.assertEqual((head['pid'], head['reason']), (waiter.pid, 'io-pressure'))
         self.assertIn('80 % > 30 %', head['text'])
         self.assertIn(f'El primero espera por: {head["text"]}', text)

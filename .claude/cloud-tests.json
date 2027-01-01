@@ -60,6 +60,7 @@
     "full_suite": "full",
     "base": "origin/main",
     "setup": "bash scripts/cloud/setup.sh",
+    "here": true,
     "tests": [
       "scripts/toolkit/tests/**/test_*.py"
     ],
