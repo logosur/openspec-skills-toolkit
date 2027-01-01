@@ -23,6 +23,7 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 # the user manager's unit name, written so that it is not read as an e-mail address by the privacy check
 USER_MANAGER = 'user' + chr(64) + '1000.service'
@@ -706,8 +707,8 @@ class RealSyscallTest(unittest.TestCase):
         if probe.returncode != 0 or not probe.stdout.strip():
             self.skipTest('no systemd user manager here')
         self.unit = f'claude-session-hjtest-{os.getpid()}-{int(time.time() * 1000)}.scope'
-        self.tree = subprocess.Popen(['sh', '-c', 'sleep 300 & sleep 300'], stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
+        self.tree = tied_popen(['sh', '-c', 'sleep 300 & sleep 300'], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
         self.addCleanup(self.cleanup)
         loader = importlib.machinery.SourceFileLoader('heavy_job_session_scope_real', SCRIPT)
         spec = importlib.util.spec_from_loader(loader.name, loader)

@@ -11,6 +11,7 @@ import shutil
 import signal
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -527,7 +528,9 @@ class PartialEntryTest(PoolCase):
                 events.pop(0)[1]()
             if self.now - start > limit:
                 raise Late
-        with mock.patch.object(HJ.time, 'sleep', side_effect=sleep), mock.patch.object(sys, 'stderr', io.StringIO()) as self.said:
+        # a `sleep` of its own: the one of the module is also how `subprocess` waits for a program, which would move this clock
+        clock = types.SimpleNamespace(**dict(vars(time), sleep=sleep))
+        with mock.patch.object(HJ, 'time', clock), mock.patch.object(sys, 'stderr', io.StringIO()) as self.said:
             try:
                 fds, slots, _dir, self.asked = HJ.wait_for_turn(self.tmp, ticket['info']['weight'], None, False, ticket, job_id='head')
             except Late:
@@ -584,6 +587,38 @@ class PartialEntryTest(PoolCase):
             found = self.wait(self.queued(2, 50), {300: lambda: setattr(rule, 'return_value', denied),
                                                    900: lambda: setattr(rule, 'return_value', None)})
         self.assertEqual(found, (1205, [2]), '295 s before, and the rest from the first look without it')
+
+    def gives_back(self, free_slot=False, weight=2, quiet=False, extra=0, **rule):
+        """Does a job of weight 2, four hours in slots 0 and 1 of three, give one back to the first of the queue? `rule` is what
+        `resource_block` answers."""
+        for handle in list(self.open):
+            self.end(handle)
+        self.machine(running=2 if free_slot else 3, extra=extra)
+        long_job = dict(self.job(50), started_ts=self.now - 4 * 3600, weight=2, slots=[0, 1])
+        for slot in (0, 1):
+            HJ.write_info(self.tmp, slot, long_job)
+        key = {HJ.holder_key(long_job)} if quiet else set()
+        with mock.patch.object(HJ, 'resource_block', **rule), mock.patch.object(HJ, 'quiet_jobs', return_value=key):
+            ticket = self.queued(weight, 50)
+            self.assertIsNone(self.wait(ticket, limit=60))
+            self.assertEqual(ticket['info']['reason'], 'slots')
+            due = HJ.demotion_due(HJ.pool_spec(HJ.CPU_POOL), self.tmp, [0, 1], long_job, HJ.fairness_settings())
+        HJ.leave_queue(ticket)
+        return due
+
+    def test_a_long_job_gives_a_slot_to_who_enters_with_it(self):
+        self.assertTrue(self.gives_back(return_value=None))
+        self.assertTrue(self.gives_back(weight=1, return_value=None))
+
+    def test_it_keeps_it_when_who_waits_lacks_anything_else(self):
+        denied = {'reason': 'memory', 'wait': None, 'text': 'memory: too little'}
+        self.assertFalse(self.gives_back(free_slot=True, return_value=denied))
+        self.assertFalse(self.gives_back(return_value=denied), 'with no slot free, who waits has not asked for the memory yet')
+        self.assertFalse(self.gives_back(weight=1, return_value=denied))
+
+    def test_it_keeps_it_when_giving_it_makes_no_room(self):
+        self.assertFalse(self.gives_back(weight=3, quiet=True, extra=2, return_value=None), 'the slots of a quiet job do not count')
+        self.assertTrue(self.gives_back(quiet=True, return_value=None), 'but without extra places nobody else fits in them')
 
     def lane(self):
         """Why no short job may enter now, or None."""
@@ -844,11 +879,17 @@ class StatusTest(QuietCase):
         self.set_io(80)
         waiter = self.spawn('run', '--kind', 'tests', '--label', 'another', '--', 'true')
         self.wait_for(lambda: waiter.pid in self.tickets(), 'the ticket')
-        def seen():
-            """Both answers, asked again if the waiter had the free slot in its hand, to look, when they were given."""
-            head, text = self.status()['head'], self.hj('status').stdout
-            return head['reason'] != 'slots' and 'holder desconocido' not in text and (head, text)
-        head, text = self.wait_for(seen, 'what holds the first one', 30)
+        # each answer is asked again if the waiter had the free slot in its hand, to look, when it was given; each on its
+        # own, because two in a row without that is a matter of luck on a loaded machine
+        def head_seen():
+            head = self.status()['head']
+            return head['reason'] != 'slots' and head
+
+        def text_seen():
+            text = self.hj('status').stdout
+            return 'holder desconocido' not in text and text
+        head = self.wait_for(head_seen, 'what holds the first one', 60)
+        text = self.wait_for(text_seen, 'the same in words', 60)
         self.assertEqual((head['pid'], head['reason']), (waiter.pid, 'io-pressure'))
         self.assertIn('80 % > 30 %', head['text'])
         self.assertIn(f'El primero espera por: {head["text"]}', text)

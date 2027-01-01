@@ -419,6 +419,35 @@ def deliver_artifacts(req, cwd, base):
         return {'artifacts_error': _one_line(f'{type(error).__name__}: {error}'), 'exit': 96}
 
 
+def cpu_ticks():
+    """The processor time of the whole machine since it started (the `cpu` line of /proc/stat), or None."""
+    try:
+        with open('/proc/stat', encoding='utf-8') as fh:
+            return [int(n) for n in fh.readline().split()[1:]]
+    except (OSError, ValueError):
+        return None
+
+
+def cpu_model():
+    try:
+        with open('/proc/cpuinfo', encoding='utf-8') as fh:
+            return next((line.split(':', 1)[1].strip() for line in fh if line.startswith('model name')), None)
+    except OSError:
+        return None
+
+
+def cpu_shares(before, after):
+    """What part of the processor was working between two `cpu_ticks`, and what part the host gave to somebody else: a slow
+    run with a low `busy_pct` waits for something, and one with a high `taken_pct` had less machine than its cores say."""
+    if not before or not after or len(before) < 8 or len(after) < 8:
+        return {}
+    user, nice, system, idle, iowait, irq, softirq, steal = (b - a for a, b in zip(before[:8], after[:8]))
+    total = user + nice + system + idle + iowait + irq + softirq + steal
+    if total <= 0:
+        return {}
+    return {'busy_pct': round(100 * (user + nice + system + irq + softirq) / total), 'taken_pct': round(100 * steal / total)}
+
+
 def cmd_run(request_path):
     with open(request_path, encoding='utf-8') as fh:
         req = json.load(fh)
@@ -429,9 +458,10 @@ def cmd_run(request_path):
     os.makedirs(results, exist_ok=True)
     cwd = os.getcwd()
     timeout_s = float(req.get('timeout_min') or 60) * 60
-    started = time.time()
+    started, ticks = time.time(), cpu_ticks()
     code = run_command(req['command'], hook_env(os.environ, hooks, results), cwd, base + '.log', timeout_s)
     finished = time.time()
+    machine = dict({'model': cpu_model()}, **cpu_shares(ticks, cpu_ticks()))
     lines, source = collect(results, started, cwd, req.get('junit'), skip=(hooks, results))
     tests_file = None
     if lines:
@@ -439,7 +469,7 @@ def cmd_run(request_path):
             fh.writelines(outcome + '\t' + ident + '\n' for outcome, ident in lines[:MAX_LINES])
         tests_file = f'runs/{rid}.tests.tsv'
     result = {'run': rid, 'exit': code, 'duration_s': int(round(finished - started)), 'cores': os.cpu_count(),
-              'tests_file': tests_file, 'tests_counts': counts_of(lines) if lines else None, 'tests_source': source,
+              'machine': machine, 'tests_file': tests_file, 'tests_counts': counts_of(lines) if lines else None, 'tests_source': source,
               'log': base + '.log'}
     if code == 0 and req.get('artifacts'):
         result.update(deliver_artifacts(req, cwd, base))

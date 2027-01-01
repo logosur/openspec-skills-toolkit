@@ -373,6 +373,12 @@ class SimulatorMechanicsTest(unittest.TestCase):
         old = policy.simulate(trace, 'old', s)
         self.assertEqual(old[1].start, 20000)
 
+    def test_a_job_of_two_slots_is_demoted_in_a_bigger_pool_too(self):
+        trace = [job(0, 20000, weight=2, kind='ml', project='a'), job(1, 20000, project='b'), job(100, 60, project='c')]
+        new = policy.simulate(trace, 'new', policy.settings({'short_slots': 0, 'full_pool_hold_max_min': 30}), cpu_slots=3)
+        self.assertEqual([r.demoted for r in new], [True, False, False])
+        self.assertTrue(1800 <= new[2].start <= 1800 + 31)
+
     def test_nobody_waiting_means_no_demotion(self):
         trace = [job(0, 20000, weight=2, kind='ml', project='a')]
         new = policy.simulate(trace, 'new', policy.settings({}))

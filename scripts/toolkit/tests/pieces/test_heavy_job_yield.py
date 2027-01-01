@@ -12,6 +12,7 @@ import textwrap
 import time
 
 from scripts.toolkit.tests.pieces.test_heavy_job import SCRIPT, SlotTestCase
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 YIELDING = textwrap.dedent('''
     import os, sys, time
@@ -63,8 +64,8 @@ class YieldCase(SlotTestCase):
                               env=env or self.env, timeout=30)
 
     def spawn_in(self, cwd, *args, env=None):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=env or self.env, cwd=cwd, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=env or self.env, cwd=cwd,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 

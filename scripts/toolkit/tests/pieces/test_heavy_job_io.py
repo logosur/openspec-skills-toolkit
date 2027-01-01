@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_heavy_job import load_module
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 GIB = 1024 ** 3
@@ -90,8 +91,8 @@ class IoCase(unittest.TestCase):
                               timeout=timeout, cwd=cwd or self.work)
 
     def spawn(self, *args, cwd=None, env=None):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=env or self.env, cwd=cwd or self.work,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=env or self.env, cwd=cwd or self.work,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 

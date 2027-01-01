@@ -92,13 +92,28 @@ if [ -f "$target/scripts/test-account" ]; then
 else
     skip_step "test-account self-test" "the devtools module is not installed"
 fi
-# The kill gate's self-test checks its patterns against processes a desktop session always has (gvfs).
+# The kill gate's self-test checks its patterns against processes a desktop session always has (gvfs). Start one of our own,
+# named like a volume monitor and of another session, so that the step depends on no process that may end half way.
+gvfs_step() {
+    local fake=$try_home/gvfs/gvfs-udisks2-volume-monitor pid='' code try
+    mkdir -p "${fake%/*}" && ln -sf "$("$py" -c 'import os, sys; print(os.path.realpath(sys.executable))')" "$fake"
+    CLAUDE_CODE_SESSION_ID=try-foreign-session setsid -f "$fake" -c 'import time; time.sleep(300)' </dev/null >/dev/null 2>&1
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+        pid=$(pgrep -f "^$fake -c" | head -n 1)
+        [ -n "$pid" ] && break
+        sleep 0.2
+    done
+    [ -n "$pid" ] || { echo "the process of its own did not start"; return 1; }
+    "${sandbox[@]}" "$py" "$target/hooks/process-kill-gate" --self-test; code=$?
+    kill "$pid"
+    return "$code"
+}
 if [ ! -f "$target/hooks/process-kill-gate" ]; then
     skip_step "process-kill-gate self-test" "the core module is not installed"
-elif pgrep gvfs >/dev/null 2>&1; then
-    run_step "process-kill-gate self-test" "${sandbox[@]}" "$py" "$target/hooks/process-kill-gate" --self-test
+elif ! command -v setsid >/dev/null || ! command -v pgrep >/dev/null; then
+    skip_step "process-kill-gate self-test" "needs setsid and pgrep"
 else
-    skip_step "process-kill-gate self-test" "needs a desktop session (a running gvfs process)"
+    run_step "process-kill-gate self-test" gvfs_step
 fi
 run_step "drift: the install matches toolkit + override" "${installer[@]}" drift --override "$override" --target "$target"
 run_step "a second install changes nothing" expect_in_log "already installed: nothing to do" \
