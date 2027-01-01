@@ -217,9 +217,10 @@ def _needs_line(count):
             f'lectura: no cambia, integra ni despliega nada.')
 
 
-def launch(event, key, session=None, now=None):
+def launch(event, key, session=None, now=None, holds=True):
     """The text that denies a launch of a subagent, or None. With a mission it records the launch as pending, by the
-    identifier of this call, before it happens (H11)."""
+    identifier of this call, before it happens (H11). `holds`: a refusal stops the call; without it, a mission that lacks its
+    worktree goes ahead, and this is its launch like any other."""
     from . import missions
     given = event.get('tool_input')
     if event.get('tool_name') not in LAUNCHERS or not isinstance(given, dict):
@@ -245,12 +246,15 @@ def launch(event, key, session=None, now=None):
     if mission.get('state') != missions.OPEN:
         return (f'La misión {ids[0]} no está abierta ({mission.get("state")}): no se le da a nadie. Si de verdad queda '
                 f'trabajo, `{COMMAND} mission reopen {ids[0]}`, o abre otra.')
+    homeless = None
     if not mission.get('worktree') and mission.get('kind') != missions.ANSWER:
-        return (f'La misión {ids[0]} no dice en qué copia de trabajo se hace. Dilo antes de lanzarla: `{COMMAND} mission step '
-                f'{ids[0]} --worktree <ruta> --branch <rama> --brief <fichero>`.')
+        homeless = (f'La misión {ids[0]} no dice en qué copia de trabajo se hace. Dilo antes de lanzarla: `{COMMAND} mission step '
+                    f'{ids[0]} --worktree <ruta> --branch <rama> --brief <fichero>`.')
+        if holds:
+            return homeless
     if not event.get('tool_use_id'):
         util.hook_log('hook-errors.log', f'launch for {ids[0]} not recorded: the event names no tool_use_id')
-        return None
+        return homeless
     now = time.time() if now is None else now
     mission = promote(key, mission)
     left = gone(mission, now) if missions.carrier_of(mission) else None
@@ -262,7 +266,7 @@ def launch(event, key, session=None, now=None):
         if exc.code == missions.EXIT_STORE:
             raise
         return _taken(mission)
-    return None
+    return homeless
 
 
 def _taken(mission):

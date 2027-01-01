@@ -467,7 +467,8 @@ mission that does not hang from its own. It gets no permission that is not writt
 Outside a turn of the developer, when no session can be started, the root SHALL launch a subagent of its own as carrier.
 Every launch by the root SHALL have a line `Mission: <id>` or `Mission: none`. One without it, or for a mission without a
 worktree unless its kind is `answer`, SHALL be refused in `deny`, and in `count` SHALL pass, be recorded and be told once by
-`watch`. The control SHALL record the launch (H42). That subagent SHALL NOT write a product file of another worktree directly.
+`watch`. The control SHALL record the launch (H42), also the one of a mission without a worktree that `count` let through, so
+that each launch of one message has its carrier. That subagent SHALL NOT write a product file of another worktree directly.
 
 #### Scenario: The developer is away
 - **GIVEN** an open mission with its brief, worktree and branch on disk, and a turn opened by a signal

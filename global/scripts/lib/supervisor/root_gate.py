@@ -1012,7 +1012,7 @@ def _before(payload, note):
         caller = carriers.UNKNOWN               # a call with an agent in it is not the root's, and this one carries no mission
     note.update(caller=caller, lock=lock)
     if tool in carriers.LAUNCHERS:
-        reason = carriers.launch(payload, key, session, now)
+        reason = carriers.launch(payload, key, session, now, holds=mode(settings, now, lock.get('checkout')) == DENY)
         if reason:
             return _launches(payload, caller, 'agent', reason, note, now)
     starts = root_routes.starts(tool, payload['tool_input'], key) if caller in (carriers.ROOT, carriers.UNKNOWN) else None
