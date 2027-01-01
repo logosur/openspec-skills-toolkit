@@ -72,5 +72,6 @@ por sí mismos (los cubren los límites del trabajo en segundo plano), ni conten
 | `mode` | `off` | `shadow` apunta a quién avisaría; `on` avisa |
 | `limits` | tabla del código | Minutos `quiet` y `total` por `tipo.estado` (`session.turn`…); nunca por encima de 60 y 240 |
 | `repeat_min` / `owner_after_min` / `owner_repeat_min` | 120 / 30 / 240 | Repetir a la supervisora; avisar a la máquina; repetirle |
+| `together_min` / `together_window_min` | 3 / 5 | Cuántas, de más de la mitad de las que no están en reposo, y en qué minutos, para ser una sola alarma |
 | `gap_min` | 25 | Sin pasada completa durante más de esto, lo que estaba en plazo tiene otro margen |
 | `pass_budget_s` / `source_budget_s` / `thing_budget_s` | 20 / 8 / 2 | Tiempo de una pasada, de listar una fuente y de mirar una fila |
