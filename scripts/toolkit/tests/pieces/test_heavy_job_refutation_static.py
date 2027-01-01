@@ -17,6 +17,7 @@ import scripts.toolkit.tests  # noqa: F401
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_cloud_tests as cloud
 from scripts.toolkit.tests.pieces import test_heavy_job_io as harness
+from scripts.toolkit.tests.pieces._tied import tied_popen
 from scripts.toolkit.tests.pieces.test_heavy_job import load_module
 from scripts.toolkit.tests.pieces.test_heavy_job_gate import GateHelpers
 
@@ -109,9 +110,8 @@ class Queue(harness.IoCase):
         self.programs['old'] = os.path.join(folder, 'global/scripts/heavy-job')
 
     def put(self, label, *cmd, kind='lint', program='new', **env):
-        proc = subprocess.Popen([sys.executable, self.programs[program], 'run', '--kind', kind, '--label', label, '--', *cmd],
-                                env=dict(self.env, **env), cwd=self.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
+        proc = tied_popen([sys.executable, self.programs[program], 'run', '--kind', kind, '--label', label, '--', *cmd],
+                          env=dict(self.env, **env), cwd=self.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs.append(proc)
         pool = '' if kind == 'tests' else 'light'
         self.wait_for(lambda: proc.poll() is not None or 'reason' in (self.tickets(pool).get(proc.pid) or {}), label)

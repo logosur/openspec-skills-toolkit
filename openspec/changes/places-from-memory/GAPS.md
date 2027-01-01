@@ -70,6 +70,7 @@ Left for another change, one line each:
 - Static analysis that uses every core was called light by `classify`, and the pressure rule did not hold it back: settled in `heavy-job-shared-scan`, R1.4 (task 6). A target or a script that runs it under another name (`make lint`) is still taken for light: recipes are not read.
 - A third of the jobs that wait for these places run for less than a minute: the short lane is for them, and nobody tells who launches them.
 - A script named without its folder (`bash suite.sh`) is never read, so what it runs is taken for light: `classify_argv` forgets that a shell runs it. To settle it means refusing commands that go through today.
+- A target or an argument that only mentions the analysis (`make phpstan-docs`, `./notify.sh phpstan failed`, `psalm --language-server`) is taken for one and has to be launched with `heavy-job run`.
 
 Added by whoever integrates: the number of places is judged by when the work ends, not by how long it waits (PM1, D2, 5.1, 5.2, 5.4).
 
