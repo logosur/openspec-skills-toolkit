@@ -217,7 +217,8 @@ weekly window stops nothing: the stop below it is of the 5-hour window alone.
 ### Requirement: The switch does not end while a session waits
 While a listed session waits for quota, memory or the owner's approval, the switch SHALL NOT expire, in any of its readers
 (account-switch, the sender gate, the pause and the fallback hold), and a claimant SHALL NOT close it. After the last wait there
-SHALL be a whole lifetime to send that wave. Seven days SHALL bound it. The owner SHALL be able to close it by hand. A rescue
+SHALL be a whole lifetime to send that wave. Its life SHALL be bounded as «The life of a switch counts from when the account
+answers» says. The owner SHALL be able to close it by hand. A rescue
 SHALL NOT be due while no waiting session could go.
 
 #### Scenario: A quota window that takes hours
@@ -544,3 +545,80 @@ usual place for when the library is missing, because without it it would hold le
 - **GIVEN** a library that lacks a function the gate of messages asks for
 - **WHEN** a session writes to another project, with the marker of the switch or without it
 - **THEN** the message is denied, as it is without the library
+
+### Requirement: A use that cannot be read never leaves the supervisors asleep
+While the use of the destination account cannot be read, the last reading of that organization SHALL be used when it is still
+good. Without one, nothing SHALL go for ten minutes from the switch; then one supervisor alone, and the rest in their waves once
+it has answered. One cut by the limit SHALL mean no use until the hour it gives. A work session SHALL never be the one that goes
+without his yes, and an archived or sleeping session SHALL never be the probe.
+
+#### Scenario: The endpoint refuses every question
+- **GIVEN** six supervisors and a use that cannot be read
+- **WHEN** ten minutes have passed since the switch
+- **THEN** one goes, and after its answer the rest go two per wave, with no question to him
+
+### Requirement: The pass covers only the exact notice
+The gate of the sender SHALL let a supervisor through with the pass only for the text printed for that session and that switch,
+sent by the claimant. The same text SHALL be repeated only while nothing reached the session, with the same pass.
+
+#### Scenario: An order added to the notice
+- **WHEN** another session, a work session or the claimant with a longer text sends it
+- **THEN** it is refused
+
+### Requirement: Supervisors cut again after the claimant closed the switch come back by themselves
+Within the life of the switch, supervisors that the limit cuts after `done` SHALL open it again and go in waves without asking
+him. One closed by force SHALL stay closed for what it left, and a cut out of its life SHALL be an ordinary one.
+
+#### Scenario: Six cut after the close
+- **GIVEN** a switch closed with its six supervisors woken
+- **WHEN** the limit cuts the six and the window resets
+- **THEN** they return two by two and nothing is asked
+
+### Requirement: The stops hold at the moment of sending, whatever the size
+No new wave from the configured stop of the 5-hour window and no wake with a spent week SHALL hold at each send and in the
+revive task, for a conversation of any size.
+
+#### Scenario: A small supervisor past the stop
+- **GIVEN** 70 % of the window used and supervisors still to go
+- **WHEN** the resume task, the revive task or another waker asks
+- **THEN** none is woken
+
+### Requirement: The life of a switch counts from when the account answers
+A switch SHALL live seven days from the moment the destination account could answer, and fourteen days from the switch at most.
+
+#### Scenario: The week was spent for six days
+- **WHEN** the account answers again
+- **THEN** the sessions that waited still have their wave, and nothing goes on after fourteen days from the switch
+
+### Requirement: A supervisor no wake has reached is listed or named
+A supervisor whose record in the app arrives late SHALL be listed and woken, in the open switch or in one already closed. One
+that no wake can reach (no record, a damaged one, one without a conversation or archived) SHALL be named to him with that reason
+until its lock is released.
+
+#### Scenario: The record arrives after the claim
+- **THEN** the next pass lists that supervisor and sends it its wake
+
+### Requirement: Each stop is told once
+A stopped supervisor SHALL be told to him once; the same one stopped again later SHALL be told again, and waves that go on SHALL
+not count as a stop. Every open supervisor without Remote Control SHALL be told, also one that had it off before the switch.
+
+#### Scenario: Woken and cut again
+- **WHEN** a supervisor he was told of comes back and is stopped for another half hour
+- **THEN** he is told a second time, and no more while it stays stopped
+
+### Requirement: What he ordered asleep is declared where it is read
+While `after_switch_supervisors` is on, `account-switch doctor` SHALL fail while one entry of `asleep_ordered` of the machine has
+no matching `asleep` in the `supervision.json` of its project.
+
+#### Scenario: Only one subproject is declared
+- **GIVEN** the whole project in `asleep_ordered` and only one of its subprojects declared
+- **THEN** doctor names it as not declared
+
+### Requirement: No notice to reload the skill for one left asleep
+The notice that asks a supervisor to reload a changed skill SHALL not be planned, asked about, counted or written down for one
+left asleep by his order.
+
+#### Scenario: The skill changes
+- **GIVEN** two supervisors, one of them of a subproject left asleep
+- **WHEN** the revive task plans
+- **THEN** only the other one is named, and the log does not mention the sleeping one

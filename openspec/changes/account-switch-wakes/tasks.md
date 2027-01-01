@@ -68,7 +68,7 @@ Installation, in this order:
 Left for later, none of them leaves a supervisor asleep or spends without his yes:
 
 - [x] The rehearsal of every wave with a real list to its end: every session back once, its supervisors within forty minutes.
-- [ ] The requirements of AA to AI in the spec and in the registry of behaviours: today only their tests hold them.
+- [x] The requirements of AA to AI in the spec and in the registry of behaviours (`AS-UNREAD-USE` to `AS-ASLEEP-NO-RELOAD`).
 - [ ] `test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing` reads the cold-wake budget of the machine
   it runs on: it fails where that budget is on, and passes with the defaults of the repository.
 - [ ] A wake can be sent twice before the app shows its first one (`test_25` of the controls): same text and same pass, one pass

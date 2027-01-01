@@ -875,3 +875,77 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_a_record_that_is_not_an_object
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_a_listed_one_passes_wherever_the_bad_row_is_and_one_not_listed_does_not
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_it_denies_with_only_bad_rows_or_a_record_that_is_not_an_object
+- id: AS-UNREAD-USE
+  statement: 'While the use of the new account cannot be read the supervisors still come back: the last good reading, or ten minutes, then one probe and the rest in waves; a work session never goes without his yes.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ProbeTests::test_ten_minutes_then_one_then_two_by_two_to_the_last_and_he_is_asked_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ProbeTests::test_two_claimants_never_send_two_probes
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ProbeTests::test_the_probe_is_never_an_archived_or_a_sleeping_session
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ProbeTests::test_a_cut_probe_means_no_use_until_the_hour_it_gives
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ProbeTests::test_a_work_session_is_never_the_one_that_goes_without_his_yes
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::GateTests::test_the_send_is_let_through_for_the_probe_and_for_nobody_else
+- id: AS-EXACT-NOTICE
+  statement: 'The pass of a switch covers only the exact notice printed for that session and switch, sent by its claimant, and repeated only while nothing reached the session.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_20_the_exact_resume_goes
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_21_a_resume_with_extra_orders_is_refused
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_22_the_marker_in_the_middle_of_another_order_is_refused
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_23_another_session_cannot_send_it
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_24_a_worker_is_refused_with_the_exact_text
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_25_the_same_notice_is_repeated_only_while_nothing_reached_the_session
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::RealGate::test_27_a_plain_order_to_a_supervisor_of_the_switch
+- id: AS-CUT-AFTER-DONE
+  statement: 'Supervisors cut after the claimant closed the switch, within its life, come back in waves without asking him.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::LedgerAttacks::test_13_supervisors_cut_again_just_after_the_switch_was_closed_return_without_asking
+  - scripts/toolkit/tests/pieces/test_refute_switch_controls.py::LedgerAttacks::test_14_and_the_rescue_sees_them
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::ClosedTests::test_a_cut_late_in_its_life_is_kept_until_the_account_answers
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::ClosedTests::test_six_cut_after_the_close_return_two_by_two
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::ClosedTests::test_a_cut_out_of_its_life_is_an_ordinary_one
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::ClosedTests::test_one_closed_by_force_stays_closed_for_what_it_left
+- id: AS-STOPS-AT-SEND
+  statement: 'The stop of the 5-hour window and a spent week hold at each send and in the revive task, for a session of any size.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_wakes.py::Broken::test_the_use_passes_the_stop_between_the_list_and_the_send_of_any_size
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_wakes.py::Longer::test_a_small_supervisor_past_the_stop_waits_for_its_wave_whoever_asks
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::StopTests::test_the_revive_task_keeps_the_stop_until_the_waves_are_over
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::StopTests::test_a_cheap_supervisor_waits_for_its_wave_whoever_asks
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::StopTests::test_the_use_is_looked_at_again_when_a_cheap_work_session_is_sent
+- id: AS-SWITCH-LIFE
+  statement: 'The life of a switch counts from when the account answers: seven days, and fourteen from the switch at most.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::SpentWeekTests::test_the_task_hours_after_a_long_week_wakes_everybody_without_asking
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::SpentWeekTests::test_and_so_does_any_other_session
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::SpentWeekTests::test_nothing_goes_on_for_ever
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::SpentWeekTests::test_a_limit_lifted_before_its_hour_counts_from_then
+- id: AS-LATE-RECORD
+  statement: 'A supervisor whose record arrives late is listed and woken; one no wake can reach is named with its reason.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::RecordTests::test_a_late_record_gets_its_supervisor_woken_in_the_open_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::RecordTests::test_and_in_one_that_was_closed
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::RecordTests::test_what_no_wake_can_reach_is_named_with_its_reason
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::RecordTests::test_one_archived_after_its_wake_was_listed_is_named_until_its_lock_is_released
+- id: AS-STOP-TOLD
+  statement: 'Each stop of a supervisor is told once and a later one again; every open supervisor without Remote Control is told, also one that had it off before the switch.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::NoticeTests::test_waves_that_go_on_are_not_a_switch_that_is_held
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::NoticeTests::test_the_same_supervisor_stopped_again_is_told_again
+  - scripts/toolkit/tests/pieces/test_account_switch_life.py::NoticeTests::test_the_last_resort_and_the_audit_do_not_repeat_the_same_stop
+  - scripts/toolkit/tests/pieces/test_refute_switch_reporting.py::RemoteTold::test_r6_a_supervisor_that_had_it_off_before_the_switch_is_on_after_it
+- id: AS-ASLEEP-DECLARED
+  statement: 'account-switch doctor fails while a session ordered asleep on the machine is not declared asleep in its project.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_the_installation_check_fails_while_one_he_ordered_asleep_is_not_declared
+- id: AS-ASLEEP-NO-RELOAD
+  statement: 'The notice to reload the skill is not planned, asked about nor written down for one left asleep.'
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::ReviveTests::test_no_reload_notice_is_planned_for_a_subproject_left_asleep
