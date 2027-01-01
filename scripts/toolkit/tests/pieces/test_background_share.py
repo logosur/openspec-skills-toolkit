@@ -11,6 +11,7 @@ import time
 from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate
 from scripts.toolkit.tests.pieces.test_background_attacks import answers, both, chain, heard
 from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answer, refused, writes
+from scripts.toolkit.tests.pieces.test_supervisor_waits import RUN_ID
 
 DAY = 86400
 HANGS = {'hang-still': 'still', 'hang-loop': 'loop', 'hang-wait': 'wait'}
@@ -476,6 +477,58 @@ class CertainTest(ShareBase):
         told = self.replay(scenario)
         self.assertEqual(told, simulate(self, scenario))
         self.assertTrue(told[0] and told[1], told)
+
+
+class RealCasesTest(ShareBase):
+    """Four pieces of work that lasted for hours while their session called them correct, as they would go on the first day:
+    the check has not passed, and the session answers `correcto` and nothing else."""
+
+    def hears(self, scenario):
+        def whole(w):
+            w.child = lambda text: [plain(w, name, session=session) for name, session in going if f' {name}' in text]
+            going = scenario(w)
+            w.run(100)
+            w.run(0, minutes=range(33 * 60 - 30, 33 * 60))
+            told = heard(w, 'supervisor', f' {going[0][0]} ')
+            return [m for m in told if m <= 100], [m for m in told if m > 100], w.text('supervisor', 40)
+        return self.replay(whole)
+
+    def every_fifteen(self, told, late):
+        self.assertEqual(told, [40, 55, 70, 85, 100])
+        self.assertEqual(len(late), 2, late)                # and 33 hours later it still does
+
+    def test_a_cloud_build_that_never_starts(self):
+        def scenario(w):
+            w.cloud('queued')
+            w.command('pump', f'~/.claude/scripts/cloud-tests build-wait {RUN_ID} --timeout 7200').run()
+            return [(RUN_ID, 'cli-a')]                         # the wait and its run are one piece of work (R0c)
+        told, late, _ = self.hears(scenario)
+        self.every_fifteen(told, late)
+
+    def test_a_job_queued_with_free_slots(self):
+        def scenario(w):
+            w.command('job', QUEUED_JOB.format('shots')).queue()
+            w.holder = None
+            return [('job', 'cli-a')]
+        told, late, _ = self.hears(scenario)
+        self.every_fifteen(told, late)
+
+    def test_a_run_of_a_commit_left_behind(self):
+        def scenario(w):
+            w.cloud('sent')
+            w.command('wait', f'~/.claude/scripts/cloud-tests wait {RUN_ID} --timeout 7200').run()
+            return [(RUN_ID, 'cli-a')]
+        told, late, _ = self.hears(scenario)
+        self.every_fifteen(told, late)
+
+    def test_a_helper_session_that_only_waits(self):
+        def scenario(w):
+            w.join('local_b', 'cli-b')
+            w.command('idle', 'until [ -f /tmp/next-order ]; do sleep 20; done', ['sleep', '20'], session='cli-b').run()
+            return [('idle', 'cli-b')]
+        told, late, text = self.hears(scenario)
+        self.every_fifteen(told, late)
+        self.assertIn('local_b', text)
 
 
 class CheckTest(ShareBase):
