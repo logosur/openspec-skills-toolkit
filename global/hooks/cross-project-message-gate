@@ -526,6 +526,22 @@ def _counted_from(cli_session_id: str, since: float):
     return since
 
 
+def who_delivers(to: str, payload: dict) -> str:
+    """What the sender of a late «[cambio de cuenta]» is told about the session it wanted to wake: with his yes still unused,
+    the revive task delivers it (`plan_approved`), so nobody has to send it again or ask him. Only looks; '' without one."""
+    try:
+        from supervisor import resume_admit, util
+        found = cold_recipient(to, payload.get("tool_name") or "", payload.get("session_id") or "", warm_too=True)
+        ids = {to, *(found[0] if found else ())}
+        with util.look_only():
+            waiting = any(row["target"] in ids for row in resume_admit.approved() or [])
+    except Exception:
+        return ""   # the refusal stands the same; only this hint is missing
+    return (" Esa sesión ya tiene su visto bueno sin usar y no se pierde: la despierta la tarea de la app "
+            "«reanimar-supervisoras», que pasa cada 15 min, con las supervisoras aprobadas delante de todo lo demás "
+            "(`~/.claude/scripts/supervisor-lock revive --look` lo muestra sin cambiar nada).") if waiting else ""
+
+
 def account_switch_resume(to: str, inp: dict, sid: str):
     """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it),
     ("ran", HH:MM of its latest turn since the switch) or ("stale", reason).
@@ -1741,6 +1757,7 @@ def _decide() -> int:
                     f"cross-project-message-gate: este aviso de cambio de cuenta ya no es tuyo ({switch[1]}). "
                     "Solo lo envía la sesión que tiene la reclamación vigente. No lo envíes ni ejecutes "
                     "account-switch done, no le preguntes al desarrollador por ello y sigue con tu propia tarea."
+                    + who_delivers(to, payload)
                 ),
             },
             "systemMessage": f"cross-project-message-gate: aviso de cambio de cuenta rechazado ({switch[1]})",

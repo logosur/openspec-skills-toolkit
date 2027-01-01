@@ -592,3 +592,31 @@ class DeliveryEndToEnd(Base):
         self.revive('--sent', 'local_q', '--delivery', 'delivered')
         self.assertGreater(self.open_one()[1]['wake']['delivered_at'], before['wake']['delivered_at'])
         self.assertEqual('deny', self.send('local_q', again['message']))
+
+    def reason(self, target, text):
+        payload = {'tool_name': SEND_TOOL, 'session_id': 'cccccccc-1111-4111-8111-111111111111', 'cwd': self.config_dir,
+                   'permission_mode': 'bypassPermissions', 'tool_input': {'session_id': target, 'message': text}}
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=self.env, timeout=120)
+        return json.loads(out.stdout)['hookSpecificOutput']['permissionDecisionReason']
+
+    def test_a_late_notice_of_a_switch_is_told_who_delivers_the_wake_he_approved(self):
+        with open(os.path.join(self.dirs['config'], 'supervision.json'), 'w') as fh:
+            json.dump({'message_exceptions': ['supervisor_revive', 'account_switch']}, fh)
+        with open(os.path.join(self.dirs['acct'], 'event.json'), 'w') as fh:   # the session that claimed it has finished
+            json.dump({'at': NOW - 900, 'from': ['a', 'b'], 'to': ['c', 'd'], 'sessions': [], 'claimed_by': 'x',
+                       'claimed_at': NOW - 800, 'done': True}, fh)
+        text = '[cambio de cuenta] sigue con tu trabajo.'
+        target = self.waiting('proj-a', 'cli-a1', text=text)
+        other = self.waiting('proj-b', 'cli-b1', text=text)
+        batches.sync(now=NOW)
+        bid = next(b for b, row in batches.open_batches().items() if target in row['targets'])
+        self.assertEqual([target], batches.answer(bid, approve=[target], now=NOW)['approved'])
+        said = self.reason(target, text)
+        for words in ('su visto bueno', 'reanimar-supervisoras', 'cada 15 min'):
+            self.assertIn(words, said)
+        waits = self.reason(other, text)
+        self.assertNotIn('reanimar-supervisoras', waits, 'nobody promised to deliver one he has not approved')
+        (planned,) = json.loads(self.revive('--json'))['targets']
+        self.assertEqual((target, 'approved'), (planned['session_id'], planned['reason']), 'the refusal used nothing up')
+        self.assertEqual('allow', self.send(target, planned['message']))
