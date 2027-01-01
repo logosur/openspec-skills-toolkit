@@ -2,6 +2,8 @@
 import importlib
 import json
 import os
+import shlex
+import subprocess
 import time
 from unittest import mock
 
@@ -253,3 +255,130 @@ class StateTest(CarrierBase):
         for ago_s, gone in ((29 * 60, False), (31 * 60, True), (5, False)):
             self.subagent('a1', ago_s=ago_s)
             self.assertEqual(carriers.gone(rec), gone, ago_s)
+
+
+class WaitTest(CarrierBase):
+    """A carrier that is silent because it waits for its own work (H44)."""
+    RUN, JOB = '20270101-100000-abcd', '20270101-100000-abcdef'
+
+    def setUp(self):
+        super().setUp()
+        self.rec = self.carried()
+        self.cloud, self.jobs = os.path.join(self.tmp, 'cloud'), os.path.join(self.tmp, 'jobs')
+        patch = mock.patch.dict(os.environ, {'CLOUD_TESTS_STATE': self.cloud, 'HEAVY_JOB_DETACHED_DIR': self.jobs})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def iso(self, ago_s):
+        return time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - ago_s))
+
+    def background(self, command, ago_s, ended=False, host='cli-sup', output_ago_s=None, notified=False, name='a1', by='toolu_1'):
+        """A subagent that left a command in the background and has written nothing since, `ago_s` seconds ago."""
+        path = self.subagent(name, by, host=host, ago_s=ago_s).replace('.meta.json', '.jsonl')
+        output = os.path.join(self.tmp, 'tasks', 'b1.output')
+        parts = [('assistant', {'type': 'tool_use', 'id': 'toolu_b', 'name': 'Bash',
+                                'input': {'command': command, 'run_in_background': True}}),
+                 ('user', {'type': 'tool_result', 'tool_use_id': 'toolu_b', 'content':
+                           f'Command running in background with ID: b1. Output is being written to: {output}. You will'})]
+        parts += [('assistant', {'type': 'text', 'text': 'waiting'})] if ended else []
+        text = ''.join(json.dumps({'type': kind, 'timestamp': self.iso(ago_s), 'message': {'role': kind, 'content': [part]}}) + '\n'
+                       for kind, part in parts)
+        if notified:
+            text += json.dumps(
+                {'type': 'user', 'timestamp': self.iso(ago_s), 'message': {'role': 'user', 'content': '<task-notification>'
+                 '<tool-use-id>toolu_b</tool-use-id></task-notification>'}}) + '\n'
+        self.write(path, text)
+        os.utime(path, (time.time() - ago_s,) * 2)
+        if output_ago_s is not None:
+            self.write(output, 'x')
+            os.utime(output, (time.time() - output_ago_s,) * 2)
+
+    def running(self, command):
+        """The command as the shell tool runs it, under the process of the session, which is this one."""
+        proc = subprocess.Popen(['bash', '-c', f': shell-snapshots; eval {shlex.quote(command)} ; :'], cwd=self.tmp,
+                                stdout=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(os.killpg, proc.pid, 9)
+
+    def gone(self, **fields):
+        rec = missions.update(self.key, self.rec['id'], lambda one: one.update(fields)) if fields else self.get(self.rec)
+        return carriers.gone(rec)
+
+    def wait(self, kind='cloud', one=RUN, until_s=3600):
+        return {'kind': kind, 'id': one, 'at': self.iso(7200), 'until': self.iso(-until_s)}
+
+    def ledger(self, state, **extra):
+        self.write(os.path.join(self.cloud, 'demo.json'), json.dumps({'runs': {self.RUN: dict({'state': state}, **extra)}}))
+
+    def test_its_own_process_is_alive_and_then_it_is_not(self):
+        command = f'python3 {self.tmp}/work.py'
+        self.write(os.path.join(self.tmp, 'work.py'), 'import time\ntime.sleep(60)\n')
+        for ended in (False, True):
+            self.background(command, 7200, ended)
+            self.assertTrue(self.gone(), ended)
+            self.background(command, 7200, ended, output_ago_s=60)
+            self.assertFalse(self.gone(), ended)            # it ended a minute ago: its carrier is about to hear it
+            self.background(command, 7200, ended, output_ago_s=31 * 60)
+            self.assertTrue(self.gone(), ended)
+        self.running(command)
+        for ended in (False, True):
+            self.background(command, 7200, ended)
+            self.assertFalse(self.gone(), ended)
+
+    def test_a_cloud_run_it_waits_for(self):
+        command = f'until grep -q done {self.tmp}/none; do sleep 5; done; : cloud-tests wait {self.RUN}'
+        self.background(command, 7200)
+        self.ledger('queued')
+        self.running(command)
+        self.assertFalse(self.gone())
+
+    def test_a_wait_that_nothing_proves_lasts_until_its_limit(self):
+        rec = self.carried(by='toolu_2', host='cli-lost')               # no record of the process of its session
+        for limit_s, ago_s, gone in ((9000, 7200, False), (7200, 7300, False), (3600, 7200, True)):
+            self.background(f'cloud-tests wait {self.RUN} --timeout {limit_s}', ago_s, host='cli-lost', name='a2', by='toolu_2')
+            self.assertEqual(carriers.gone(rec), gone, (limit_s, ago_s))
+
+    def test_what_does_not_bring_it_back(self):
+        serve = f'python3 -m http.server --bind 127.0.0.1 --directory {self.tmp} 0'
+        self.background(serve, 7200, ended=True)
+        self.running(serve)
+        self.assertTrue(self.gone())                        # a server left running is no wait
+        self.background('make check', 7200, notified=True)
+        self.assertTrue(self.gone())                        # it was told, and did nothing with it
+
+    def test_it_died_with_its_session(self):
+        rec = self.carried(by='toolu_3', host='cli-dead')
+        self.session('cli-dead', 'local_dead', self.repo, pid=2 ** 22 + 1)
+        self.background('cloud-tests wait x --timeout 9000', 600, ended=True, host='cli-dead', name='a3', by='toolu_3')
+        self.assertTrue(carriers.gone(missions.update(self.key, rec['id'], lambda one: one.update(wait=self.wait('third')))))
+
+    def test_the_wait_its_mission_declares(self):
+        self.subagent('a1', ago_s=7200)
+        self.ledger('queued')
+        self.assertFalse(self.gone(wait=self.wait()))
+        self.assertFalse(self.gone(wait=self.wait(until_s=-60)))            # its limit passed a minute ago
+        self.assertTrue(self.gone(wait=self.wait(until_s=-31 * 60)))
+        self.ledger('done', finished=time.time() - 60)
+        self.assertFalse(self.gone(wait=self.wait()))
+        for finished in (time.time() - 31 * 60, None):
+            self.ledger('done', finished=finished)
+            self.assertTrue(self.gone(wait=self.wait()))
+        for one in (self.wait(one='20270101-100000-ffff'), self.wait('job', self.JOB)):
+            self.assertFalse(self.gone(wait=one))                          # it cannot be read: until its limit
+            self.assertTrue(self.gone(wait=dict(one, until=self.iso(31 * 60))))
+        self.assertTrue(self.gone(wait={'kind': 'cloud', 'id': self.RUN}))
+
+    def test_a_subagent_of_its_own(self):
+        self.subagent('a1', ago_s=7200, ended=True)
+        self.subagent('b1', 'toolu_9', parent='a1', ago_s=10)
+        self.assertFalse(self.gone())
+        self.subagent('b1', 'toolu_9', parent='a1', ago_s=31 * 60)
+        self.assertTrue(self.gone())
+        self.subagent('b1', 'toolu_9', parent='a1', ago_s=10, finished=True)
+        self.assertTrue(self.gone())
+
+    def test_a_second_launch_while_it_waits(self):
+        self.subagent('a1', ago_s=7200)
+        self.ledger('queued')
+        self.assertFalse(self.gone(wait=self.wait()))
+        self.assertIn('ya la lleva', self.launch(f'Mission: {self.rec["id"]}'))
