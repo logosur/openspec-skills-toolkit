@@ -4422,10 +4422,10 @@ class SubprojectClosingTest(SubprojectSessionsBase):
                                  'time': '2020-01-01T00:00:00+00:00', 'verdict': 'x'}) + '\n')
         self.session('local_old_marketing')
         self.session('local_old_marketing_box')
-        for scope in ('main', 'app-web'):
-            found = self.closable(scope)[1]
-            self.assertNotIn('local_old_marketing', found, scope)
-            self.assertNotIn('local_old_marketing_box', found, scope)
+        # the root closes what no live lock owns; a sibling never does
+        for found, check in ((self.closable('app-web')[1], self.assertNotIn), (self.closable('main')[1], self.assertIn)):
+            check('local_old_marketing', found)
+            check('local_old_marketing_box', found)
         self.assertIn('local_main_worker', self.closable('main')[1])
 
     def test_a_session_that_owns_a_live_lock_of_another_scope_is_never_closable_by_the_assigned_scope(self):
@@ -4442,9 +4442,9 @@ class SubprojectClosingTest(SubprojectSessionsBase):
         # titled as a supervisor of `marketing`, but registered in no lock and assigned to nothing: a superseded
         # supervisor of that scope. Its own scope may close it (or `release` would count it open for ever); no other can.
         self.session('local_ghost', title='Supervisora de demo-repo \u00b7 marketing', cwd=os.path.join(self.repo_path, 'marketing'))
-        self.assertIn('local_ghost', self.closable('marketing')[1])
-        for scope in ('main', 'app-web'):
-            self.assertNotIn('local_ghost', self.closable(scope)[1], scope)
+        for scope in ('marketing', 'main'):     # its own scope, and the root, which closes what no live lock owns
+            self.assertIn('local_ghost', self.closable(scope)[1], scope)
+        self.assertNotIn('local_ghost', self.closable('app-web')[1])
         # the root title belongs to main
         self.session('local_root_ghost', title='Supervisora de demo-repo')
         self.assertIn('local_root_ghost', self.closable('main')[1])
