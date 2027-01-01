@@ -304,6 +304,44 @@ class RecordTest(ShareBase):
                 self.assertEqual((recorded, told), ([30], []))
                 self.assertIn('solo se registra', listing)
 
+    def test_r16c_once_it_speaks_the_answers_are_recorded(self):
+        def scenario(w):
+            helper = w.helper('worker', 'implementar la pantalla')
+            w.say('cli-a', 'espero')
+            out = []
+
+            def script(minute):
+                if minute < 14:
+                    writes(w, helper, minute)
+                if minute in (15, 30):
+                    out.append(answer(w, 'worker')[0])
+                if minute == 31:
+                    out.append(answer(w, 'worker', verdict='zombi')[0])
+            w.run(32, script)
+            found = events(w, 'answer', id='worker')
+            return [code == 0 for code in out], [(m, e['why']) for m, e in zip(minutes(w, found), found)]
+        codes, told = simulate(self, scenario)
+        self.assertEqual((codes, told), ([True, False, True], [(15, ''), (30, 'still')]))
+
+    def test_r16b_trees_that_nobody_launched(self):
+        """A browser under a shell that was left behind: the list asks about it, and the ceiling of D15 counts it."""
+        def scenario(w, browser):
+            if browser is not None:
+                top = w.loose(['bash', '-c', 'open the page'], exe='/usr/bin/bash')
+                child = w.pid()
+                w.case.add_proc(child, top, ['page'], age=0)
+                w.belongs(child, exe='/opt/chrome/chrome' if browser else '/usr/bin/python3')
+            answers(w)
+            w.run(41)
+            _, text, figures = check(w)
+            return {e.get('tree') for e in events(w, 'notice', cls='recorded')}, len(figures['trees']), text
+        for browser, seen, count, words in ((True, {True}, 1, 'nadie lanzó como trabajo: '), (False, {False}, 0, 'ninguno era'),
+                                            (None, set(), 0, 'no tiene datos para este techo')):
+            with self.subTest(browser=browser):
+                trees, over, text = self.replay(scenario, browser)
+                self.assertEqual((trees, over), (seen, count), text)
+                self.assertIn(words, text)
+
     def test_r16_12_what_only_looks_old(self):
         def scenario(w):
             loose = w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3')
@@ -412,6 +450,32 @@ class CertainTest(ShareBase):
         told, text = self.replay(scenario)
         self.assertEqual(told, [4])
         self.assertIn('no se puede mirar', text)
+
+    def test_r16c_a_look_that_fails_is_recorded(self):
+        def scenario(w):
+            w.command('crawl', NEW).run()
+            w.child_awake = False
+            w.run(2)
+            held = w.busy()
+            w.run(5, None, range(3, 6))
+            for handle in held:
+                handle.close()
+            found = events(w, 'notice', fact='look')
+            return minutes(w, found), [(e['cls'], e['session'], e['error']) for e in found], check(w)[2]['certain'].get('look')
+        for speaks in (False, True):
+            with self.subTest(speaks=speaks):
+                self.assertEqual(simulate(self, scenario, speaks=speaks), ([4], [('certain', 'cli-a', 'TimeoutError')], 1))
+
+    def test_r16_8_a_joined_session_closes_with_its_command(self):
+        def scenario(w):
+            w.join('local_b', 'cli-b')
+            w.command('cut', NEW, session='cli-b').run()
+            w.say('cli-b', 'espero')
+            w.run(40, lambda m: w.die('cli-b') if m == 5 else w.revive('cli-b') if m == 12 else None)
+            return heard(w, 'supervisor', 'orden cut'), 'orden cut' in w.gate('cli-b')
+        told = self.replay(scenario)
+        self.assertEqual(told, simulate(self, scenario))
+        self.assertTrue(told[0] and told[1], told)
 
 
 class CheckTest(ShareBase):

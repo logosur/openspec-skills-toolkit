@@ -60,12 +60,14 @@ Every test asks for the exact minute, never for a range.
 - [ ] 12. Older tests that asserted the opposite: same names, corrected bodies. Every one of them listed in `VERIFY.md`, with what it said and what it says
 - [ ] 13. Bring in `origin/main`; related suites, `validate-toolkit`, `privacy-check`, `behavior_check`, with their output in `VERIFY.md`
 - [ ] 14. Coverage of the changed lines and injected faults, with every survivor listed
-- [ ] 15. The two classes, the mode that only records and the check that switches it on (R16 to R16c, D15). `test_background_share.py`, written first and with synthetic records:
+- [x] 15. The two classes, the mode that only records and the check that switches it on (R16 to R16c, D15). `test_background_share.py`, written first and with synthetic records:
       `test_r16_1_a_hung_command_below_the_most` (what is told is compared, text by text, with the program without the change),
       `test_r16_2_the_file_cannot_be_written`, `test_r16_3_too_few_records`, `test_r16_4_over_a_ceiling` (one that fails if tasks past their limit are left out
       of the count), `test_r16_5_a_setting_alone`, `test_r16_6_a_rule_that_never_speaks`, `test_r16_7_it_passes`,
       `test_r16_8_ends_without_a_result`, `test_r16_9_a_wait_for_nothing`, `test_r16_10_hours_of_approvals`, `test_r16_11_the_look_fails`,
-      `test_r16_12_what_only_looks_old`, `test_r16_13_the_end_was_seen_later`, `test_r16_14_healthy_and_very_long`. No real record enters the repository
+      `test_r16_12_what_only_looks_old`, `test_r16_13_the_end_was_seen_later`, `test_r16_14_healthy_and_very_long`; and for what was
+      missing in the records, `test_r16b_trees_that_nobody_launched`, `test_r16c_once_it_speaks_the_answers_are_recorded`, `test_r16c_a_look_that_fails_is_recorded` and
+      `test_r16_8_a_joined_session_closes_with_its_command`. No real record enters the repository
 - [x] 15b. The account of R16d (amended after the sixth review): `test_r16_15_product_and_hour`, `test_r16_16_its_hour_passed`, `test_r16_17_twice_with_nothing`,
       `test_r16_18_no_account`, `test_r16_19_in_a_queue_that_moves`, `test_r16_21_it_only_reads`, `test_r16_22_the_supervisor_decides` and `test_r16_20_a_replay_that_could_not_measure`, in `test_background_share.py`
 - [ ] 16. The attacks again, and new ones, by somebody who wrote none of this; full suite in the cloud (the supervisor)

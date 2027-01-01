@@ -415,6 +415,7 @@ def look(session, cwd, state, table, now, machine):
         if not speaks:
             shadow = task['found']['shadow']
             task['strict'] = viewed(task, shadow, now, False, aside)
+            task['snap'] = machine.snap
             share.step(session, task, shadow, task['strict'], gone(task, machine.snap), now)
     goals.prune(table, now)
     mark(session, table, tasks)
@@ -657,6 +658,7 @@ def overdue_items(row, tasks, table, machine, now):
         about = account.words(mine.get('acc') or {}, task['seen']) if account.limit(view, now) else ''
         items.append({'clock': mine, 'name': name_of(task['type'], task['id'], task['title']), 'age': view['age'], 'live': True,
                       'tries': view['tries'], 'account': bool(said) and not rule, 'pool': view['pool'] if view['queued'] else '',
+                      'tree': share.tree(dict(task, snap=machine.snap)),
                       'repeat': bool(mine.get('told')), 'facts': '; '.join(filter(None, [words, *said, about]))})
     for found in table.values():
         case = found['case']
@@ -866,8 +868,15 @@ def record(args, session, cwd, now, machine):
         task = next((t for t in tasks if called(t, wanted)), None)
         if task:
             task['snap'] = machine.snap
-            why = decide(args, task['found'], session, cwd, now) if args.decide \
-                else answer(args, state, tasks, task, session, cwd, now)
+            if args.decide:
+                why = decide(args, task['found'], session, cwd, now)
+            else:
+                said = share.speaks() and args.verdict == 'correcto' and not args.exit and not args.expect_min
+                word = said and share.refusal(task['found']['clock'], task['view'], task['seen'], progress.stuck(task['seen']),
+                                              gone(task, machine.snap), now)
+                why = answer(args, state, tasks, task, session, cwd, now)
+                if said:
+                    share.answered(session, task, word or ('account' if why else ''), now)
         else:
             goal = next((g for g, f in table.items() if f['case'] and f['case']['id'] == wanted
                          and f['case']['session'] == session), None)

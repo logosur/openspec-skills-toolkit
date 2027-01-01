@@ -246,16 +246,21 @@ def commands(session, cwd, snap, cli, main, paths, origins):
     return out, waiting
 
 
-def loose(session, cwd, snap, covered):
-    """The processes that a command of the session left on their own (R0d), once for each tree."""
-    out, taken = [], set()
-
+def nobody_s(snap, pid, cwd):
+    """True for a tree that nobody launched as work (D13)."""
     def unfinished(tool, target):
         if tool == 'heavy-job':
             return waits.detached_state(target, snap)[0] in ('queued', 'running')
         return waits.cloud_run_state(target, cwd) in ('queued', 'sent')
+    return programs.nobody_s(snap, pid, unfinished)
+
+
+def loose(session, cwd, snap, covered):
+    """The processes that a command of the session left on their own (R0d), once for each tree."""
+    out, taken = [], set()
+
     for pid in sorted(programs.started_by(snap).get(session, [])):
-        if pid in covered or pid in taken or programs.nobody_s(snap, pid, unfinished):
+        if pid in covered or pid in taken or nobody_s(snap, pid, cwd):
             continue
         taken |= snap.subtree(pid)
         argv = snap.procs[pid]['argv']

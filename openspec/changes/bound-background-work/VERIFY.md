@@ -101,6 +101,12 @@ Not by the author.
 | O-04b, c | a hung task with work that only exists in it; something that looks dead and belongs to another session | pending |
 | O-01e | seven days, three projects with work, looked at without warning | pending |
 
+## Not proved
+
+- `limits-check --replay` has only seen synthetic transcripts. On the real ones of a machine, neither its figures nor its time are known.
+- It takes an end with 0 for a result: what an order printed is mostly gone, so an order that ended well and said nothing (R1d) is not seen as such.
+- A rebuilt record has no loose processes and no certain notices: those two ceilings are measured only on what the watchers wrote.
+
 ## The attacks, before the code (task 1)
 
 `test_background_attacks`, each class alone, on the first code of this branch. Failures, not errors of the tests.
@@ -190,6 +196,22 @@ same words; what this branch adds beside them is this, word for word (`…` stan
    medir su avance; nadie ha dicho qué ha producido, en qué se le va el tiempo ni a qué hora acaba. orden 103:97000 «until [ -f /tmp/third-result ]; do
    sleep 5; done»: 50 min de trabajo, aviso 1; …`. The third and the fourth end of the turn, where `main` lets go, are held with those two lines; the
    fifth is let go.
+
+Two expected values of a test of the record changed (`RecordTest.test_r16_12_what_only_looks_old`), and its starting data once: the last order of the
+chain ends at 150, so that only the loose process goes on. To be read apart:
+
+| | Old value | New value | The requirement | What the old value gives now |
+|---|---|---|---|---|
+| the chain | some recorded notice of it has counted 120 minutes or more | five notices, one for each second order: `try1` at 30, `try3` at 58, `try5` at 86, `try7` at 114, `try9` at 142 | R1c and R1d: an order that ends well, without news, while its review is owed is a cut try, and only the time of one that is not cut is added to the next; R1.10 gives the 30 | it fails: the most that a notice counts is 28 minutes |
+| the loose process | its last notice says 15 whole hours | 16 | R16.12: a loose process of 16 hours, told every 15 minutes | it fails: the last notice comes at 960 minutes, which are 16 hours |
+
+With the old test, as it was, the rest of it holds: no certain notice, and the supervisor is told nothing of the two. What the change of the first row means for the
+owner: a chain of waits never gets to 120 minutes of its own; it is recorded as a cut try every 28 minutes, and once the limits speak it is told at those
+minutes.
+
+`TrueExitTest.test_both_ask_each_at_its_minute` is new: a piece in a queue that moves, whose session gives an hour each time. Once the limits speak its
+supervisor hears of it at 30 and 120 (R8b); while they only record, at 60 and 90, when the hours it gave pass (R16d), and at 120 (R16a). `QUEUESTALL`
+comes at 60 in both, as in `main`.
 
 `test_the_hook_stays_fast_with_two_thousand_processes`, in processor time, seven ends of a turn on each side in the same minute: median of 0.52 s here and
 of 0.51 s in `main`. Its limit is 4 s by the clock, and it was passed once with a load of about 50.

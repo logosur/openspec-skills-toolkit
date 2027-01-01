@@ -509,7 +509,7 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
     background work say of them. A session that cannot be looked at twice running is told too (R13)."""
     if limit_s() <= 0:
         return []
-    from .bounded import engine, overdue
+    from .bounded import engine, overdue, share
     now = time.time() if now is None else now
     lines, machine, queues = [], stalls.Machine(snap, ask), {'pools': {}, 'lines': {}}
     with engine.State('polls', ('sessions', 'queues'), now, machine.snap.boot) as polls:
@@ -537,6 +537,8 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
             except (Exception, SystemExit) as error:
                 seen = polls['sessions'].setdefault(session, {})
                 lines.append(overdue.failed(seen, row['id'], f'{type(error).__name__}: {error}', now))
+                if lines[-1]:
+                    share.blind(session, type(error).__name__, now)
     return list(filter(None, lines)) + [engine.queue_line(pool, told) for pool, told in queues['lines'].items()]
 
 
@@ -619,9 +621,9 @@ def cmd_review(args):
         text = watch(session, cwd)
         print(text or 'review: no queda ninguna tarea que vigilar, o ya hay otro vigilante')
         return 0
+    from .bounded import engine, share
     now, machine = time.time(), stalls.Machine()
     if speaks():
-        from .bounded import engine
         if not args.task:
             return engine.listing(session, cwd, now, machine, args.json)
         return answered(engine.record(args, session, cwd, now, machine))
@@ -637,6 +639,8 @@ def cmd_review(args):
                 word = 'DUE' if t['rec'].get('due') else 'TEST' if t['testing'] else 'OK'
                 print(f'{word} {measure(t, now, machine)}')
             print(f'review: {len(tasks)} tarea(s) en segundo plano')
+            if share.recorded_words():
+                print(share.recorded_words())
             return 0
         task = next((t for t in tasks if t['id'] == args.task or t['id'] == re.sub(r'^agent-', '', args.task)), None)
         long = args.exit or args.decide or args.expect_min

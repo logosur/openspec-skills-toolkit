@@ -285,7 +285,7 @@ class World:
         """One more session of the project, which its supervisor watches."""
         self.cli[cli] = self.pid()
         self.case.add_proc(self.cli[cli], 1, ['claude'], age=0)
-        self.case.write(os.path.join(self.case.cli, f'{cli}.json'), json.dumps(
+        self.case.write(os.path.join(self.case.cli, f'{self.cli[cli]}.json'), json.dumps(
             {'pid': self.cli[cli], 'sessionId': cli, 'hostSessionId': sid, 'cwd': cwd or self.case.repo_dir}))
         self.rows.append({'id': sid, 'cli': cli, 'cwd': cwd or self.case.repo_dir, 'live': True, 'title': sid,
                           'transcript': None})
@@ -428,8 +428,8 @@ class World:
             self.watcher(False)
 
     def revive(self, cli='cli-a'):
-        host = 'local_a' if cli == 'cli-a' else cli
-        self.case.add_session(self.cli[cli], cli, host, self.case.repo_dir)
+        host, cwd = next((r['id'], r['cwd']) for r in self.rows if r['cli'] == cli)
+        self.case.add_session(self.cli[cli], cli, host, cwd)
         for row in self.rows:
             if row['cli'] == cli:
                 row['live'] = True

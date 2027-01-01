@@ -7,7 +7,7 @@ import os
 import re
 
 from .. import settings, waits
-from . import exits, goals, limits, overdue, progress, programs, record
+from . import exits, goals, limits, overdue, progress, programs, record, worklist
 from .limits import cap
 
 RULE = record.RULE
@@ -103,9 +103,21 @@ def measured(rec, seen):
     return rec['type'] == 'agent' or bool(seen.get('measured'))
 
 
+def tree(task):
+    """{'tree': whether nobody launched a loose process as work}, read below the shells that start it, where the list does not
+    look; {} for anything else."""
+    snap = task.get('snap')
+    if not task['rec'].get('loose') or not snap or not task['commands'] or task['commands'][0][0] not in snap.procs:
+        return {}
+    pid = task['commands'][0][0]
+    while programs.name_of(programs.exe_of(snap, pid)) in programs.SHELLS and len(snap.children.get(pid) or ()) == 1:
+        pid = next(iter(snap.children[pid]))
+    return {'tree': worklist.nobody_s(snap, pid, task.get('cwd'))}
+
+
 def facts(session, task, view):
     rec, seen, loop = task['rec'], task['seen'], progress.stuck(task['seen'])
-    return dict(name(session, rec), kind=kind_of(task, loop), measured=measured(rec, seen), advanced=seen.get('advanced') or 0,
+    return dict(name(session, rec), **tree(task), kind=kind_of(task, loop), measured=measured(rec, seen), advanced=seen.get('advanced') or 0,
                 top=max((seen.get('counts') or {'': 0}).values()), news=len(seen.get('lines') or []), procs=len(task.get('pids') or ()),
                 line=view['pool'] if view['queued'] and view['pool'] else session,
                 **{k: view[k] for k in ('mode', 'age', 'counted', 'limit', 'tries', 'queued', 'moving', 'aside')})
@@ -139,6 +151,17 @@ def step(session, task, shadow, view, gone, now):
     if rows:
         seen = facts(session, task, view)
         record.write(now, [dict(seen, **row) for row in rows])
+
+
+def answered(session, task, why, now):
+    """A real `correcto`, once the limits speak: `why` is '', the word of what refused it, or `account`."""
+    record.write(now, [dict(facts(session, task, task['view']), e='answer', why=why)])
+
+
+def blind(session, error, now):
+    """The supervisor was told that a session could not be looked at (R13)."""
+    record.write(now, [{'e': 'notice', 'cls': 'certain', 'fact': 'look', 'id': session, 'type': 'session', 'session': session,
+                        'line': session, 'error': error, 'age': 0, 'counted': 0}])
 
 
 def ended(session, rec, found, how, code, at, now):
@@ -189,5 +212,6 @@ def told(session, items, now):
             continue
         rows.append({'e': 'notice', 'cls': 'recorded' if item.get('live') else 'certain', 'line': session, 'session': session,
                      'fact': 'limit' if item.get('live') else 'end', 'id': found[2],
-                     'type': 'agent' if found[1] == 'ayudante' else 'command', 'age': item['age'], 'counted': item['age']})
+                     'type': 'agent' if found[1] == 'ayudante' else 'command', 'age': item['age'], 'counted': item['age'],
+                     **item.get('tree', {})})
     record.write(now, rows)

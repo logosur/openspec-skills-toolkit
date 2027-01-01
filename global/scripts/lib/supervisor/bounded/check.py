@@ -14,6 +14,7 @@ from .limits import cap
 HUNG_MAX = 0.05                 # of the tasks that ended well, those told as hung
 LINES_MAX = 8                   # lines a day about them, for one project
 LINES_DAYS = 0.1                # the days in which there may be more
+ACCEPTED = ('', 'account')       # the rule accepts it, though the words or the account of R16d may be missing
 REFUSED_MAX = 0.05              # of the `correcto` of helpers that ended well, those refused
 KINDS = {'still': 'una que se para', 'loop': 'una que da vueltas', 'wait': 'una que espera para siempre'}
 LATE_S = 60
@@ -94,6 +95,12 @@ def seen_end(row, how):
     return ''
 
 
+def trees(rows):
+    """The loose processes that a notice named, by what the watchers read of them: {nobody launched them, all of them}."""
+    read = [r for r in rows if r['e'] == 'notice' and 'tree' in r]
+    return {'trees': sorted({r['id'] for r in read if r['tree']}), 'trees_read': len({key(r) for r in read})}
+
+
 def figures(rows, days):
     """Everything that the ceilings are compared with."""
     ends = {}
@@ -118,9 +125,9 @@ def figures(rows, days):
                      'ids': sorted(k[1] for k in hung)},
             'lines': {p: dict(sorted(d.items())) for p, d in table.items()},
             'about': {f'{day} {project}': sorted(ids) for (day, project), ids in about.items()},
-            'refused': {'told': sum(bool(r['why']) for r in answers), 'of': len(answers),
-                        'ids': sorted({r['id'] for r in answers if r['why']})},
-            'trees': sorted({r['id'] for r in notices if r.get('tree')}),
+            'refused': {'told': sum(r['why'] not in ACCEPTED for r in answers), 'of': len(answers),
+                        'ids': sorted({r['id'] for r in answers if r['why'] not in ACCEPTED})},
+            **trees(notices),
             'certain': dict(Counter(r['fact'] for r in notices if r.get('cls') == 'certain')),
             'false': false_ones(rows)}
 
@@ -189,7 +196,8 @@ def cmd_limits_check(args):
         rows, days, notes = replay.rebuilt(now, settings.LIMITS_DAYS_MIN)
     seen = figures(rows, days)
     if args.replay:
-        seen['false'] = false_ones(live)        # a rebuilt record has no certain notices of its own
+        seen['false'] = false_ones(live)        # a rebuilt record has no certain notices of its own, nor loose processes
+        seen.update(trees(live))
     seen['provoked'], wrong = provoked(live, args.provoked or [])
     seen['problems'] = problems(seen) + wrong + false_words(seen['false'])
     seen['notes'], seen['passed'] = notes, not seen['problems']
@@ -206,6 +214,9 @@ def cmd_limits_check(args):
         print(f'· {text}')
     print(f'· {seen["hung"]["told"]} de {seen["hung"]["of"]} que acabaron bien, avisadas como colgadas; {seen["refused"]["told"]} de '
           f'{seen["refused"]["of"]} `correcto` de ayudantes, rechazados; avisos seguros: {sum(seen["certain"].values())}')
+    print('· ' + (f'{seen["trees_read"]} procesos sueltos con aviso, ' + (f'{len(seen["trees"])} que nadie lanzó como trabajo' if
+                  seen['trees'] else 'ninguno era de los que nadie lanza como trabajo') if seen['trees_read'] else
+                  'procesos sueltos: limits-check no tiene datos para este techo, ningún vigilante ha registrado un aviso sobre uno'))
     if share.recorded_words():
         print(share.recorded_words())
     return 0 if seen['passed'] else 1
