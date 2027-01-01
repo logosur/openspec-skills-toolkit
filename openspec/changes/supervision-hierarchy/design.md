@@ -72,14 +72,14 @@ An independent judge read the change as one piece and found it too big to solve 
 
 | Requirement | Where |
 |---|---|
-| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27; I1 to I3, I5 to I8, I11, I13, I16 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
+| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27, H42 to H44; I1 to I3, I5 to I8, I11, I13, I16 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
 | H2 | Here: the certain cases are denied. New: H37 (the doubtful are counted), H38 (switched on first in one project), H39 (the hook knows who calls) |
 | H36, H12, I12, rest of H7, H8 and I13 (H40, H41, I15) | Second delivery |
 | H21, H26, H29 to H35, I9, I10, I14 | Third delivery. Here, as tasks: the lint of texts, the log of questions, the case set, three trials with one run each, and the idle share measured by hand |
 | H10 (turns granted by the root) | Not built. The exclusion of `integrate` serializes, and the order between two missions is a message. It comes back only with a real collision |
 | H28 (successors) | Not a requirement: a fault whose cause is known (F19). Task 7.4 |
 
-H9, H11 and H39 were meant for later. They came here because the root is denied merging and deploying in this delivery: from
+H9, H11, H39 and H42 to H44 were meant for later. They came here because the root is denied merging and deploying in this delivery: from
 that day somebody else has to be able to do it, also when the developer is away.
 
 ### D1. The `feature` role is the mission supervisor
@@ -106,11 +106,16 @@ Each has one reason to change. The names do not exist today.
 double of the others:
 
 ```python
-# missions            MissionError carries the exit code and the text
-all(key) -> list[dict]; get(key, id) -> dict | None; update(key, id, change) -> dict
-open_(key, *, goal, source, finish, kind, owner, slug=None, scope="main") -> dict
-for_session(key, session_id) -> dict | None; for_launch(key, tool_use_id) -> dict | None
-# mission_progress
+# missions            MissionError carries the exit code and the text. `key` is always the base_key of the repository
+all(key) -> list[dict]; get(key, id) -> dict | None
+open_(key, *, goal, source, finish, kind, owner, slug=None, scope="main", repo, worktree=None, branch=None, brief=None) -> dict
+update(key, id, change) -> dict           # change edits the record in place under the file lock; raising writes nothing
+for_session(key, session_id) -> dict | None         # only when carrier.kind is "session"
+for_worktree(key, path) -> dict | None
+for_launch(key, tool_use_id) -> dict | None         # by the carrier and by the pending launch
+set_pending(rec, tool_use_id, host, alive); pending_of(rec) -> dict | None       # exit 3: live carrier, or pending under 60 s
+set_carrier(rec, kind, id, host)          # clears pending. missions.py never imports carriers.py: the caller says who is alive
+# mission_progress    both find the repository in the record
 fingerprint(mission) -> str; waiting(mission, now) -> bool; missing(mission) -> list[str]   # parts of the finish not proved
 # mission_watch       Finding(kind, id, state, facts); kind is "MISSION" or "NOMISSION"
 findings(key, now, rows) -> list[Finding]; line(finding) -> str
@@ -119,11 +124,17 @@ role(row, key) -> Role
 gone(session_id, key) -> bool | None      # archived, absent or replaced; None when it cannot be read. Used by ask-queue (I16)
 # carriers            ROOT, a mission, or UNKNOWN when the metadata cannot be read
 who(event, key) -> dict | str; launch(event, key) -> str | None      # the text of a denial, or nothing
-# root_gate           Verdict(action, cls, sign); action is "pass", "count" or "deny"
-judge(event, settings) -> Verdict
+state(mission, now) -> Carrier(alive: bool | None, ended: bool, started: bool, transcript: str | None, agent: str | None)
+# root_gate           Verdict(action, cls, sign); action is "pass", "count" or "deny". caller comes from carriers.who
+judge(event, caller, settings) -> Verdict; mode(settings, now) -> "count" | "deny"      # the only reader of root_executes
 # interruptions
 missing(item, read) -> list[str]; judge_dialog(event, queue) -> str | None
 ```
+
+`mission step` and `mission_watch` ask `carriers.state`, which may reuse `stalls.threads`. A missing mark of having finished is
+not proof of life: `alive` is then None unless something else proves it (H44). `integrate` asks who owns it twice, before and
+after waiting for its turn: the carrier passes both times by the same single function. `judge` covers `mission open`, `step`,
+`done`, `close`, `reopen` and `audit`.
 
 `watch.py`, `hook.py`, `census.py`, `closable.py`, `backlog.py`, `lock.py` and `revival.py` get a call each, not a rewrite.
 
@@ -133,14 +144,18 @@ records:
 
 ```json
 {"id": "m-…", "goal": "…", "source": {"kind": "order|spec|backlog|finding", "ref": "…"}, "kind": "feature|support|answer",
- "slug": "…", "scope": "main", "owner": "<root or mission id>", "finish": ["…"], "brief": "<path of the stored copy>",
- "carrier": {"kind": "session|subagent", "id": "<session or tool_use_id>", "host": "<session>", "worktree": "…", "branch": "…"},
+ "slug": "…", "scope": "main", "owner": "root|<mission id>", "finish": ["…"],
+ "repo": "<checkout>", "worktree": "…", "branch": "…", "brief": "<path of the stored copy>",
+ "carrier": {"kind": "session|subagent", "id": "<session or tool_use_id>", "host": "<session>"},
+ "pending": {"id": "<tool_use_id>", "at": "…", "host": "<session>"},
  "past_carriers": [], "progress": {"print": "…", "at": "…"}, "wait": null, "order": {"at": null, "until": null, "message": null},
  "remaining": null, "state": "open|done|closed|parked", "history": []}
 ```
 
-`mission open --goal … --source … --finish … [--kind …] [--slug …]` is one line; the rest is filled in by the command. Roles
-that a lock states are read from the lock, never copied.
+`carrier` and `pending` are null when there is none. `mission open --goal … --source … --finish … [--kind …] [--slug …]` is one
+line. `mission open` and `mission step` also take `--worktree`, `--branch` and `--brief`, and a launch needs them unless the kind
+is `answer`. An installation or a publication has a worktree of its own too, detached at the commit it installs; in a
+project without git the worktree is its folder. Roles that a lock states are read from the lock, never copied.
 
 **One register.** This record owns the declared half of each row: owner, mission, finish, deadline. `supervision-inventory`,
 still on an open branch, owns the observed half and takes those four from here by the identifier of the mission. It never
@@ -152,7 +167,7 @@ the plan.
 
 | Step | Opens when | The root does | It lasts |
 |---|---|---|---|
-| Order | No progress for `progress_min` (feature 60 min, support 30) | One concrete action, its proof and its hour | Until that hour, `order_max_min` (60) at most |
+| Order, unless waking its session needs his approval: then replace from disk (H20) | No progress for `progress_min` (feature 60 min, support 30) | One concrete action, its proof and its hour | Until that hour, `order_max_min` (60) at most |
 | Replace or close | The hour passed, or the carrier ended without `done` | Saves the work and gives the mission to another carrier, or closes it with its reason; archives the former | — |
 
 There is no «take over»: the root never ends with the work in its own hands. Progress returns the mission to the start. The
@@ -162,8 +177,9 @@ code records each step, refuses one out of order, and takes as given only a mess
 A finish proved on disk does not fit everything, and what does not fit would stay open for ever:
 
 - **The rest belongs to somebody else** (H13). `mission done --remaining <what> <who>`: the rest goes to the root with a day
-  to look at it, and the session is archived. Accepted only for a third party, a hard limit that is already in the queue, or an
-  operation the root keeps (one publication for several missions, for example).
+  to look at it, and the session is archived. Accepted only for a third party, a hard limit that is already in the queue, or
+  the open mission that will do it (one publication for several missions, for example). The root cannot keep an operation
+  for itself: it may not execute it.
 - **It was a question** (H4, H14). Kind `answer`: it ends with the reply, nothing on disk and nothing running.
 - **The finish is proved and nobody says so** (H14). The root closes it all the same.
 
@@ -174,9 +190,19 @@ dies, the record, the brief and the commits are on disk; in this delivery the mi
 and in the next one the death is seen at once.
 
 **No race.** A launch returns when the subagent is already working, so recording it afterwards is too late. The line
-`Mission: <id>` in the text of the launch is read by the hook *before* it, and the mission is recorded with the identifier of
-that call. When the subagent acts, the hook has its `agent_id`, reads in its metadata the identifier of the call that
+`Mission: <id>` in the text of the launch is read by the hook *before* it, and the launch is written as pending, with the
+identifier of that call. When the subagent acts, the hook has its `agent_id`, reads in its metadata the identifier of the call that
 launched it, or that of its parents, and finds the mission (F31). There is no command to record a carrier.
+
+**A launch is not yet a carrier** (H42). Another control can refuse the same call after this one wrote it: 11 launches of a
+week never started. A mission with a carrier that never existed would refuse every other launch for ever. So the pending
+launch becomes the carrier when the metadata of a subagent names that call. Age alone does not free it: a subagent that only
+reads makes no call that the hook receives. Whoever launches again looks for that metadata first and promotes; only a launch of
+more than 60 seconds without it counts as none, and then the mission is `due:replace`.
+
+**Alive, gone or unknown** (H44). `alive: None` with its transcript silent for `progress_min`, or with a host in another process
+than the one that launched it, is gone: replace, no order before. Any other None counts as alive. So it neither blocks a
+mission for ever nor makes two carriers.
 
 **Who calls.** The hook is the authority (H39). `integrate` and `mission` run with the identifier of the parent session and
 cannot tell a subagent from it (F30), so their texts do not say that they check it.
@@ -188,12 +214,17 @@ Reading, messages, supervision commands, its registry, the queue, `git fetch`, i
 |---|---|---|
 | Write outside the supervision folder | Denied | The write tools, and the literal targets that `shell_writes` reads. Also allowed: the temporary folder of the session, its memory, and `root_write_dirs` of the configuration (the notes) |
 | Merge | Denied | `git merge`, `rebase`, `cherry-pick`; `supervisor-lock integrate` |
+| Any other way to move the main branch | Denied when it moves it, counted otherwise | `git pull <branch>`, `am`, `apply`, `revert`, `reset --hard`, `update-ref`, `branch -f`, by the branch named or checked out. A pull from the branch's own upstream is counted: it brings what is already published |
 | Push to the main branch | Denied | The reference written, or the branch checked out when none is; a tag too |
 | Merge of a pull request | Denied | `gh pr merge` and its form with `gh api` |
 | Launch of a workflow | Denied | `gh workflow run`, `gh run rerun`, `actions-launch` without `--check` |
 | Release | Denied | `gh release create`, `upload`, `edit` or `delete`; publishing a package or an app |
 | Deployment | Denied | `deploy_commands` of the project, added to the built-in list |
 | Installation | Denied | The installer of the toolkit, of plugins and of packages of the machine |
+| Shell script run from a file (`bash x.sh`, `./x.sh`) | As the certain command it runs; counted as `script` if it has none | The commands that `shell_writes` reads in it, not comments nor quoted text |
+| Command installed in the scripts folder of the machine | By its name and arguments | Never by its text: `actions-launch --check` passes |
+| A wrapper (`heavy-job run --`, `flock`, `timeout`) | As the command behind it | It is taken off before judging |
+| Program in another language (`python3 x.py`), script that cannot be read | Counted as `script` | The sign its text shows |
 | Inline program, command that cannot be parsed | Counted | `-c`, `<<`, `eval`; `shell_writes` has to say «could not read» (F35) |
 | Commit, push of another branch, suite, copy to another machine | Counted | Their first words |
 
@@ -202,18 +233,45 @@ Reading, messages, supervision commands, its registry, the queue, `git fetch`, i
 `twine upload`, `docker push`; the upload commands of the two app stores. `deploy_commands` adds the ones a project has with
 another name. None of them names a machine or a project.
 
+**Why the text of a program is only a sign.** Four of the 63 Python programs of this repository have `git push` or a like
+command in their text, and all four only mention it or push a branch of results: judged by that text, asking one of them for
+its status would be a push to the main branch. That is not a certain case.
+
+**Who is judged** (`judge(event, caller, settings)`):
+
+| Caller | Judged by |
+|---|---|
+| The root, or a subagent with `Mission: none` | The table above |
+| The carrier of a mission, or a subagent below it | Only its direct writes to a product file of another worktree or of the main checkout. Not what `integrate` runs, an installation, the temporary folder nor `root_write_dirs`: a literal «only in its worktree» would stop the merge it was told to do |
+| Either, on `integrate` and the commands of `mission` | H39 |
+| Unknown: its metadata cannot be read | Counted and logged, and a finding of the round. Nothing is denied: an update of the app that renames a field must not leave everybody without hands |
+
 **Why the doubtful only count.** An earlier version refused what it could not read. Measured, that is 72 false denials a day
 (F28). The second delivery decides class by class with the count.
 
 **Switched on first in one place.** `root_executes` ships as `count`. This toolkit's own project declares `deny` in its own
-override, which needs no approval because it only restricts. It becomes the value for everybody (task 8.5) when, there:
+override, which needs no approval because it only restricts. Not before these, because each can stop the work while the
+developer is away (task 8.4):
+
+| It would stop because | Condition | Case |
+|---|---|---|
+| A mission keeps a carrier that never existed, a subagent cannot integrate, unreadable metadata makes everybody the root, or an operation is left to a root that may not run it | The cases pass over the installed files | H42, H44; H9 «Integration by a subagent»; H39 «Its metadata cannot be read»; H13 «It leaves the rest to the root» |
+| The rules of the machine still say that only the supervisor deploys, and a carrier reads them and refuses | 8.2 and 8.3 are done, and one real merge was made by a subagent that carries a mission | H9, seen in the history of the repository |
+| An episode of the reserve mode refuses subagents | The project is exempt, and `mode` is tested with an episode | H38 «A project in reserve mode» |
+| A mission waits for the approval to wake an expensive session | Its carrier is replaced from disk first | H20 «Expensive to wake» |
+
+It becomes the value for everybody (task 8.5) when, there:
 three days have passed; 50 denials, or all of them if there are fewer, were read by somebody who did not write the control
 and none was wrong; and no mission waited more than an hour for a carrier because of it. If after seven days one of the
-three fails, the root of this project opens the mission that corrects it. Until then the other roots are told by the text,
+three fails, the root of this project opens the mission that corrects it. There is a fourth condition, for the change of
+value and not for the trial: the **reserve mode** (H38). While an episode lasts in a project subject to it, no subagent can be
+launched, so nobody but the root could integrate, and `deny` has to read as `count`. `root_gate.mode` is the only place that
+reads the value. The first project is exempt from episodes. Until then the other roots are told by the text,
 and their round says how many times they executed.
 
 **Cost.** Some 30 pieces of work a day go to carriers (F28, F29). The filter of the watcher (H25) goes in first to pay
-for it: six turns in ten did nothing that can be seen (F16). How many tokens that saves has not been measured; task 8.7 does. A small order typed in the root is a mission of one line and a subagent.
+for it: six turns in ten did nothing that can be seen (F16). How many tokens that saves has not been
+measured; task 8.7 does. A small order typed in the root is a mission of one line and a subagent.
 
 **If the control fails** it lets the call through, logs it, and the next round says that it does not work.
 
