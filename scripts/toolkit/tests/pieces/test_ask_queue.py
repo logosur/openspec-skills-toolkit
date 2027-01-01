@@ -72,6 +72,17 @@ class Base(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
+    def admit(self):
+        """Give a reason to every item of the store: only an admitted one may be marked as asked (I2)."""
+        for name in os.listdir(self.state):
+            if name.endswith('.jsonl'):
+                path = os.path.join(self.state, name)
+                with open(path) as fh:
+                    rows = [json.loads(line) for line in fh if line.strip()]
+                now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+                with open(path, 'w') as fh:
+                    fh.writelines(json.dumps({'admitted': 'datum', 'proved_ts': now, **row}) + '\n' for row in rows)
+
     def listing(self, *args):
         return json.loads(self.run_cli('list', '--json', *args).stdout)
 
@@ -137,6 +148,7 @@ class AskQueueTest(Base):
         self.assertEqual(len(self.listing('--open')), 4)
         self.assertEqual(self.run_cli('answer', first, '--text', 'sí').returncode, 0)
         self.assertEqual(self.run_cli('close', second, '--note', 'no hace falta').returncode, 0)
+        self.admit()
         self.assertEqual(self.run_cli('asked', third, '--to', 'x').returncode, 0)
         by_id = {i['id']: i for i in self.listing()}
         self.assertEqual((by_id[first]['status'], by_id[first]['answer']), ('answered', 'sí'))
@@ -240,6 +252,7 @@ class AskQueueTest(Base):
         self.assertEqual({i['id'] for i in self.listing('--project', repo, '--radical')}, {rid, rid2})
         self.run_cli('answer', rid2, '--text', 'ok')
         self.assertEqual([i['id'] for i in self.listing('--project', repo, '--radical', '--open')], [rid])
+        self.admit()
         self.run_cli('asked', rid, '--to', 'x')
         self.assertEqual(self.listing('--project', repo, '--radical', '--unasked'), [])
         self.assertEqual([i['id'] for i in self.listing('--project', repo, '--radical', '--open')], [rid])
@@ -263,6 +276,7 @@ class AskQueueTest(Base):
         proj = self.mkdir('p')
         a, b, done = self.add(proj, 'uno'), self.add(proj, 'dos'), self.add(proj, 'tres')
         self.run_cli('answer', done, '--text', 'ok')
+        self.admit()
         r = self.run_cli('asked', a, b, done, '--to', 'local_mb')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f'{done} already answered', r.stdout)
@@ -277,6 +291,7 @@ class AskQueueTest(Base):
     def test_pending_reports_status_and_answer(self):
         proj = self.mkdir('p')
         o, a, ans, cl = (self.add(proj, t) for t in ('o', 'a', 'ans', 'cl'))
+        self.admit()
         self.run_cli('asked', a)
         self.run_cli('answer', ans, '--text', 'sí,\ngrábalas')
         self.run_cli('close', cl)
@@ -291,6 +306,7 @@ class AskQueueTest(Base):
     def test_list_open_includes_asked_and_unasked_applies_the_reask_threshold(self):
         proj = self.mkdir('p')
         fresh, asked_now, asked_old, done = (self.add(proj, t) for t in ('fresh', 'asked now', 'asked old', 'done'))
+        self.admit()
         self.run_cli('asked', asked_now, asked_old)
         self.run_cli('answer', done, '--text', 'ok')
         (name,) = [n for n in os.listdir(self.state) if n.endswith('.jsonl')]
@@ -332,6 +348,7 @@ class AskQueueTest(Base):
         with open(os.path.join(self.state, name), 'a') as fh:
             fh.write(json.dumps(old) + '\n')
         self.assertEqual(self.add(proj, 'pregunta antigua'), 'q-old')
+        self.admit()
         self.assertEqual(self.run_cli('asked', 'q-old').returncode, 0)
         self.assertEqual(self.run_cli('pending', 'q-old', qid).stdout.split(), ['q-old', 'asked', qid, 'open'])
 
@@ -1023,6 +1040,7 @@ class BlockingDueTest(AdmittedBase):
         asked, answered, closed = (self.add(proj, t, order='ya') for t in ('a', 'b', 'c'))
         radical = self.run_cli('add', '--project', proj, '--question', 'r', '--default', 'd', '--why', 'w',
                                '--blocks', 'todo', '--radical', '--order', 'ya').stdout.strip()
+        self.admit()
         self.run_cli('asked', asked)
         self.run_cli('answer', answered, '--text', 'sí')
         self.run_cli('close', closed)
@@ -1066,6 +1084,7 @@ class BlockingDueTest(AdmittedBase):
         first, second, presented = (self.add(proj, t, blocks='la tarea') for t in ('uno', 'dos', 'tres'))
         for qid in (first, second, presented):
             self.edit(qid, ts=hours_ago(30))
+        self.admit()
         self.run_cli('asked', presented)
         self.edit(presented, asked_ts=hours_ago(13))
         out = self.due_text('--project', proj)
@@ -1081,6 +1100,7 @@ class BlockingDueTest(AdmittedBase):
         proj = self.mkdir('p')
         name = os.path.basename(proj)
         presented = self.add(proj, 'presentada')
+        self.admit()
         self.run_cli('asked', presented)
         old = self.add(proj, 'vieja', blocks='la tarea')
         self.edit(old, ts=hours_ago(30))
@@ -1093,6 +1113,7 @@ class BlockingDueTest(AdmittedBase):
         name = os.path.basename(proj)
         radical = self.run_cli('add', '--project', proj, '--question', 'r', '--default', 'd', '--why', 'w',
                                '--blocks', 'todo', '--radical').stdout.strip()
+        self.admit()
         self.run_cli('asked', radical)
         old = self.add(proj, 'vieja', blocks='la tarea')
         self.edit(old, ts=hours_ago(30))
@@ -1111,6 +1132,7 @@ class BlockingDueTest(AdmittedBase):
                 self.assertEqual(self.due('--project', proj), {})
         self.config(ask_due_after_h=0, ask_partial_batch_window_h=0)
         presented = self.add(proj, 'presentada')
+        self.admit()
         self.run_cli('asked', presented)
         self.assertIn('due now', self.due_text('--project', proj))
 
@@ -1273,6 +1295,7 @@ class SubprojectQueueTest(SubprojectBase):
             r = self.run_cli(*command, '--subproject', 'app-web')
             self.assertEqual(r.returncode, 2, command)
         self.assertEqual(self.run_cli('pending', marketing).stdout.strip(), f'{marketing}\topen')
+        self.admit()
         ok = self.run_cli('asked', marketing, '--subproject', 'marketing', '--to', 'local_box')
         self.assertEqual((ok.returncode, ok.stdout.strip()), (0, f'{marketing} asked'))
         self.assertIn(web, [i['id'] for i in self.listing('--project', self.repo, '--subproject', 'app-web')])
@@ -1288,7 +1311,7 @@ class SubprojectQueueTest(SubprojectBase):
         os.remove(path)
         os.mkdir(path)   # a queue that cannot be opened at all
         r = self.run_cli('list', '--project', self.repo, '--subproject', 'app-web', '--json')
-        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (3, []))
         os.rmdir(path)
         with open(path, 'w') as fh:
             fh.write(lines)

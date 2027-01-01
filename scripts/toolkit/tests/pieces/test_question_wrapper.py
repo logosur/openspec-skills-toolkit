@@ -157,7 +157,7 @@ class RealGateTest(WrapperBase):
         os.unlink(os.path.join(self.scripts, 'supervisor-lock'))
         shutil.copytree(REPO_ROOT / 'global/scripts/lib', lib)
         shutil.copy(REPO_ROOT / 'global/scripts/supervisor-lock', self.scripts)
-        with open(os.path.join(lib, 'supervisor', 'hook.py'), 'a') as fh:
+        with open(os.path.join(lib, 'supervisor', 'question_hook.py'), 'a') as fh:
             fh.write('\nthis is not python\n')
         self.assertIn('Aplica la opción por defecto', self.reason(self.run_raw(self.dialog(self.admitted()))))
 

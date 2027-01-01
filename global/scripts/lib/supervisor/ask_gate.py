@@ -34,8 +34,8 @@ def parked_tool_kind(payload):
 
 
 def asks_developer(payload):
-    """True when a PreToolUse payload is a question for the developer: AskUserQuestion, wrap_up with ask/actions, or
-    a tool that waits for the developer's approval (ExitPlanMode outside the plan mode he chose, start_session with
+    """True when a PreToolUse payload is a question for the developer: AskUserQuestion, wrap_up with ask/actions or
+    a question in its recap, or a tool that waits for the developer's approval (ExitPlanMode outside the plan mode he chose, start_session with
     initiation "offer")."""
     tool = payload.get('tool_name')
     if tool == ASK_TOOL:
@@ -51,8 +51,14 @@ def asks_developer(payload):
         if not isinstance(tool_input, dict):
             return False
         ask, actions = tool_input.get('ask'), tool_input.get('actions')
-        return bool(isinstance(ask, str) and ask.strip()) or bool(actions)
+        return (bool(isinstance(ask, str) and ask.strip()) or bool(actions)
+                or bool(interruptions.recap_questions(tool_input.get('recap'))))     # he reads the summary too
     return False
+
+
+def question_tool(payload):
+    """True for the tools that can ask him something: the hook also fires for the ones that archive or clear a session."""
+    return payload.get('tool_name') in (ASK_TOOL, WRAP_UP_TOOL, PLAN_TOOL, OFFER_TOOL)
 
 
 def chose_plan_mode(payload):

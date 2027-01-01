@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import backlog, census, lint, projects, providers, session_roles, settings, subprojects, util, workmode
+from . import census, lint, projects, providers, session_roles, settings, subprojects, util, workmode
 from helper_policy import CLOSER, REPORTS, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 
@@ -314,7 +314,7 @@ def skill_seen_refusal(key, session, floor, include_scripts=False):
 
 
 def cmd_beat(args):
-    from . import handover   # lazily: it imports modules that import this one
+    from . import backlog, handover   # lazily: they import modules that import this one, and a question needs neither
     refused = refuse_title(getattr(args, 'title', None))
     if refused:
         return refused

@@ -44,6 +44,11 @@ every session. Repeating a denied call SHALL NOT admit it. The denial SHALL say 
 proof: `authorization`, the sentence that reserves it, found in the file it names, or the denial of a control; `datum`,
 where it was looked for; `asked`, his words; `radical`, a unanimous panel and the cost; `undetermined`, the sources and a
 panel that could not determine it; `cost`, the batch of `resume-approval`. The refusal SHALL name the field that is missing.
+The file of a rule SHALL count only when it was there before: committed, or installed, and not written by that session.
+The votes SHALL be compared with what the members of the panel answered. What he types inside a dialog SHALL count as his
+words. An admitted item SHALL open only its own question, once; the batch of resumes also opens those of its sessions. An
+answer of his SHALL be applied only to the same question: another amount, recipient or target makes it another one. A mark
+of `asked` SHALL count only once the dialog has opened.
 
 #### Scenario: Completed in the same turn
 - **GIVEN** a needed question refused because its item does not say where the datum was looked for
@@ -62,6 +67,28 @@ panel that could not determine it; `cost`, the batch of `resume-approval`. The r
 #### Scenario: The mark does not refuse the other reasons
 - **WHEN** an item of reason `datum`, `asked` or `authorization` marks the most likely or the preferred option
 - **THEN** it is allowed
+
+#### Scenario: One admitted item and another question
+- **GIVEN** an item admitted for a datum
+- **WHEN** the session names it in a dialog that asks something else, or two things
+- **THEN** the dialog is denied, and the text quotes the question that has no item
+
+#### Scenario: Wait or go on
+- **WHEN** an item of reason `datum` asks whether to wait or go on, or which piece goes first
+- **THEN** it is refused: whoever does the work knows it
+
+#### Scenario: A yes to another expense
+- **GIVEN** his yes to spend 10 dollars
+- **WHEN** a question about spending 500 is added
+- **THEN** it is a new question, and his answer is not applied to it
+
+#### Scenario: Marked as asked, and then denied
+- **WHEN** a session runs `ask-queue asked` and its dialog is denied afterwards
+- **THEN** the item is as it was before, and it is due again
+
+#### Scenario: The same check repeated
+- **WHEN** `ask-queue recheck` is given the words of the former check
+- **THEN** it is refused: nothing was looked at again
 
 #### Scenario: A confirmation
 - **WHEN** an item is added whose default is to confirm something already done
@@ -157,12 +184,17 @@ right, or whether he wants something else. Without an admitted question there SH
 ### Requirement: I8 Other ways of waiting for him
 A question or buttons at the end of a turn SHALL pass the test of I2, and the same item SHALL be shown that way once. An
 offered session SHALL be denied unless he asked for it, and a plan to approve SHALL be denied unless he put that session
-in plan mode. The end of a turn of a supervised session with a question in prose SHALL be held once, also when he is
-present.
+in plan mode. He reads the summary of the closing card too: a question in it SHALL count as one. The end of a turn with a
+question in prose SHALL be held once in every session, also when he is present; in one without a supervisor it SHALL end
+when the question is that of an admitted open item, or his last words there ask to be asked.
 
 #### Scenario: Buttons at the end of a turn
 - **WHEN** a session without a supervisor ends with buttons to choose what follows
 - **THEN** it is denied, and the text says to do the next step or to end with the summary
+
+#### Scenario: A question in prose, without a supervisor
+- **WHEN** a turn of a session without a supervisor ends with «shall I go on with the second part?»
+- **THEN** it is held once, and the text says to take a reading and go on; the next end of the turn passes
 
 #### Scenario: The same request in the next turn
 - **GIVEN** a turn that ended asking him to sign in to a service, with its `authorization` item
@@ -178,7 +210,9 @@ present.
 When this control fails, hangs or cannot read the queue, the dialog SHALL be denied, the question SHALL be written in its
 log, and the denial SHALL say to apply the default and go on. Not knowing whether he is present SHALL NOT deny an admitted
 item: it is shown where it was asked. `ASK_GATE=off`, set by him, SHALL turn the control off. An unanswered or dismissed
-dialog SHALL leave the default in force, and the work SHALL go on.
+dialog SHALL leave the default in force, and the work SHALL go on. A queue that is damaged SHALL be told, SHALL make the
+command exit with a code other than 0, and SHALL never lose the lines that cannot be read. A denial SHALL say first what to
+do, in three lines at most, with the rest behind a command; one for lack of time SHALL say to repeat the question once.
 
 #### Scenario: The queue cannot be read
 - **WHEN** the store of `ask-queue` is unreadable and a session opens a dialog, with him present or not
@@ -188,6 +222,10 @@ dialog SHALL leave the default in force, and the work SHALL go on.
 - **GIVEN** a control of questions that raises an exception on any input, or that never answers
 - **WHEN** the real hook receives a dialog
 - **THEN** the hook prints a denial before its own time limit, and prints nothing for a tool that is not a question
+
+#### Scenario: Python does not start
+- **WHEN** the hook receives a question and `python3` cannot run
+- **THEN** it is denied all the same
 
 #### Scenario: The search of his last message runs out of time
 - **GIVEN** an admitted item of something he ordered in this session, and a search of presence that passes its time

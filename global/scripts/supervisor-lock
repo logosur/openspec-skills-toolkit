@@ -46,7 +46,9 @@ def _module(name):
     return importlib.import_module(f'{PACKAGE}.{name}')
 
 
-_cli = _module('cli')   # loaded with the entry, so that a broken installation fails here and not at a caller's use
+_HOOK = __name__ == '__main__' and sys.argv[1:] == ['hook']     # a question has four seconds: it loads only what judges it
+# loaded with the entry, so that a broken installation fails here and not at a caller's use
+_cli = None if _HOOK else _module('cli')
 
 
 def __getattr__(name):
@@ -57,6 +59,8 @@ def __getattr__(name):
 
 
 def main():
+    if _HOOK:
+        sys.exit(_module('question_hook').main())
     _cli.main()
 
 

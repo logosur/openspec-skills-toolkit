@@ -2767,10 +2767,16 @@ def cmd_self_test(args):
         return {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'tool_input': asked_input(tool, tool_input)}
 
     def verdict(r):
+        """The decision, with the whole text of a denial that came shortened in place of its short one."""
         try:
-            return json.loads(r.stdout).get('hookSpecificOutput', {})
+            said = json.loads(r.stdout).get('hookSpecificOutput', {})
         except ValueError:
             return {}
+        short, _, path = said.get('permissionDecisionReason', '').rstrip('`').partition(' Detalle: `cat ')
+        if path:
+            with open(path, encoding='utf-8') as fh:
+                said['permissionDecisionReason'] = fh.read().strip()
+        return said
 
     r = hook(pre('AskUserQuestion'))
     out = verdict(r)
@@ -3538,8 +3544,9 @@ def cmd_self_test(args):
           and sv_stop('cli-ssv', ending_q, last_assistant_message='Fin.').stdout == '')
     check('Stop supervised: no readable transcript -> fails open', sv_stop('cli-ssv').stdout == ''
           and hook({'hook_event_name': 'Stop', 'session_id': 'cli-ssv', 'cwd': repo, 'transcript_path': '/nonexistent/t.jsonl'}).stdout == '')
-    check('Stop free session (project without a live lock) ending in `?` -> nothing',
-          sv_stop('cli-sfree', ending_q, cwd=other).stdout == '')
+    check('Stop free session (project without a live lock) ending in `?` -> held once, like the supervised ones',
+          sv_blocked(sv_stop('cli-sfree', ending_q, cwd=other))
+          and sv_stop('cli-sfree', ending_q, cwd=other, stop_hook_active=True).stdout == '')
     check('Stop question mailbox ending in `?` -> nothing', sv_stop('cli-smb', ending_q).stdout == '')
     r = sv_stop('cli-sown', ending_q, background_tasks=[])
     out = json.loads(r.stdout or '{}')

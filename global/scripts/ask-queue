@@ -291,7 +291,8 @@ def session_gone(session, project):
 
 def reopened(item):
     """`item`, or a copy that is open again when it was asked in a session that is gone, or its dialog never opened."""
-    if item.get('status') == 'asked' and item.get(NOT_OPENED) and age_hours(item.get('asked_ts')) > reask_hours():
+    if item.get('status') == 'asked' and item.get(NOT_OPENED) is not None \
+            and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h')):
         return not_asked(item)
     if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
         return item
@@ -954,6 +955,12 @@ def items_for_gate(ids):
             item['stale'] = supervisor_part('interruptions').missing(
                 {**item, 'reason': 'cost', 'batch': item.get('batch') or item['id']}, read)
     return found
+
+
+def admitted_open():
+    """The items of every project that wait for his answer with an admitted reason."""
+    return [item for path in all_queue_files() for item in parse_items(path)[0]
+            if item.get('status') in UNANSWERED and item.get('admitted')]
 
 
 def other_scope(item, subproject):

@@ -28,11 +28,30 @@ run_hook() {
   return "$rc"
 }
 
+# without_python <why>: the same as `unjudged` when python3 itself does not run, with what bash can tell of the input
+without_python() {
+  local folder=${ASK_GATE_DIR:-$HOME/.claude/state/ask-gate} tool
+  [ "${ASK_GATE,,}" = "off" ] || [ -e "$folder/disabled" ] && return
+  [[ $input =~ \"tool_name\":\ *\"([A-Za-z_]+)\" ]] || return
+  tool=${BASH_REMATCH[1]}
+  case $tool in
+    AskUserQuestion|ExitPlanMode) ;;
+    mcp__ccd_turn__wrap_up) [[ $input =~ \"(ask|actions)\": || $input == *\?* ]] || return ;;
+    *__start_session) [[ $input =~ \"initiation\":\ *\"offer\" ]] || return ;;
+    *) return ;;
+  esac
+  mkdir -p "$folder" 2>/dev/null &&
+    printf '%s\t-\tdeny-error\t%s\tpython3 does not run: %s\n' "$(date '+%F %T')" "$tool" "$1" >> "$folder/decisions.log" 2>/dev/null
+  printf '%s%s%s' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": ' \
+    '"Aplica la opción por defecto (la que mejor se deshace; en un límite duro, no hacerlo), anótala en tu informe y sigue. ' \
+    'No se ha podido comprobar si esta pregunta le toca al desarrollador: python3 no arranca, y un fallo nunca abre un diálogo."}}'
+}
+
 # unjudged <why>: the deny json of a question that the gate left without an answer, kept in the gate's log; nothing for
 # any other event, with the gate switched off, or for input that is not a question
 unjudged() {
   case $input in *PreToolUse*) ;; *) return ;; esac     # a turn that ends pays nothing for this
-  printf '%s' "$input" | python3 -I -c '
+  printf '%s' "$input" | timeout "$limit" python3 -I -c '
 import json, os, re, sys, time
 try:
     event = json.load(sys.stdin)
@@ -42,8 +61,10 @@ try:
         sys.exit()
 except (ValueError, AttributeError):
     sys.exit()
-ask = args.get("ask")
+ask, recap = args.get("ask"), args.get("recap")
 ask = ask.strip() if isinstance(ask, str) else ask
+if not ask and isinstance(recap, str):      # he reads the summary too; what is quoted or is code asks nothing
+    ask = "?" in re.sub(r"«[^»]*»|`[^`]*`|\"[^\"\n]*\"|“[^”]*”", " ", recap) and recap
 if not (tool in ("AskUserQuestion", "ExitPlanMode") or tool == "mcp__ccd_turn__wrap_up" and (ask or args.get("actions"))
         or str(tool).endswith("__start_session") and args.get("initiation") == "offer"):
     sys.exit()
@@ -63,14 +84,15 @@ try:
         log.write(now + " supervisor-stop-gate: " + why + ": " + text + "\n")
 except OSError:
     pass
-reason = ("No se ha podido comprobar si esta pregunta le toca al desarrollador (" + why + "), y un fallo nunca abre un "
-          "diálogo. Repetirla igual no es la salida: la pregunta y el error quedan en el registro del control. Aplica la "
-          "opción por defecto (la que mejor se deshace; en un límite duro, no hacerlo), anótala con `~/.claude/scripts/ask-queue "
-          "decide --project \"$PWD\" --decision … --reason … --undo … --undo-cost none|low|high` y sigue con el trabajo; si de "
-          "verdad le necesita, déjala en la cola con `~/.claude/scripts/ask-queue add`.")
+again = ("Si su entrada está admitida, repite la pregunta una sola vez: la máquina iba lenta. Si no, o si vuelve a pasar: "
+         if why.startswith("sin respuesta") else "")
+reason = (again + "Aplica la opción por defecto (la que mejor se deshace; en un límite duro, no hacerlo), anótala con "
+          "`~/.claude/scripts/ask-queue decide --project \"$PWD\" --decision … --reason … --undo … --undo-cost none|low|high` y "
+          "sigue. No se ha podido comprobar si esta pregunta le toca al desarrollador (" + why + "), y un fallo nunca abre un "
+          "diálogo: la pregunta y el error quedan en el registro del control.")
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                          "permissionDecisionReason": reason}}))
-' "$1" 2>/dev/null
+' "$1" 2>/dev/null || without_python "$1"
 }
 
 receipt='ask-gate: allowed'
