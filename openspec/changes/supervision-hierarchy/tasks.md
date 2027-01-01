@@ -32,7 +32,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 ## 2. Missions — today
 - [x] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change, always by the base key; pending launch and carrier, search by session, worktree and launch; a change that raises writes nothing (H4, H13, H42)
 - [x] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved, in the repository the record names (H6, H13)
-- [ ] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it; `--worktree`, `--branch` and `--brief`; a rest left to the root names an open mission, and a day put off twice says what was answered (H4, H8, H13, H14, H22)
+- [x] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it; `--worktree`, `--branch` and `--brief`; a rest left to the root names an open mission, and a day put off twice says what was answered (H4, H8, H13, H14, H22)
 ## 3. The root does not execute — today
 - [ ] 3.1 `shell_writes`: says «could not read» instead of dropping the command, and reads the commands of a shell script; its present tests unchanged (H37, H43)
 - [ ] 3.2 `root_gate.py`: `judge` by caller with the classes of D7, shell files, installed commands by name, wrappers taken off and every way to move the main branch, the built-in list, the count and its report; `mode`, the only reader of `root_executes`, with the reserve mode; errors pass and are logged (H2, H24, H37, H38, H43)
