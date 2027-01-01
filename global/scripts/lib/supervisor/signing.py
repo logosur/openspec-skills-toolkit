@@ -1,4 +1,4 @@
-"""Who signs a question that nothing can prove (change supervision-hierarchy, I19).
+"""Who signs a mission that was checked (`mission sign`) and who signs a question that nothing can prove (change supervision-hierarchy, I19).
 
 Who asks never decides alone that he is needed: another agent reads the item and signs it. Who each one is comes from the
 event of the hook that saw the command (`note`), because nothing in the environment of a command tells a subagent from its
@@ -14,8 +14,8 @@ from . import util
 
 TICKET_S = 900          # from the hook that sees a command to the command itself
 KEEP = 200
-ID = re.compile(r'\bq[\w-]{6,}')
-VERB = re.compile(r'\bask-queue\b[\s\'"]+(add|sign|reword)\b')
+ID = re.compile(r'\b(?:q[\w-]{6,}|m-[0-9a-f]{8})')
+VERB = re.compile(r'\b(?:ask-queue|mission)\b[\s\'"]+(add|sign|reword)\b')
 CRITERION = ('a él se le pregunta solo si ni la sesión ni sus subagentes pueden determinar si se puede seguir con seguridad. El miedo '
              'a hacerlo mal no es motivo: si tú puedes decidirlo, decídelo, anótalo y ciérralo')
 
@@ -42,7 +42,7 @@ def _change(change):
 def note(payload):
     """The hook saw this call: remember who makes it when it adds, signs or writes a question again."""
     command = (payload.get('tool_input') or {}).get('command') if isinstance(payload.get('tool_input'), dict) else None
-    if not isinstance(command, str) or 'ask-queue' not in command:
+    if not isinstance(command, str) or not VERB.search(command):
         return
     verbs = sorted(set(VERB.findall(command)))
     if verbs and payload.get('session_id'):

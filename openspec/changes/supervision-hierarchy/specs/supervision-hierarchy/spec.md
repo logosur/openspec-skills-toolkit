@@ -483,9 +483,19 @@ count as alive.
 - **THEN** it is refused
 
 ### Requirement: H13 A mission ends by proof and hands over
-Integration SHALL mean that the content of every commit of its own is in the main branch, by ancestry or by an equal patch:
-moving the branch away from a commit does not make it disappear, and a commit that changes no file is not work. One session
-SHALL carry one open mission at a time. A record closed without `mission close` and without proof SHALL be a finding.
+Own work is what the branch holds that the main branch had not reached when the mission was opened, however it came. The
+final content of the branch SHALL be in the main branch, not every draft: an own commit that is not there SHALL be listed,
+and `done --discarded "<why>"` accepts all of them in one line, which the root reads with their titles and may reject. A
+branch whose whole own work was discarded, and one of which nothing reached the main branch, is not done. An explicit
+revert in the main branch, by its text or by the exact inverse patch, takes the work out at `done` and at `close`; a later
+rewrite does not. A branch merged and deleted before any look is proved with `done --commit <sha>`, a commit of the main
+branch that it did not have at `open`. A change of mode is a change. A `file:` result is proved when its content differs
+from what it was at `open`, never by its date. A feature SHALL have own work outside `openspec/changes`, unless opened as
+only documents, and its `proofs` and `deployment` SHALL be signed by an agent that is not its carrier (`mission sign`, the
+identity of I19); a deployment with no folder of a change is that signature. Every park SHALL have an hour, 24 hours at
+most, unless his words or a hard limit of the queue hold it, and a finding when it passes. Two missions that wait for each
+other SHALL be a finding at once. One session SHALL carry one open mission at a time. A record closed without
+`mission close` and without proof SHALL be a finding.
 `mission done` SHALL exit 6 and list what is missing while a part of the finish is not proved on disk. When all that is left
 is a third party, a hard limit or the work of another open mission, `mission done --remaining <what> <who>` SHALL be accepted:
 that rest SHALL pass to the root as its own wait, with the day on which it is looked at again. `release --handover` of a

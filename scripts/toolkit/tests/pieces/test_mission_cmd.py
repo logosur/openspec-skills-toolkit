@@ -15,8 +15,8 @@ from scripts.toolkit.tests.pieces.test_mission_progress import Base, iso
 from scripts.toolkit.tests.pieces.test_supervised_skills_gate import LIB
 from scripts.toolkit.tests.pieces.test_work_role import library
 
-missions, progress, command, projects = (importlib.import_module(f'{library().__name__}.{name}')
-                                         for name in ('missions', 'mission_progress', 'mission_cmd', 'projects'))
+missions, progress, command, projects, signing = (importlib.import_module(f'{library().__name__}.{name}')
+                                         for name in ('missions', 'mission_progress', 'mission_cmd', 'projects', 'signing'))
 ASK_QUEUE = os.path.join(os.path.dirname(LIB), 'ask-queue')
 ORDER = 'Run the export test and commit it before the hour.'
 
@@ -56,7 +56,12 @@ class CommandBase(Base):
         """A feature mission with its worktree, branch and a session that carries it."""
         self.branch()
         made = self.open('--worktree', self.tree, '--branch', 'feature/export')
-        return missions.update(self.key, made['id'], lambda rec: missions.set_carrier(rec, 'session', 'cli-w'))
+        signed = {part: {'session': 'cli-check', 'agent': ''} for part in ('proofs', 'deployment')}
+
+        def carry(rec):
+            missions.set_carrier(rec, 'session', 'cli-w')
+            rec['signed'] = signed                  # whoever checked it; `mission sign` has its own test
+        return missions.update(self.key, made['id'], carry)
 
     def get(self, made):
         return missions.get(self.key, made['id'])
@@ -361,8 +366,33 @@ class CloseTest(CommandBase):
         self.assertEqual((made['state'], made['order']['until']), ('open', None))
         self.assertEqual(made['progress']['at'][:4], '1970')         # due at once
         self.assertIn('totals', json.dumps(made['history']))
-        self.run_('park', made['id'], '--why', 'waits for the design', '--dir', self.repo)
+        self.run_('park', made['id'], '--why', 'waits for the design', '--minutes', '60', '--dir', self.repo)
         self.assertEqual(self.get(made)['state'], 'parked')
+
+
+class SignTest(CommandBase):
+    """H13 and I19: who checked a feature is who the hook saw, and never its carrier."""
+
+    def seen(self, made, session, agent=''):
+        command_line = f'supervisor-lock mission sign {made["id"]} proofs'
+        signing.note({'session_id': session, 'agent_id': agent, 'tool_input': {'command': command_line}})
+
+    def sign(self, made, session, code=0):
+        with mock.patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': session}):
+            return self.run_('sign', made['id'], 'proofs', '--dir', self.repo, code=code)
+
+    def test_the_carrier_does_not_sign_and_another_does(self):
+        self.branch()
+        made = self.open('--worktree', self.tree, '--branch', 'feature/export')
+        made = missions.update(self.key, made['id'], lambda rec: missions.set_carrier(rec, 'session', 'cli-w'))
+        with mock.patch.dict(os.environ, {'ASK_QUEUE_DIR': os.path.join(self.home, 'ask')}):
+            self.assertIn('no control saw', self.sign(made, 'cli-check', code=3))
+            self.seen(made, 'cli-w')
+            self.assertIn('another one', self.sign(made, 'cli-w', code=3))
+            self.assertNotIn('signed', self.get(made))
+            self.seen(made, 'cli-w', agent='agent-reviewer')       # a subagent of the carrier that checks it
+            self.sign(made, 'cli-w')
+        self.assertEqual(self.get(made)['signed']['proofs']['agent'], 'agent-reviewer')
 
 
 class SetAsideTest(CommandBase):
@@ -387,7 +417,9 @@ class SetAsideTest(CommandBase):
         for flag in ('--his-words', '--limit', '--until'):
             self.assertIn(flag, text)
         self.assertEqual(self.get(made)['state'], 'open')
-        self.park(self.open(slug='other', source='backlog:row 3'))          # not an order of his: a reason is enough
+        other = self.open(slug='other', source='backlog:row 3')      # not an order of his: a reason and an hour
+        self.assertIn('--minutes', self.park(other, code=2))
+        self.park(other, '--minutes', '60')
 
     def test_his_words_have_to_be_words_he_typed(self):
         made = self.open()
@@ -464,7 +496,7 @@ class PathsTest(CommandBase):
 
     def test_only_open_missions_count_and_what_cannot_be_read_is_said(self):
         first = self.open('--paths', 'a.py', source='backlog:row 1')
-        self.run_('park', first['id'], '--why', 'later', '--dir', self.repo)
+        self.run_('park', first['id'], '--why', 'later', '--minutes', '60', '--dir', self.repo)
         self.assertNotIn('SHARES', self.open('--paths', 'a.py', '--finish', 'commit', slug=None, raw=True))
         other = self.open('--finish', 'commit', slug=None)
         self.write(os.path.dirname(missions.path_of(self.key, first['id'])), 'm-bad00000.json', '{')
