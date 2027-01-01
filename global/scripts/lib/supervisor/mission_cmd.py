@@ -1,20 +1,19 @@
-"""The `mission` command (supervision-hierarchy, H4, H8, H13, H14, H22): open, list, show, step, wait, done, close, reopen,
-park and audit. `register` hangs it from a parser; `python3 -m supervisor.mission_cmd` runs it by itself.
+"""The `mission` command (supervision-hierarchy, H4, H8, H13, H14, H22, H46, H47): open, list, show, step, wait, done,
+close, reopen, park, audit, and the orders of the developer (orders, order-add, order-accept). `register` hangs it from a parser; `python3 -m supervisor.mission_cmd` runs it by itself.
 
 It writes the record and looks at the disk. Who may run each command is decided by the hook (H39), which sees the subagent
 that calls; nothing here checks it. Exit 2: something is missing in the command. 3: not now. 5: a record cannot be used.
 6: not proved on disk.
 """
 import argparse
-import glob
 import json
 import os
 import shlex
 import sys
 import time
 
-from . import (carriers, census, human_turns, mission_progress, missions, projects, providers, settings, transcripts,
-               util, work_role, work_steps, lock as lock_mod)
+from . import (carriers, census, mission_progress, missions, order_rows, projects, providers, settings, util, work_role,
+               work_steps, lock as lock_mod)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
 THIRD_PARTY_PARTS = ('deployment', 'proofs')    # what may still wait on somebody else when the work of the mission is done
@@ -471,26 +470,15 @@ def cmd_done(args):
 
 # ------------------------------------------------------------------------------------------------ close, reopen, park
 
-def _words(text):
-    return ' '.join(str(text).split())
-
-
-def _typed_by_him(args, rec):
-    """True when the words are literally in a message he typed, since the mission was opened, in the session that calls or
-    in the one named with --session."""
-    said, since = _words(args.his_words), _since_opened(rec)
-    if len(said) < MIN_MESSAGE:
-        return False
+def _typed_by_him(args, words, since=0):
+    """When the words are literally in a message he typed, in the session that calls or the one named with --session."""
+    if len(order_rows.words_of(words)) < MIN_MESSAGE:
+        return None
     sessions = census.session_aliases(args.session) if args.session else _caller_ids()
-    for one in sessions:
-        for path in glob.glob(os.path.join(transcripts.projects_dir(), '*', glob.escape(one) + '.jsonl')):
-            try:
-                texts = human_turns.typed_since(path, since)
-            except (OSError, TimeoutError) as exc:
-                _fail(missions.EXIT_REFUSED, f'what he wrote there could not be read: {exc}')
-            if any(said in _words(text) for text in texts):
-                return True
-    return False
+    try:
+        return order_rows.said_at(words, sessions, since)
+    except OSError as exc:
+        _fail(missions.EXIT_REFUSED, f'what he wrote there could not be read: {exc}')
 
 
 def _since_opened(rec):
@@ -500,10 +488,10 @@ def _since_opened(rec):
 def _held_by_him(project, args, rec):
     """The record of why an order of his may stay aside for good: his words or a hard limit he is being asked; else None."""
     if args.his_words:
-        if not _typed_by_him(args, rec):
+        if not _typed_by_him(args, args.his_words, _since_opened(rec)):
             _fail(missions.EXIT_REFUSED, f'«{args.his_words}» is not, letter by letter, in a message he typed since this '
                                          f'mission was opened (at least {MIN_MESSAGE} characters; --session names where)')
-        return {'by': 'words', 'words': _words(args.his_words)}
+        return {'by': 'words', 'words': order_rows.words_of(args.his_words)}
     if args.limit:
         if not args.limit.startswith('ask:') or not _queued(project, args.limit[4:]):
             _fail(missions.EXIT_REFUSED, f'--limit ask:<id> names a hard limit that waits in the question queue of this '
@@ -680,6 +668,54 @@ def cmd_audit(args):
     return 0
 
 
+# -------------------------------------------------------------------------------------------------------------- orders
+
+def cmd_order_add(args):
+    _, key = _project(args)
+    at = _typed_by_him(args, args.words)
+    if not at:
+        _fail(missions.EXIT_REFUSED, f'those words are not, letter by letter, in a message he typed here (at least '
+                                     f'{MIN_MESSAGE} characters; --session names where)')
+    row = order_rows.add(key, args.words, at)
+    print(f'ORDER {row["id"]} {row["date"]} «{row["words"]}»')
+    print(f'Open what does it with --source order:{row["id"]}')
+    return 0
+
+
+def _carried(rec):
+    carrier = missions.carrier_of(rec)
+    return f'{rec["id"]} ({rec["state"]}{", " + carrier["kind"] + " " + carrier["id"] if carrier else ""})'
+
+
+def cmd_orders(args):
+    _, key = _project(args)
+    rows = []
+    for one in order_rows.ids(key):
+        try:
+            rows.append(order_rows.get(key, one))
+        except missions.MissionError as exc:
+            print(f'UNREADABLE {one}: {exc.text}')
+    for row in sorted(rows, key=lambda one: str(one['date'])):
+        carried = order_rows.carriers_of(key, row)
+        accepted = row['accepted']
+        print(f'{row["id"]} {row["date"]} | {order_rows.state(key, carried)} | '
+              f'{", ".join(map(_carried, carried)) or "-"} | last progress {order_rows.last_progress(carried)} | '
+              f'«{row["words"]}»' + (f' | accepted by {accepted["by"]} {accepted["at"]}' if accepted else ''))
+    for rec in order_rows.without_row(key, rows):
+        print(f'NO ROW {rec["id"]}: source «{rec["source"]["ref"]}», his words are not recorded (`mission order-add`) | '
+              f'{order_rows.state(key, [rec])}')
+    for one in missions.damaged(key):
+        print(f'UNREADABLE {one}: {missions.path_of(key, one)}')
+    return 0
+
+
+def cmd_order_accept(args):
+    _, key = _project(args)
+    row = order_rows.accept(key, args.row, _caller_ids())
+    print(f'ACCEPTED {row["id"]} by {row["accepted"]["by"]}')
+    return 0
+
+
 # -------------------------------------------------------------------------------------------------------------- parser
 
 def register(sub):
@@ -753,6 +789,12 @@ def register(sub):
     p.add_argument('--until', help='the hour it is taken up again, ISO time (at most a day away)')
     p.add_argument('--minutes', type=int, help='the same, from now')
     add('audit', cmd_audit, mission=False, text='sessions and locks without a mission, and one proposed for each')
+    p = add('order-add', cmd_order_add, mission=False, text='one row for an order of the developer, in his words')
+    p.add_argument('--words', required=True, help='what he wrote, letter by letter')
+    p.add_argument('--session', help='the session he wrote it in (default: this one)')
+    add('orders', cmd_orders, mission=False, text='the list of his orders, with the state read from disk')
+    p = add('order-accept', cmd_order_accept, mission=False, text='accept an order somebody else carried out')
+    p.add_argument('row', help='the id of the order')
 
 
 def run(args):

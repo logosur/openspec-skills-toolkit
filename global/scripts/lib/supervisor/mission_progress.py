@@ -254,6 +254,19 @@ def _print(mission):
     return f'commit={commit} tasks={ticked} steps={",".join(steps) or "-"} proofs={proved} files={",".join(files) or "-"}'
 
 
+def code_of(mission):
+    """The commit that holds the work of a mission: the tip of its branch while it has work of its own, the one kept when
+    the branch is gone, else None. Raises Unreadable."""
+    tip, work = _branch_work(mission)
+    if tip:
+        return tip if work else None
+    return (mission.get('progress') or {}).get('tip')
+
+
+def has_change(mission):
+    return bool(_change(mission))
+
+
 def fingerprint(mission):
     try:
         return _print(mission)

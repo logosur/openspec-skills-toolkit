@@ -761,3 +761,17 @@ he typed. An order with no progress on disk for `order_idle_min` SHALL be a find
 - **GIVEN** an order recorded as open, whose branch has had no commit for longer than `order_idle_min`
 - **WHEN** the watcher of the root looks
 - **THEN** it gives `ORDER <id> idle` with the last commit and its hour
+
+### Requirement: H47 Each order of the developer has one row kept by a program
+Each order SHALL have a row with his literal words, its date, what carries it and its last progress. The state SHALL be
+computed from disk (`installed`, `in a branch`, `specified`, `nobody`) and SHALL NOT be typed; when what it depends on
+cannot be read it SHALL be `not known`. Only an agent that did not write the work SHALL mark a row as accepted.
+
+#### Scenario: Merged is not installed
+- **GIVEN** an order whose code is in the main branch and not in the installed files
+- **WHEN** the list is printed
+- **THEN** its state is not `installed`
+
+#### Scenario: The author accepts its own work
+- **WHEN** the session that wrote the code marks the row as accepted
+- **THEN** it is refused
