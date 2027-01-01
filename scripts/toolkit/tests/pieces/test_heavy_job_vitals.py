@@ -153,6 +153,21 @@ class TreeVitalsTest(VitalsCase):
         self.process(100, 1, ticks=0)
         self.assertEqual(self.read(self.holder(running_s=30))['verdict'], 'unknown')
 
+    def test_a_job_that_works_in_a_container_is_not_stalled(self):
+        for argv, verdict in ((['docker', 'exec', 'web', 'make', 'test'], 'unknown'), (['make', 'test'], 'stalled')):
+            info = self.holder(running_s=1800, detached=True)
+            self.process(100, 1, ticks=500)
+            self.process(101, 100, ticks=1500)                       # idle: what works hangs from the container's own daemon
+            with open(os.path.join(self.proc, '101', 'cmdline'), 'w') as handle:
+                handle.write('\0'.join(argv) + '\0')
+            self.log(1200)
+            self.store_sample(100, info['started_ts'], 120, 2000)
+            vitals = self.read(info)
+            self.assertEqual((vitals['verdict'], vitals.get('container')), (verdict, verdict == 'unknown'))
+            self.assertEqual('en un contenedor' in HJ.vitals_text(vitals), vitals['container'])
+        self.log(30)                                                 # its output says more than the tree
+        self.assertEqual(self.read(info)['verdict'], 'progressing')
+
     def test_unreadable_tree(self):
         info = self.holder(pid=4242)
         vitals = self.read(info)

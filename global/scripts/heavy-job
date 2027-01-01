@@ -4402,7 +4402,9 @@ def vitals_verdict(cpu, output_age, window, running_s, min_cpu, stale_s):
 def job_vitals(holders, now=None, sleep=time.sleep):
     """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`
     and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
-    VITALS_FRESH_S, else over one second on the spot. Never raises: a failure leaves the verdict `unknown`."""
+    VITALS_FRESH_S, else over one second on the spot. `container` says that the job works through a container client: its
+    processes are not in the tree, so what would be `stalled` is `unknown`. Never raises: a failure leaves the verdict
+    `unknown`."""
     now = time.time() if now is None else now
     root = proc_root()
     min_cpu = watch_setting('vitals_min_cpu_pct')
@@ -4413,7 +4415,7 @@ def job_vitals(holders, now=None, sleep=time.sleep):
     clk = os.sysconf('SC_CLK_TCK') or 100
     work = []
     for info in holders:
-        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'verdict': 'unknown'}
+        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'container': False, 'verdict': 'unknown'}
         info['vitals'] = vitals
         try:
             vitals['output_age_s'] = detached_output_age(info, now)
@@ -4424,6 +4426,7 @@ def job_vitals(holders, now=None, sleep=time.sleep):
                 continue
             ticks, rss = tree_totals(root, pids)
             vitals['tree_rss_kib'] = rss
+            vitals['container'] = any(container_client(root, pid) for pid in pids)
             key = f'{info["pid"]}:{info.get("started_ts")}'
             base = stored.get(key) if isinstance(stored.get(key), dict) else None
             if base and 0 < now - base.get('ts', 0) <= VITALS_FRESH_S:
@@ -4454,6 +4457,8 @@ def job_vitals(holders, now=None, sleep=time.sleep):
             started = info.get('started_ts')
             running = (end - started) if isinstance(started, (int, float)) else None
             vitals['verdict'] = vitals_verdict(cpu, vitals['output_age_s'], window, running, min_cpu, stale_s)
+            if vitals['container'] and vitals['verdict'] == 'stalled':
+                vitals['verdict'] = 'unknown'
             fresh[key] = latest if (spot or window >= VITALS_KEEP_S) else base
         except Exception:
             continue
@@ -4471,7 +4476,8 @@ def vitals_text(vitals):
     """One line with a job's vitals, for the text status."""
     if not vitals:
         return None
-    parts = [f'vitales: {vitals["verdict"]}']
+    inside = vitals.get('container') and vitals['verdict'] == 'unknown'
+    parts = ['vitales: ' + ('trabaja en un contenedor, que desde fuera no se mide' if inside else vitals['verdict'])]
     if vitals.get('tree_cpu_pct') is not None:
         parts.append(f'CPU del árbol {vitals["tree_cpu_pct"]:.0f} %')
     if vitals.get('tree_rss_kib') is not None:

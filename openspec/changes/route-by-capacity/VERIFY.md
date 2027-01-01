@@ -29,6 +29,7 @@ the cloud is still to run (7.3). Tests go in
 | LR21 quiet jobs | `test_heavy_job_quiet_slots.py`: `AtOnceTest`, `AdmissionTest`; a lowered setting: `ClosedPlaceTest` | 9.1 | green |
 | LR23 quiet is measured | `test_heavy_job_quiet_slots.py`: `UseTest`, `TurnTest` (without its turn), `TwoSlotJobTest`, `CoveredEmulatorTest`; `test_heavy_job_cpu_escape.py`: `MeasureTest` | 9.1 | green |
 | LR22 what it waits for | `test_heavy_job_quiet_slots.py`: `StatusTest`, `ClosedPlaceTest` | 9.2 | green |
+| LR25 vitals of a container job | `test_heavy_job_vitals.py`: `TreeVitalsTest` | 9.4 | green |
 
 The tests of LR13, LR17 and LR18 that describe the new behaviour fail with the `heavy-job` of before this change: the escape stays
 shut by a light job, and a try with `--no-wait` starts through the escapes.

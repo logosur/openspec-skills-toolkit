@@ -185,7 +185,7 @@ original `created`, so it goes first. It now gives way with the rule of `leave_h
 `<state>/waits/<run>.lock`; who wants to expire a run asks for the exclusive one. Entries made before this version carry no mark and are
 never judged. The remote is asked once, for the head of the queue, just before sending it.
 
-## D14 — Quiet jobs (LR21, LR22)
+## D14 — Quiet jobs (LR21 to LR23, LR25)
 
 The pool gets real slots (`count + quiet_extra_slots` lock files), so every reader that walks the slots sees every job. The count becomes a
 budget: the sum of the weights of the jobs that are not quiet. Who enters keeps to those places; who reads the slots walks every lock
@@ -197,6 +197,9 @@ enough: a job without its turn uses as little as an idle one. So the time its th
 cgroup remembers what ended between two looks, but it only completes the other: it counts one wait where many threads wait, and the kernel
 averages it over the processors a thread went through (a loop that used 62 % of a thread and waited 38 % read 16 %).
 
-A quiet job that starts to work is not stopped: nobody else enters until the budget allows it, and the
-memory, I/O and CPU rules bound the rest. A `--no-wait` try has no time to measure: it uses the last measurement that a waiter or `status`
-wrote, if it is less than a minute old, and otherwise nobody is quiet.
+A quiet job that starts to work is not stopped: nobody else enters until the budget allows it, and the memory, I/O and CPU rules bound the
+rest. A `--no-wait` try has no time to measure: it uses the last measurement that a waiter or `status` wrote, if it is less than a minute
+old, and otherwise nobody is quiet.
+
+The vitals of `status` have the same blind spot, so they look for the same container client. The supervision knows three verdicts and takes
+any other for `unknown`; that one is used, and the reason goes in a field of its own (LR25).

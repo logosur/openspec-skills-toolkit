@@ -59,3 +59,12 @@ for it, which running jobs count and how much each one uses and wants. An empty 
 - **GIVEN** three running jobs that use the processor and one waiting
 - **WHEN** `status` is asked
 - **THEN** it says the three that count, with the threads each one uses
+
+### Requirement: LR25 — A job that works in a container is not called stalled
+When the tree of a running job has a live container client, its `vitals` in `status` SHALL carry `container: true`, and its `verdict` SHALL be
+`unknown` where it would have been `stalled`: what works there hangs from another process. The values of `verdict` SHALL stay the same three.
+
+#### Scenario: A suite through `docker exec`
+- **GIVEN** a job whose tree has used no CPU for an hour, with a live `docker exec` in it
+- **WHEN** `status` is asked
+- **THEN** it says that the job works in a container that cannot be measured from outside, and the supervision reads `unknown`
