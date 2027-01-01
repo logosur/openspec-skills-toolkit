@@ -15,10 +15,8 @@ import re
 import time
 import traceback
 
-from . import answered, ask_gate, deny, human_turns, interruptions, transcripts, util
+from . import answered, ask_gate, deny, human_turns, question_text, transcripts, util
 
-# a line of its own: a mention inside a sentence is part of the question
-LINE = re.compile(r'^[^\S\n]*[>*_«"•-]*[^\S\n]*[*_«"]*(?:mientras tanto|meanwhile)[^\S\n*_»"]*[*_»"]*[^\S\n]*:[^\S\n]*[*_]*([^\n]*)$', re.I | re.M)
 NOTHING = ('nada', 'nothing', 'none', 'ninguno', 'ninguna', 'ningun')
 MIN_WORDS = 2                   # a line shorter than this names no work
 MIN_REASON_WORDS = 3            # after «nada»
@@ -34,33 +32,10 @@ BACKGROUND = re.compile(r'async agent launched|running in (?:the )?background|mo
 NOTICE = re.compile(rb'<tool-use-id>(\w+)</tool-use-id>')
 
 
-def _wraps(before, line):
-    """True when `line` goes on with the sentence of the one `before` it, instead of beginning another."""
-    before = before.rstrip()
-    return before.endswith(',') or before[-1:] not in '.!:;…' and line.lstrip()[:1].islower()
-
-
-def strip_line(text, paragraph=False):
-    """The question without its declaration, for comparing two questions: the line is the same in very different ones.
-    The declaration goes on while its sentence does; what else is glued under it is the context of the question. With
-    `paragraph` it goes on until a blank line, or until a line that asks something. A question written whole on that line is
-    compared as it is. The notice that nobody else read it goes too (I19)."""
-    notice = r'\s+'.join(re.escape(one) for one in interruptions.UNREAD_NOTICE.split())
-    text, rest, inside, before = re.sub(rf'[«*_]*{notice}[»*_]*\.?', '', str(text)), [], False, ''
-    for line in text.split('\n'):
-        inside = bool(LINE.match(line)) or inside and bool(line.strip()) and not re.search('[?¿]', line) \
-            and (paragraph or _wraps(before, line))
-        before = line
-        if not inside:
-            rest.append(line)
-    rest = '\n'.join(rest)
-    return rest if rest.strip() else text
-
-
 def declared(questions):
     """'work' when a question names what keeps running, 'nothing' when it says nothing does and why, else None."""
     for text in questions:
-        for match in LINE.finditer(text):
+        for match in question_text.LINE.finditer(text):
             words = re.findall(r'\w+', util.fold_text(match.group(1)))
             if words and words[0] in NOTHING:
                 if len(words) > MIN_REASON_WORDS:

@@ -16,7 +16,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from . import answered, meanwhile, util
+from . import answered, question_text, util
 
 REASONS = ('authorization', 'datum', 'asked', 'radical', 'undetermined', 'cost')
 UNANSWERED = ('open', 'asked')
@@ -35,8 +35,6 @@ NAMES = {'not-done': ('No hacerlo', 'Not done'), 'gap': ('Dejar el hueco', 'Leav
 # what a signature covers
 SEALED = ('question', 'default', 'default_kind', 'reason', 'words', 'looked', 'options', 'rule', 'denied', 'cost', 'sources')
 LATER = 'Preguntarme más tarde'     # the option that is no answer
-# what a question that reaches him with one reader says beside it, letter by letter
-UNREAD_NOTICE = 'Aviso: esta pregunta no la ha leído nadie más antes de enseñártela'
 # which job of a queue goes first: three signs, the last one in a sentence that asks
 QUEUE = re.compile(r'\b(?:colas?|queue\w*|huecos?|slots?)\b')
 JOB = re.compile(r'\b(?:trabajos?|jobs?|tests?|pruebas?|suites?|builds?|compila\w*|deploy\w*|despliegues?|emulado\w*|emulators?'
@@ -67,7 +65,7 @@ def said_something(text):
 def same_text(one, other):
     """True for two texts that are the same, letter by letter: only the spaces, the line breaks and the line that says what goes
     on meanwhile may change."""
-    one, other = (' '.join(meanwhile.strip_line(str(text or '')).split()) for text in (one, other))
+    one, other = (' '.join(question_text.strip_line(str(text or '')).split()) for text in (one, other))
     return bool(one) and one == other
 
 
@@ -104,7 +102,7 @@ def notice_wrong(questions, items):
     lacks, false = [], []
     for item in items:
         own = [q for q in questions if same_text(q, item.get('question'))]
-        said = any(UNREAD_NOTICE in ' '.join(str(q).split()) for q in own or questions)
+        said = any(question_text.UNREAD_NOTICE in ' '.join(str(q).split()) for q in own or questions)
         if one_reader(item) and not said:
             lacks.append(item['id'])
         elif own and said and not one_reader(item):
@@ -343,7 +341,7 @@ def _uncovered(questions, items):
         if own is not None:
             left.remove(own)
     if len(items) > 1 and len(questions) == 1 and left:
-        rest = ' '.join(meanwhile.strip_line(left[0]).split())
+        rest = ' '.join(question_text.strip_line(left[0]).split())
         for item in items:
             rest = rest.replace(' '.join(str(item.get('question') or '').split()), ' ', 1)
         left = left if words(rest) else []

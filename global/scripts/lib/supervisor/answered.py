@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime
 
-from . import ask_gate, human_turns, meanwhile, transcripts, util
+from . import ask_gate, human_turns, question_text, transcripts, util
 
 
 # Backstop against asking twice. The queue ids a dialog carries in `metadata.source` ("ask-queue:<id>,<id>") say which
@@ -63,7 +63,7 @@ def norm_question(text):
     def norm(one):
         return re.sub(r'[\W_]+', ' ', one.casefold()).strip()[:2000]
     text = str(text)
-    return norm(meanwhile.strip_line(text)), norm(meanwhile.strip_line(text, True)) if meanwhile.LINE.search(text) else None
+    return norm(question_text.strip_line(text)), norm(question_text.strip_line(text, True)) if question_text.LINE.search(text) else None
 
 
 def similar_questions(a, b):

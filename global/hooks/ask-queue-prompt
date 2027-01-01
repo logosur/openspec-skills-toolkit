@@ -146,8 +146,8 @@ def unread(item):
     """What the line of an item that nobody else read orders (I19), else ''."""
     if not item.get('sign_told'):
         return ''
-    from supervisor import interruptions        # lazily: most questions are signed
-    return f' | Sin un segundo lector. Díselo junto a la pregunta, tal cual: «{interruptions.UNREAD_NOTICE}»' \
+    from supervisor import interruptions, question_text        # lazily: most questions are signed
+    return f' | Sin un segundo lector. Díselo junto a la pregunta, tal cual: «{question_text.UNREAD_NOTICE}»' \
         if interruptions.one_reader(item) else ''
 
 
