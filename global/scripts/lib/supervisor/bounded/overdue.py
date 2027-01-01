@@ -1,51 +1,71 @@
-"""What the supervisor is told about work past its limit, again until the program sees the case closed, and the end of
-its turn held for what it was told (R9 to R9c, R13)."""
+"""When the supervisor is told about work past its limit, and with which words, and what holds the end of its turn
+(R8b, R9 to R9c, R13)."""
 from .. import settings, util
 from . import goals
+from .limits import cap, longest
 
 CHANGE = ('Haz que cambie ahora: llevarla a la nube, pararla y rehacerla de otra forma, o dar otro trabajo a esa sesión. '
           'Una respuesta no la cierra; si tienes una salida, regístrala con `supervisor-lock review --session {session} '
           '--task <id> … --exit …`.')
+DECIDE = ('Decide sobre cada una, con `~/.claude/scripts/supervisor-lock review --session {session} --task <id> --decide '
+          'justified --until HH:MM --reason "…"`, `--decide relieved` (otra la sustituye) o `--decide stopped` (la has parado). '
+          'Hasta entonces sigue abierta.')
 
 
 def every():
     return settings.TASK_REVIEW_MIN * 60
 
 
-def due(found, past, case, now):
-    """True when the next notice about this work is due: past its limit with the review owed for the grace, then every
-    `task_review_min`. A case whose task is gone is told from the next step."""
-    clock = found['clock']
-    open_ = case or past or clock.get('bad')
-    if clock.get('told'):
-        return bool(open_) and now - clock['told'] >= every()
-    grace = settings.TASK_REVIEW_GRACE_MIN * 60
-    if case:
-        if goals.too_many(found):
-            return now - case['at'] >= grace
-        return now - (clock.get('due') or case['at']) >= every()
-    return past and clock.get('due') is not None and now - clock['due'] >= grace
+def due(clock, view, now):
+    """True when the one rule tells the supervisor now: the review has been owed for the grace, and the work is past its
+    limit or nothing was recorded since it became due; then again every `task_review_min`. In a queue, once at its limit,
+    and again only while the queue stands still or from the most of age."""
+    owed, told = clock.get('due'), clock.get('told')
+    if owed is None:
+        return False
+    if view['queued'] and view['counted'] >= longest('other') and not view['aside']:
+        return told is None or told < now - view['counted'] + longest('other') or now - told >= every()
+    if told is not None:
+        if view['queued'] and (view['moving'] or now < view['still'] + cap(settings.TASK_HARD_LIMIT_MIN)):
+            return False
+        return now - told >= every()
+    return now - owed >= cap(settings.TASK_REVIEW_GRACE_MIN) and (view['past'] or clock.get('answered', 0) < owed)
+
+
+def case_due(found, clock, now):
+    """The same for a case whose task is gone: after the grace, or a step after a cut of the environment."""
+    case, told = found['case'], clock.get('told')
+    if told is not None:
+        return now - told >= every()
+    grace = every() if case['env'] else cap(settings.TASK_REVIEW_GRACE_MIN)
+    return now - min(clock.get('due') or case['at'], case['at']) >= grace
 
 
 def line(session, row, items, now):
-    """One line for one session, with every task of it that is due in this poll. Each item is {found, name, age, tries,
-    facts}; its clock keeps the text for the end of the turn."""
+    """One line for one session, with every task of it that is due in this poll. Each item is {clock, name, age, tries,
+    facts, account}; its clock keeps the text for the end of the turn."""
     told = []
     for item in items:
-        clock = item['found']['clock']
+        clock = item['clock']
         clock.update(told=now, n=clock.get('n', 0) + 1)
         clock.pop('held', None)
         tries = f', {item["tries"]} intentos' if item['tries'] > 1 else ''
         text = f'{item["name"]}: {int(item["age"] // 60)} min de trabajo{tries}, aviso {clock["n"]}; {item["facts"]}.'
         clock.update(session=session, line=f'TASKOVERDUE {row} {text}')
         told.append(text)
+    ends = ([CHANGE] if any(not i.get('account') for i in items) else []) + ([DECIDE] if any(i.get('live') for i in items) else [])
     return (f'TASKOVERDUE {row} {len(items)} tarea(s) por encima de su límite: {" ".join(told)} '
-            f'{CHANGE.format(session=session)}')
+            f'{" ".join(ends).format(session=session)}')
 
 
 def told(table):
     """The sessions with work that was told and is still open."""
-    return {e['clock']['session'] for e in table.values() if e['clock'].get('told')}
+    return {e['clock']['session'] for e in table.values() if open_line(e)}
+
+
+def open_line(found):
+    clock = found.get('clock') or {}
+    return bool(clock.get('told') and clock.get('line') and clock.get('session'))
 
 
 def hold(table):
@@ -53,7 +73,7 @@ def hold(table):
     lines = []
     for found in table.values():
         clock = found['clock']
-        if clock.get('told') and clock.get('held', 0) < settings.WAITS_STOP_BLOCKS_MAX:
+        if open_line(found) and clock.get('held', 0) < settings.WAITS_STOP_BLOCKS_MAX:
             clock['held'] = clock.get('held', 0) + 1
             lines.append(clock['line'])
     return ' '.join(lines)

@@ -84,7 +84,11 @@ def goal_of(task):
 # ---------------------------------------------------------------- the ledger of the goals
 
 def entry(table, goal):
-    return table.setdefault(goal, {'cuts': [], 'durations': [], 'ends': [], 'clock': {}, 'case': None})
+    """`clock` follows what was really answered, and `shadow` the rule while it is only recorded (R16)."""
+    found = table.setdefault(goal, {})
+    for name, empty in (('cuts', []), ('durations', []), ('ends', []), ('clock', {}), ('shadow', {}), ('case', None)):
+        found.setdefault(name, empty)
+    return found
 
 
 def same_order(table, goal, order, session, now):
@@ -106,15 +110,19 @@ def tries(found, start):
     return 1 + sum(not c['env'] for c in earlier(found, start))
 
 
-def too_many(found):
-    """True when the third try was cut: it is past its limit until a try ends by itself or somebody else gives
-    time (R15)."""
-    return sum(not c['env'] for c in found['cuts']) - found['clock'].get('forgiven', 0) >= settings.GOAL_TRIES_MAX
+def too_many(found, clock):
+    """True when the third try was cut, or the second one of what no retry can heal: it is past its limit until a try
+    ends by itself or somebody else gives time (R15)."""
+    lost = [c for c in found['cuts'] if not c['env']]
+    count = len(lost) - clock.get('forgiven', 0)
+    return count >= settings.GOAL_TRIES_MAX or count >= 2 and bool(lost[-2].get('unhealed'))
 
 
-def cut(found, start, end, tested, session, env=False):
-    found['cuts'].append({'start': start, 'end': end, 'seconds': max(0, end - start), 'tested': tested,
-                          'session': session, 'env': env})
+def cut(found, rec, end, cause):
+    """A try that did not end by itself. `soft`: it ended well and gave nothing (R1d)."""
+    found['cuts'].append({'start': rec['start'], 'end': end, 'seconds': max(0, end - rec['start']), 'tested': rec.get('tested') or 0,
+                          'session': rec['session'], 'env': cause in ('environment', 'neither'), 'soft': cause == 'neither',
+                          'unhealed': cause == 'unhealed'})
 
 
 def close(found, how, session, now, by='', reason=''):
@@ -123,25 +131,37 @@ def close(found, how, session, now, by='', reason=''):
     found['ends'] = (found['ends'] + [{'how': how, 'by': by, 'reason': reason, 'session': session, 'at': now}])[-KEPT:]
 
 
-def finished(found, seconds, session, now):
+def finished(found, seconds, session, now, how='result'):
     """A try that ended by itself: the clock starts again. `seconds` is None when it did not end well."""
-    found.update(cuts=[], clock={})
+    found.update(cuts=[], clock={}, shadow={})
     if seconds is not None:
         found['durations'] = (found['durations'] + [seconds])[-KEPT:]
-    close(found, 'result', session, now)
+    close(found, how, session, now)
 
 
-def ended(found, rec, end, cause, code, now):
-    """Record how a try ended. A result starts the clock again. A cut is kept, and is a case when its review was owed,
-    when the process of its session took it (a service excepted) or when it is the third one (R7b, R7c, R15)."""
-    if cause == 'result':
-        finished(found, (rec.get('tested') or end - rec['start']) if code == 0 else None, rec['session'], now)
-        return
-    env = cause == 'environment'
-    cut(found, rec['start'], end, rec.get('tested') or 0, rec['session'], env)
-    if found['clock'].get('due') or env and not rec.get('service') or too_many(found):
-        found['case'] = {'id': rec['id'], 'type': rec['type'], 'title': rec['title'], 'session': rec['session'],
-                         'at': end, 'env': env}
+def leave(found, rec, program, clock):
+    """What the next command of the same thread may take over (R1d)."""
+    found['last'] = {'session': rec['session'], 'parent': rec.get('parent', ''), 'program': program, 'clock': clock}
+
+
+def take_over(table, goal, rec, program, clock):
+    """The minutes of what ended well and gave nothing go to the next command of that thread which begins soon and is the
+    same work, runs the same program, or also waits by the clock. Each minute goes once."""
+    soon = rec['start'] - settings.TASK_REVIEW_MIN * 60
+    for name, found in list(table.items()):
+        last, soft = found.get('last') or {}, [c for c in found.get('cuts', []) if c.get('soft')]
+        if not soft or last.get('session') != rec['session'] or last.get('parent', '') != rec.get('parent', ''):
+            continue
+        near = max(c['end'] for c in soft) >= soon
+        if name == goal:
+            if not near:
+                found.update(cuts=[c for c in found['cuts'] if not c.get('soft')], clock={}, shadow={})
+        elif near and (last['program'] and last['program'] == program or last['clock'] and clock):
+            heir = entry(table, goal)
+            heir['cuts'] = sorted(soft + heir['cuts'], key=lambda c: c['end'])
+            for which in ('clock', 'shadow'):
+                heir[which] = dict(found[which], **heir[which])
+            found.update(cuts=[c for c in found['cuts'] if not c.get('soft')], clock={}, shadow={})
 
 
 def notice(paths, task_id):
@@ -155,8 +175,10 @@ def notice(paths, task_id):
                 break
             if wanted in line:
                 code, status = re.search(rb'exit code (\d+)', line), re.search(rb'<status>(\w+)</status>', line)
-                return (int(code[1]) if code else None, status[1].decode() if status else '',
-                        transcripts._line_ts(line))
+                how = status[1].decode() if status else ''
+                if re.search(rb'(?:stopped|killed|cancell?ed) by (?:the )?user', line):
+                    how = 'owner'
+                return int(code[1]) if code else None, how, transcripts._line_ts(line)
     return None
 
 
@@ -177,8 +199,9 @@ def inherit(table, old, new, session, by, now):
     lost, heir = table[old], entry(table, new)
     if heir is not lost:
         heir['cuts'] = lost['cuts'] + heir['cuts']
-        heir['clock'] = dict(lost['clock'], **heir['clock'])
-        lost.update(cuts=[], clock={})
+        for which in ('clock', 'shadow'):
+            heir[which] = dict(lost[which], **heir[which])
+        lost.update(cuts=[], clock={}, shadow={})
     close(lost, 'replaced', session, now, by=by)
 
 
@@ -189,6 +212,6 @@ def prune(table, now):
         if found['case'] or idle < settings.GOAL_MEMORY_MIN * 60:
             continue
         if found['durations'] and idle < DURATIONS_S:
-            found.update(cuts=[], ends=[], clock={})
+            found.update(cuts=[], ends=[], clock={}, shadow={})
         else:
             del table[goal]

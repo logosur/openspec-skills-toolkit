@@ -89,6 +89,11 @@ DEFAULTS = {
     'text_reload_globs': ['~/.claude/rules/*.md'],
     'script_reload_globs': ['~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py',
                             '~/.claude/scripts/lib/supervisor/bounded/*.py'],
+    'limits_mode': 'record',        # `on` only counts with a check that passed for this rule (bounded/share.py)
+    'test_runners': [],
+    'window_programs': ['chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'firefox',
+                        'firefox-bin', 'brave', 'brave-browser', 'msedge', 'microsoft-edge', 'opera', 'vivaldi',
+                        'vivaldi-bin', 'epiphany'],
     'deploy_rule': 'despliegue-y-limites-duros.md',
     'deploy_preauthorised': False,
     'excluded_projects': [],
@@ -176,14 +181,16 @@ WATCHDOG_DEFAULTS = {
     'stall_window_min': 15,
     'stall_wait_share': 0.6,
     'task_review_min': 15,
-    'task_recheck_min': 10,
-    'task_review_grace_min': 5,
+    'task_recheck_min': 5,
+    'task_review_grace_min': 10,
     'task_hard_limit_min': 30,
     'task_max_min': 120,
     'service_max_min': 240,
     'other_work_idle_min': 15,
     'goal_memory_min': 1440,
     'goal_tries_max': 3,
+    'limits_days_min': 7,
+    'limits_tasks_min': 1000,
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 _RAW_CONFIG = _load_raw('supervision')
@@ -242,6 +249,8 @@ SERVICE_MAX_MIN = watchdog_value('service_max_min')
 OTHER_WORK_IDLE_MIN = watchdog_value('other_work_idle_min')
 GOAL_MEMORY_MIN = watchdog_value('goal_memory_min')
 GOAL_TRIES_MAX = watchdog_value('goal_tries_max')
+LIMITS_DAYS_MIN = watchdog_value('limits_days_min')
+LIMITS_TASKS_MIN = watchdog_value('limits_tasks_min')
 
 
 def max_bound_min(cwd=None):

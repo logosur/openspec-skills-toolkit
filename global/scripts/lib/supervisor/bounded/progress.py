@@ -1,41 +1,84 @@
-"""When something last advanced: what a command printed or wrote, and what a thread produced or read (R4, R4b). Each
-measure is a table its caller keeps; it is filled from where the last look stopped."""
+"""When something last advanced (R4 to R4d): a counter higher than ever, a new result of a test that executes, or news in
+what a thread writes, runs or reads. Each measure is a table that its caller keeps, filled from where the last look
+stopped. Times are kept as they are and hashes as negative numbers, so that a clock that goes back moves only the times."""
 import json
 import os
 import re
 import zlib
 
 from .. import stalls, util
-from . import goals
+from . import goals, programs
 
 OUTPUT_BYTES = 256 << 10
 TRANSCRIPT_BYTES = 8 << 20
-KEPT = 400                      # lines and contents remembered
-SAME = 3                        # from the third time running that an order gives the same, nothing counts
+KEPT = 4000                     # lines remembered of each thread
+ORDERS = 200
+SAME = 3                        # from the third time, the same result or the same error is a repetition
+BACK_S = 15 * 60                # an error that does not come back in this time is over
 COUNTER = re.compile(r'(?<![\d/.])(\d{1,7})\s*(?:/|of|de)\s*(\d{1,7})(?![\d/])|(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?%')
-WAITING = re.compile(r'\b(?:retry(?:ing)?|attempt|timed? ?out|waiting|refused|denied|reintent\w*|esperando|queued?'
-                     r'|cola|puesto|position)\b', re.I)
-FAILING = re.compile(r'\b(?:error|fail(?:ed|ure)?)\b', re.I)
+WAITING = re.compile(r'\b(?:retry(?:ing)?|attempts?|timed? ?out|waiting|refused|denied|reint\w*|esper\w+|queued?|pending|'
+                     r'pendientes?|not (?:yet|ready|found)|no such|in[ _]progress|en (?:curso|cola)|cola|puesto|position|'
+                     r'todav[ií]a|a[uú]n no|unavailable|does not exist|no existe)\b', re.I)
+FAILING = re.compile(r'error|exception|traceback|\bfail(?:ed|ure|s)?\b|\bfatal\b|\bfall[oó]\b', re.I)
+RESULT = re.compile(r'\b(?:pass(?:ed|es)?|ok|fail(?:ed)?|success\w*|compiled|built)\b|[✓✔✗✘]', re.I)
 NOTES = re.compile(r'^\S*(?:supervisor-lock|vault-search|ask-queue|cloud-tests|heavy-job["\']?\s+(?!run\b|hold\b))')
+NUMBER = re.compile(r'\d[\d:.,]*')
+IDENTIFIER = re.compile(r'\b(?=[0-9a-f-]*\d)[0-9a-f]{7,}(?:-[0-9a-f]{4,})*\b', re.I)
+PATH = re.compile(r'(?<![\w/])(?:~|\.{1,2})?/?(?:[\w.@+-]+/)+[\w.@+-]*|(?<![\w/])/[\w.@+-]+')
+WORD = re.compile(r'[^\W\d_]{2,}')
+TICKED = re.compile(r'^\s*[-*] \[x\]', re.M | re.I)
 
 
 def mark_of(text):
-    return zlib.crc32(text.encode('utf-8', 'replace'))
+    """A number for a text, below zero: never to be taken for a time."""
+    return -1 - zlib.crc32(text.encode('utf-8', 'replace'))
 
 
-def fresh(seen, key, mark):
-    """True the first time `mark` is seen under `key`."""
-    known = seen.setdefault(key, [])
-    if mark in known:
-        return False
-    seen[key] = (known + [mark])[-KEPT:]
-    return True
+def clean(line):
+    """A line without what changes alone: numbers, times, paths and identifiers."""
+    line = NUMBER.sub('#', IDENTIFIER.sub('#', PATH.sub('/', line)))
+    return re.sub(r'\s+', ' ', line).strip().lower()
 
 
-def advance(seen, at, solid=True, product=False):
-    for key, moved in (('advanced', True), ('solid', solid), ('product', product)):
+def news(table, text, order='', plain=False, key='lines'):
+    """True when a text has a line that this thread had not seen. Lines that come in the order itself, and, unless
+    `plain` (what is written or read), those of an error or of a wait are not news. Every line is remembered."""
+    asked, found = clean(order), False
+    known = table.setdefault(key, [])
+    seen = set(known)
+    for raw in text.splitlines():
+        line = clean(raw)
+        if not WORD.search(line):
+            continue
+        mark = mark_of(line)
+        if mark in seen:
+            continue
+        seen.add(mark)
+        known.append(mark)
+        if line in asked or not plain and (WAITING.search(raw) or FAILING.search(raw)):
+            continue
+        found = True
+    del known[:-KEPT]
+    return found
+
+
+def errors(text):
+    """The mark of the set of error lines of a result, or None without one."""
+    lines = {clean(line) for line in text.splitlines() if FAILING.search(line)}
+    lines = {line for line in lines if WORD.search(re.sub(r'\b(?:exit|code|error|traceback)\b', '', line))} or lines
+    if not lines:
+        last = [clean(line) for line in text.splitlines() if WORD.search(line) and not stalls.EXIT_CODE.match(line.strip())]
+        lines = set(last[-1:])
+    return mark_of('\n'.join(sorted(lines))) if lines else None
+
+
+def advance(seen, at, product=False):
+    """Something advanced. While something repeats it only waits its turn: it counts when the repetition ends."""
+    seen['measured'] = True
+    where = seen['loop']['held'] if seen.get('loop') else seen
+    for key, moved in (('advanced', True), ('product', product)):
         if moved:
-            seen[key] = max(at, seen.get(key) or 0)
+            where[key] = max(at, where.get(key) or 0)
 
 
 # ---------------------------------------------------------------- what a command says
@@ -63,9 +106,8 @@ def writing(pids, snap):
     return paths
 
 
-def output(seen, paths, now):
-    """A line not seen before once its numbers are taken out, or a counter higher than ever. New words alone are
-    progress of a weaker kind (`advanced`, not `solid`)."""
+def output(seen, paths, now, test=False):
+    """Read what the files of a task gained: a counter higher than ever, or the result of a test while one executes."""
     offsets = seen.setdefault('pos', {})
     for path in sorted({os.path.realpath(p) for p in paths}):
         try:
@@ -80,34 +122,42 @@ def output(seen, paths, now):
         except OSError:
             continue
         offsets[path] = stat.st_size
-        at = min(now, stat.st_mtime)
-        for line in re.split(r'[\r\n]+', data.decode('utf-8', 'replace')):
-            take(seen, line.strip(), at)
+        said(seen, data.decode('utf-8', 'replace'), min(now, stat.st_mtime), test)
 
 
-def take(seen, line, at):
-    if not line:
-        return
-    seen['measured'] = True
-    if WAITING.search(line):
-        return
-    counted = COUNTER.search(line)
-    if counted:
-        counts, total = seen.setdefault('counts', {}), counted[2] or '%'
-        value = float(counted[1] or counted[3])
-        if value > counts.get(total, -1):
-            counts[total] = value
-            advance(seen, at)
-    elif not FAILING.search(line) and fresh(seen, 'lines', mark_of(goals.alike(line))):
-        advance(seen, at, solid=False)
+def said(seen, text, at, test=False):
+    for line in re.split(r'[\r\n]+', text):
+        line = line.strip()
+        if not line or WAITING.search(line):
+            continue
+        counted = COUNTER.search(line)
+        if counted:
+            counts, total = seen.setdefault('counts', {}), counted[2] or '%'
+            value = float(counted[1] or counted[3])
+            if value > counts.get(total, 0):
+                counts[total] = value
+                advance(seen, at)
+        elif test and RESULT.search(line):
+            known, mark = seen.setdefault('results', []), mark_of(line)
+            if mark not in known:
+                seen['results'] = (known + [mark])[-KEPT:]
+                advance(seen, at)
+
+
+def ended_with_news(seen, text, command):
+    """True when the output that a command left says something that its goal had not said."""
+    return news(seen, text, command)
 
 
 # ---------------------------------------------------------------- what a thread does
 
 def thread(seen, path, now):
-    """What a session or a helper produced or read: new content written, an order that did work and ended, something
-    read for the first time. `loop` says what it repeats, from the third time running."""
-    for record in appended(seen, path):
+    """What a session or a helper produced or read since the last look."""
+    follow(seen, appended(seen, path), now)
+
+
+def follow(seen, records, now):
+    for record in records:
         at = util.parse_ts(record.get('timestamp'))
         content = (record.get('message') or {}).get('content')
         if at is None or at > now or not isinstance(content, list):
@@ -123,15 +173,12 @@ def thread(seen, path, now):
 
 def appended(seen, path):
     """The whole records a transcript gained since the last look."""
-    try:
-        size = os.path.getsize(path)
-        start = seen.get('at', max(0, size - TRANSCRIPT_BYTES))
-        start = 0 if size < start else start
-        with open(path, 'rb') as fh:
-            fh.seek(start)
-            data = fh.read(size - start)
-    except OSError:
-        return []
+    size = os.path.getsize(path)
+    start = seen.get('at', max(0, size - TRANSCRIPT_BYTES))
+    start = 0 if size < start else start
+    with open(path, 'rb') as fh:
+        fh.seek(start)
+        data = fh.read(size - start)
     whole = data[:data.rfind(b'\n') + 1]
     seen['at'] = start + len(whole)
     records = []
@@ -145,61 +192,113 @@ def appended(seen, path):
     return records
 
 
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    return '\n'.join(str(c.get('text') or '') for c in content or [] if isinstance(c, dict))
+
+
+def writes(name, args):
+    """What a call that writes puts in its file."""
+    parts = [args.get(k) for k in ('content', 'new_string', 'new_source')]
+    parts += [e.get('new_string') for e in args.get('edits') or [] if isinstance(e, dict)]
+    return '\n'.join(p for p in parts if isinstance(p, str))
+
+
 def ended(seen, name, args, started, item, at):
-    result = stalls.result_of(item)
-    if result['refused']:
-        return
-    content = item.get('content')
-    text = content if isinstance(content, str) else json.dumps(content)
+    """A call of a thread that got its result."""
+    result, text = stalls.result_of(item), text_of(item.get('content'))
     if name in stalls.WRITERS:
-        if not result['error']:
-            written(seen, mark_of(json.dumps(args, sort_keys=True)), at)
+        if not result['error'] and news(seen, writes(name, args), plain=True):
+            fresh(seen)
+            advance(seen, at, product=True)
+            if TICKED.search(writes(name, args)):
+                seen['result'] = at
     elif name == 'Bash' and isinstance(args.get('command'), str):
         command = args['command']
-        if NOTES.match(command) or result['background'] or result['code'] in stalls.QUEUE_EXITS:
+        if NOTES.match(command) or result['background'] or result['refused'] or result['code'] in stalls.QUEUE_EXITS:
             return
-        kind = stalls.kind_of(name, args, at - started)[0]
-        if kind != 'wait':
-            ran(seen, command, text, result['error'], kind == 'read', at)
-    elif name == 'Read' and not result['error'] and not seen.get('stuck'):
-        if fresh(seen, 'read', mark_of(f'{args.get("file_path")}:{args.get("offset")}')):
+        ran(seen, command, text, result['error'], stalls.kind_of(name, args, at - started)[0], at)
+    elif name not in stalls.AGENT_TOOLS and name not in stalls.WAIT_TOOLS and not result['error']:
+        if news(seen, text, json.dumps(args, ensure_ascii=False), plain=name == 'Read'):
+            fresh(seen)
             advance(seen, at)
 
 
-def written(seen, mark, at):
-    """Something was written. When it is new, the same result of an order may be news again; the same error is not."""
-    if not fresh(seen, 'written', mark):
-        return
+def fresh(seen):
+    """There is news: the same result of an order may be news again, and a loop of results is over. The same error is
+    not."""
     for order in seen.get('orders', {}).values():
         if not order[2]:
             order[1] = 0
-    note_loop(seen)
-    if not seen.get('stuck'):
-        advance(seen, at, product=True)
+    if (seen.get('loop') or {}).get('kind') == 'result':
+        over(seen)
 
 
-def ran(seen, command, text, error, reads, at):
+def over(seen):
+    """The repetition ended: what was produced since it began counts."""
+    held = seen.pop('loop')['held']
+    for key, at in held.items():
+        seen[key] = max(at, seen.get(key) or 0)
+
+
+def settle(seen, now):
+    """A loop of errors is over when the error does not come back."""
+    loop = seen.get('loop')
+    if loop and loop['kind'] == 'error' and now - loop['last'] >= BACK_S:
+        over(seen)
+
+
+def ran(seen, command, text, error, kind, at):
     """An order that ended. `orders`: order -> [result, times running, is an error]."""
-    orders = seen.setdefault('orders', {})
-    order, mark = goals.alike(command), mark_of(re.sub(r'\d+', '#', text))
-    last = orders.get(order)
+    settle(seen, at)
+    orders, order = seen.setdefault('orders', {}), goals.alike(command)
+    if error:
+        again(seen, command, order, text, at)
+    elif (seen.get('loop') or {}).get('order') == order and seen['loop']['kind'] == 'error':
+        over(seen)
+    told = not error and news(seen, text, command)
+    if told:
+        fresh(seen)
+    mark, last = mark_of(clean(text)), orders.pop(order, None)
     times = last[1] + 1 if last and last[0] == mark else 1
     orders[order] = [mark, times, bool(error)]
-    note_loop(seen, command)
-    if seen.get('stuck'):
-        return
-    if not reads:
-        advance(seen, at, product=True)
-    elif fresh(seen, 'read', mark_of(command + re.sub(r'\d+', '#', text))):
-        advance(seen, at)
+    while len(orders) > ORDERS:
+        del orders[next(iter(orders))]
+    if not error and times >= SAME and not seen.get('loop'):
+        seen['loop'] = {'kind': 'result', 'order': order, 'last': at, 'held': {}, 'times': times, 'command': util.clip(command, 60)}
+    elif not error and times >= SAME and seen['loop'].get('order') == order:
+        seen['loop'].update(times=times, last=at)
+    if told:
+        advance(seen, at, product=kind not in ('read', 'wait'))
+        if re.search(r'\bgit\b[^|;&]*\scommit\b', command) or programs.is_test(programs.simple(command) or []):
+            seen['result'] = at
 
 
-def note_loop(seen, command=''):
-    orders = seen.get('orders', {})
-    if not any(order[1] >= SAME for order in orders.values()):
-        seen.pop('stuck', None)
+def again(seen, command, order, text, at):
+    """The same set of error lines, whatever the order that gives it."""
+    mark = errors(text)
+    if mark is None:
         return
-    mine = orders.get(goals.alike(command)) if command else None
-    if mine and mine[1] >= SAME:
-        what = f'el mismo error {mine[1]} veces' if mine[2] else f'repite {mine[1]} veces la misma orden, o casi'
-        seen['stuck'] = f'posible bucle: {what} («{util.clip(command, 60)}»)'
+    table = seen.setdefault('errors', {})
+    times, last = table.pop(str(mark), [0, 0])
+    times = times + 1 if at - last < BACK_S * 4 else 1
+    table[str(mark)] = [times, at]
+    while len(table) > ORDERS:
+        del table[next(iter(table))]
+    loop = seen.get('loop')
+    if loop and loop.get('error') == mark:
+        loop.update(times=times, last=at, order=order, command=util.clip(command, 60))
+    elif times >= SAME and not loop:
+        seen['loop'] = {'kind': 'error', 'error': mark, 'order': order, 'last': at, 'held': {}, 'times': times,
+                        'command': util.clip(command, 60)}
+
+
+def stuck(seen):
+    """What the thread repeats, in words, or ''."""
+    loop = seen.get('loop')
+    if not loop:
+        return ''
+    what = f'el mismo error {loop["times"]} veces' if loop['kind'] == 'error' \
+        else f'repite {loop["times"]} veces la misma orden con el mismo resultado'
+    return f'posible bucle: {what} («{loop["command"]}»)'

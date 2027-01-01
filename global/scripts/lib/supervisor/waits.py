@@ -48,7 +48,7 @@ class Snapshot:
         self.procs = {}
         self.children = {}
         self._open = None
-        boot = self._boot_time()
+        boot = self.boot = self._boot_time()
         tick = os.sysconf('SC_CLK_TCK') or 100
         uid = os.getuid()
         try:

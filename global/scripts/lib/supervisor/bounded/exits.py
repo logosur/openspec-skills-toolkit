@@ -1,7 +1,7 @@
 """Whether an answer about a piece of work is true (R5 to R8)."""
 import re
 
-from .. import util
+from .. import settings, util
 
 GENERIC = set('''sigue siguen seguir en marcha trabajando trabaja trabajo ok vale bien todo toda correcto correcta esta estan
 haciendo hace lo que debe normal avanza avanzando progresa activo activa tarea task ayudante agente proceso orden comando
@@ -20,37 +20,42 @@ def vague(text):
     return len(text.strip()) < 25 or len(set(words(text))) < 4
 
 
-def badly_written(args, records):
-    """Why a review is not well formed, or ''."""
+def badly_written(args, texts):
+    """Why a review is not well formed, or ''. `texts` are the marks of those already used for this work."""
     if not all((args.doing, args.as_ordered, args.verdict, args.did)):
         return 'faltan datos: hacen falta --doing, --as-ordered, --verdict y --did'
     for name, text in (('--doing', args.doing), ('--did', args.did)):
         if vague(text):
             return (f'{name} no dice nada concreto: nombra el paso, el fichero, la orden o la respuesta que has visto, con '
                     f'palabras que solo sirvan para esta tarea')
-    last = (records or [{}])[-1]
-    if words(args.doing) == words(last.get('doing') or '') and words(args.did) == words(last.get('did') or ''):
-        return 'es el mismo texto que el de la revisión anterior: di qué has comprobado esta vez'
+    if mark(args) in texts:
+        return 'es el mismo texto que el de una revisión anterior: di qué has comprobado esta vez'
     if args.verdict == 'correcto' and args.as_ordered == 'no':
         return 'si no hace lo que encargaste, el veredicto no puede ser «correcto»'
     return ''
 
 
-def untrue(found, view, seen, start, loop, gone):
+def mark(args):
+    """What tells whether a text was used before."""
+    return ' '.join(words(args.doing) + ['/'] + words(args.did))[:600]
+
+
+def untrue(clock, view, seen, loop, gone, now):
     """Why `correcto` is not true of this work, compared with what the machine measured, or '' (R5). `seen` is the
     measure of its progress, `loop` what it repeats and `gone` whether its processes are gone."""
-    clock, advanced = found['clock'], seen.get('advanced') or 0
-    if view['past']:
-        return (f'ha pasado su límite de {util.span(view["limit"])} y una respuesta no lo alarga: llévala a la nube, '
-                'párala y rehazla de otra forma, o registra una salida')
+    advanced, served = seen.get('advanced') or 0, view['mode'] == 'service'
+    if view['aside']:
+        return ''
+    if view['old']:
+        return (f'lleva {util.span(view["counted"])}, más de lo que se puede aprobar: llévala a la nube, párala y rehazla de '
+                'otra forma, o registra una salida')
     if loop:
         return loop
     if gone:
         return 'sus procesos ya no existen: lee su salida y relánzala o di que no hace falta'
-    reviewed = clock.get('reviewed')
-    if reviewed and advanced <= reviewed:
+    if not served and clock.get('reviewed') and advanced <= clock['reviewed']:
         return 'el programa no ha medido ningún avance desde la revisión anterior (actividad no es avance)'
-    if reviewed and view['mode'] != 'test' and (seen.get('solid') or 0) <= (clock.get('before') or start):
-        return ('desde hace dos revisiones solo hay palabras nuevas, sin un contador, un producto ni algo leído por '
-                'primera vez')
+    if view['past'] and (served or view['mode'] == 'test' or now - advanced > settings.TASK_REVIEW_MIN * 60):
+        return (f'ha pasado su límite de {util.span(view["limit"])} y una respuesta no lo alarga: llévala a la nube, '
+                'párala y rehazla de otra forma, o registra una salida')
     return ''

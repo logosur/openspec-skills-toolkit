@@ -1091,7 +1091,8 @@ From installation, whatever the check says, work at its limit SHALL be asked for
 before, where its time goes and whom it waits for, and at what hour it ends. It is a question, not a claim that it hangs. `correcto` SHALL need the three
 from its first limit on; work in a queue that moves may give its place instead of the hour, and for a service its hour is enough. The hour SHALL be later
 than now and at most `task_hard_limit_min` minutes after the answer, and never later than the one in which R16a tells of its age; for a service only
-this last limit applies. Giving a later hour than the one before is a fact that the supervisor SHALL be told, with the hours given. A test that runs
+this last limit applies. Giving a later hour than the one before is a fact that the supervisor SHALL be told, with the hours given. An hour given SHALL be
+the limit of the work from then on: a later one is told when the earlier one comes. A test that runs
 SHALL be asked at its own limit, and then at its hour.
 
 The supervisor SHALL be told only of these facts: no account was accepted in the grace; its hour passed and it goes on; a later hour was given; or,

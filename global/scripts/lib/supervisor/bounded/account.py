@@ -1,0 +1,146 @@
+"""The account that long work gives (R16d): what it produced, where its time goes and at what hour it ends. What the
+supervisor is told of it are facts, never that it hangs. It is kept in `acc`, inside the clock of the goal."""
+import time
+
+from .. import settings, util
+from . import exits
+from .limits import cap
+
+DECISIONS = ('justified', 'relieved', 'stopped')
+
+
+def clock_time(ts):
+    return time.strftime('%H:%M', time.localtime(ts))
+
+
+def hour(text, now):
+    """The next moment in which the wall says `text`, or None when that hour has passed or is not one."""
+    try:
+        parts = time.strptime(text.strip(), '%H:%M')
+    except (ValueError, AttributeError):
+        return None
+    day = time.localtime(now)
+    at = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, parts.tm_hour, parts.tm_min, 0, 0, 0, -1))
+    if at <= now - 12 * 3600:
+        at += 86400
+    return at if now < at <= now + 12 * 3600 else None
+
+
+def limit(view, now):
+    """{at: the moment in which the work got to the limit from which it accounts for itself, `last`: the latest hour it can
+    give} or None while it is below it."""
+    first = view['limit'] if view['mode'] == 'test' else max(cap(settings.TASK_HARD_LIMIT_MIN), view.get('given') or 0)
+    if view['aside'] or view['counted'] < first and not view.get('third'):
+        return None
+    grace = cap(settings.SERVICE_MAX_MIN - settings.TASK_MAX_MIN) if view['mode'] == 'service' else 0
+    last = now - view['counted'] + cap(settings.TASK_MAX_MIN + settings.TASK_REVIEW_GRACE_MIN) + grace
+    if view['mode'] != 'service':
+        last = min(last, now + cap(settings.TASK_HARD_LIMIT_MIN))
+    return {'at': now - max(0, view['counted'] - first), 'last': last}
+
+
+def owed(acc, view, now):
+    """Since when the work owes an account, or None."""
+    edge = limit(view, now)
+    if not edge:
+        return None
+    if acc.get('at', 0) < edge['at'] - 1 or acc.get('bare'):
+        return edge['at']                       # no account was accepted since it got there
+    passed = acc.get('until')
+    if passed and passed <= now:
+        return passed
+    again = acc['at'] + cap(settings.TASK_REVIEW_MIN)
+    return again if view['mode'] != 'test' and again <= now else None
+
+
+def refused(args, acc, view, now):
+    """Why the account of an answer is not one, or ''. What it gives is written in `acc`."""
+    edge = limit(view, now)
+    if not edge:
+        return ''
+    if view['mode'] != 'service':
+        for name, text in (('--produced', args.produced), ('--time-in', args.time_in)):
+            if not text or exits.vague(text):
+                return (f'pasa de su límite y falta {name}: di qué ha producido desde la revisión anterior (--produced), en '
+                        'qué se le va el tiempo y a quién espera (--time-in) y a qué hora acaba (--until HH:MM)')
+    until = None
+    if args.until:
+        until = hour(args.until, now)
+        if until is None:
+            return f'--until {args.until} no es una hora que esté por venir'
+        until = max(now + 60, min(until, edge['last']))
+    elif not (view['queued'] and view['moving'] and args.position):
+        return 'pasa de su límite y falta a qué hora acaba: --until HH:MM' + (
+            ', o su puesto en la cola: --position N' if view['queued'] and view['moving'] else '')
+    hours = acc.setdefault('hours', [])
+    if until and not any(abs(until - h['at']) < 60 for h in hours):
+        hours.append({'at': until})
+    del hours[:-6]
+    acc.update(at=now, until=until, place=args.position, bare=False,
+               said={'produced': util.clip(args.produced or '', 160), 'time_in': util.clip(args.time_in or '', 160)})
+    acc.pop('told', None)
+    return ''
+
+
+def reviewed(acc, measured):
+    """Count the reviews in a row in which the program measured nothing."""
+    acc['empty'] = 0 if measured else acc.get('empty', 0) + 1
+
+
+def facts(acc, view, now, missing=True):
+    """What the supervisor is to be told now, in words. Each hour is told once. With `missing`, also what the one rule
+    of the supervisor does not tell yet: no account in the grace, and two reviews with nothing."""
+    edge = limit(view, now)
+    if not edge:
+        return []
+    decided, every = acc.get('decided') or {}, cap(settings.TASK_REVIEW_MIN)
+    told, out = acc.get('told'), []
+    came = [h for h in acc.get('hours', []) if h['at'] <= now and not h.get('told')]
+    for h in came:
+        h['told'] = True
+    if decided.get('how') == 'justified':
+        if now < decided['until']:
+            return []
+        out.append(f'se dio por justificada hasta las {clock_time(decided["until"])} y sigue')
+        acc.pop('decided')
+    elif decided:
+        if now - decided['at'] < every:
+            return []
+        out.append({'relieved': 'se dio por relevada', 'stopped': 'se dio por parada'}[decided['how']]
+                   + f' a las {clock_time(decided["at"])} y sigue')
+        acc.pop('decided')
+    if came:
+        later = [h for h in acc['hours'] if h['at'] > now]
+        out.append(f'dijo que acababa a las {" y a las ".join(clock_time(h["at"]) for h in acc["hours"] if h["at"] <= now)} '
+                   'y sigue' + (f'; ahora dice las {clock_time(later[-1]["at"])}' if later else ''))
+    if missing and not out:
+        silent = acc.get('empty', 0) >= 2 and view['mode'] == 'other' and not (view['queued'] and view['moving'])
+        if silent and acc.get('silent') != acc.get('until', 0) and not acc.get('bare'):
+            acc['silent'] = acc.get('until', 0)
+            out.append('dos revisiones seguidas sin que el programa haya medido nada')
+        since = owed(acc, view, now)
+        due = since is not None and now - since >= cap(settings.TASK_REVIEW_GRACE_MIN)
+        again = told is None or now - told >= every
+        if view['queued'] and told is not None and not view['old']:
+            again = again and not view['moving'] and now >= view['still'] + cap(settings.TASK_HARD_LIMIT_MIN)
+        if view['queued'] and view['old'] and again:
+            out.append(f'lleva {util.span(view["counted"])} en cola')
+        elif due and again:
+            out.append('nadie ha dicho qué ha producido, en qué se le va el tiempo ni a qué hora acaba')
+    if out:
+        acc['told'] = now
+    return out
+
+
+def words(acc, seen):
+    """The account as the supervisor reads it."""
+    said, bits = acc.get('said'), []
+    if said and (said['produced'] or said['time_in']):
+        bits.append(f'según su sesión: ha producido «{said["produced"]}» y el tiempo se le va en «{said["time_in"]}»')
+    if acc.get('place'):
+        bits.append(f'puesto {acc["place"]} en la cola')
+    if seen.get('result'):
+        bits.append(f'último resultado a las {clock_time(seen["result"])}')
+    elif seen.get('advanced') and seen.get('lines'):
+        bits.append('lee y escribe, sin resultado todavía')
+    return '; '.join(bits)
