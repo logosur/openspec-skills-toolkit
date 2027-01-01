@@ -84,10 +84,11 @@ Not proved on this desktop: that what is on screen leaves when nobody is there a
 
 News is redrawn at most every five minutes (`group_interval_s`), so one that comes right after another waits that long.
 
-One hour after the installation, read on the real desktop at 14:34: nothing of the center in the tray, where the day before there were
-383 notices of these programs. There were 15 in all: four of before the installation, and eleven of other programs, among them three of
+One hour after the installation, read on the real desktop at 14:34: nothing of the center in the tray, where that same morning there
+were 383 notices of these programs. There were 15 in all: four of before the installation, and eleven of other programs, among them three of
 the desktop app about archived sessions (G-109). In that hour the center received nothing but the trials, so what it saves is counted
-from the first installation, 12:20: eight notices sent by these programs, two put on screen, none left.
+from the first installation, 12:20: eight notices sent by these programs, which on screen were one of the resumes and one of the notes,
+and none of them was left.
 
 ### 7.4 Compared with the order, by someone who did not write it
 
