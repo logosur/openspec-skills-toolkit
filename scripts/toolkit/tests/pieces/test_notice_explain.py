@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import shutil
+import tempfile
 import unittest
 import urllib.parse
 from unittest import mock
@@ -77,7 +79,7 @@ class Text(Base):
     def test_a_decision_without_options_can_be_put_right_or_left(self):
         item, = self.matters('a')
         self.assertEqual([o['label'] for o in explain.choices(item, self.cfg)], ['Look at it and put it right', 'Leave it as it is'])
-        self.assertEqual([(o['number'], o['command']) for o in explain.facts([item], self.cfg)[0]['options']], [(1, False), (2, False)])
+        self.assertEqual([(o['number'], o['command']) for o in explain.facts([item], self.cfg)[0]['options']], [(1, False), (2, True)])
         self.assertIn('\n1. Look at it and put it right: ', explain.draft([item], self.cfg))
         self.assertIn("resolve -- 'KEY'", explain.prompt([item], self.cfg))
         self.assertEqual(explain.choices({**item, 'needs': ''}, self.cfg), [], 'news asks for nothing')
@@ -212,6 +214,17 @@ class Session(Base):
         self.assertEqual(self.read('opened'), '')
         self.assertNotIn('--resume', self.read('late'))
         self.assertEqual([bool(s.get('archived_at')) for s in self.explain.recorded()], [True], 'it is not left to be archived')
+
+    def test_a_rehearsal_neither_prepares_nor_opens_with_the_programs_of_the_machine(self):
+        outside = tempfile.mkdtemp(prefix='machine-')
+        self.addCleanup(shutil.rmtree, outside, True)
+        for name in ('claude', 'xdg-open'):
+            os.rename(os.path.join(self.bin, name), os.path.join(outside, name))
+        os.environ['PATH'] = f'{self.bin}:{outside}:/bin'
+        self.assertFalse(self.explain.open(self.matters('a')))
+        self.assertEqual((self.read('args'), self.read('opened'), self.explain.recorded()), ('', '', []))
+        with mock.patch.object(explain.commands.notice_client, 'rehearsal', return_value=False):
+            self.assertTrue(self.explain.open(self.matters('a')), 'the machine at work opens it')
 
     def test_nothing_can_be_opened(self):
         os.unlink(os.path.join(self.bin, 'claude'))

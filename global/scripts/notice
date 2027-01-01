@@ -184,6 +184,11 @@ def cmd_choose(args, store):
     if not 1 <= args.number <= len(options):
         fail(f'{args.key} has {len(options)} options')
     option = options[args.number - 1]
+    if option.get('leaves'):
+        store.mark({args.key: item['changed_at']}, seen_at=item['seen_at'] or store.clock(), left_at=store.clock())
+        store.wake()
+        print(f"Option {args.number} applied: {option['label']}. Nothing was touched, and the notice stays quiet until something in it changes.")
+        return 0
     argv = commands.allowed(option['argv'], store.cfg['commands']) if option.get('argv') else None
     if not argv:
         print(f"Option {args.number} ({option['label']}) has no command: it is done by hand.")

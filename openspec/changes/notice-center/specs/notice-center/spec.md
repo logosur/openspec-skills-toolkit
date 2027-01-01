@@ -208,9 +208,17 @@ account change or by the revival task.
 - **WHEN** the last matter of a session is resolved and nobody uses it for 10 minutes
 - **THEN** the session is listed as finished until `notice sessions --archived` names it
 
+#### Scenario: Left as it is
+- **WHEN** the developer chooses there to leave the last matter as it is and nobody uses the session for 10 minutes
+- **THEN** it is listed as finished, and the matter is told again only if it changes
+
 #### Scenario: Settled while it is being read
 - **WHEN** the last matter of a session is resolved and the developer has written in it in the last 10 minutes
 - **THEN** it is not listed as finished yet
+
+#### Scenario: Sent from a draft
+- **WHEN** a session sent from a draft is quiet for 30 minutes and no decision is left in the list
+- **THEN** it is listed as finished
 
 #### Scenario: Forgotten
 - **WHEN** 24 hours pass with its matters open
@@ -266,6 +274,10 @@ A command SHALL be stored only if script, subcommand and options are in the conf
 - **GIVEN** a program with another home, with a store of its own or inside a test, started with or without the address of the real desktop
 - **WHEN** it notifies, by the center, the client without it or the stand-in
 - **THEN** nothing reaches the real desktop
+
+#### Scenario: A rehearsal that presses
+- **WHEN** a rehearsal opens the explanation of a matter
+- **THEN** no session is prepared nor opened with the programs of the machine
 
 #### Scenario: Module not installed
 - **WHEN** a piece notifies in an installation without the module

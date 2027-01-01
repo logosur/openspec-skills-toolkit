@@ -181,17 +181,17 @@ class Store:
 
     def _merge(self, old, fresh, now):
         born = {'first_at': now, 'last_at': now, 'changed_at': now, 'life_from': now, 'count': 1,
-                'shown_at': None, 'seen_at': None, 'ended_at': None}
+                'shown_at': None, 'seen_at': None, 'left_at': None, 'ended_at': None}
         if old is None:
             return {**born, **fresh}
         worse = (old.get('state') != fresh['state'] or (fresh['needs'] and not old.get('needs'))
                  or SEVERITIES.index(fresh['severity']) > SEVERITIES.index(old.get('severity', 'normal')))
-        marks = {k: old.get(k) for k in ('shown_at', 'seen_at')}
+        marks = {k: old.get(k) for k in ('shown_at', 'seen_at', 'left_at')}
         if is_open(old, now):
             item = {**born, **marks, **{k: old[k] for k in ('first_at', 'changed_at', 'life_from') if k in old},
                     'count': old.get('count', 1) + 1, **fresh}
             if worse:
-                item.update(changed_at=now, life_from=now, shown_at=None, seen_at=None)
+                item.update(changed_at=now, life_from=now, shown_at=None, seen_at=None, left_at=None)
             return item
         item = {**born, **fresh}
         if not worse:
@@ -232,8 +232,8 @@ class Store:
         return [i['key'] for i in done]
 
     def mark(self, keys, **marks):
-        """Set `shown_at` or `seen_at`. Not a post: the revision stays. With {key: `changed_at`}, what has changed since is
-        another situation, which nobody has seen."""
+        """Set `shown_at`, `seen_at` or `left_at` (the developer leaves it as it is). Not a post: the revision stays. With
+        {key: `changed_at`}, what has changed since is another situation, which nobody has seen."""
         versions = keys if isinstance(keys, dict) else {}
         with self.locked():
             for key in keys:

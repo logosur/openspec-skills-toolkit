@@ -106,6 +106,9 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-87 | medium | One that waited for an answer spent its first hour only in the list | `what_was_tried` | HYDRATED | D12; `test_notice_senders.Supervision` |
 | G-88 | medium | The temporary session was told to archive itself, and the app asked for permission | `explain.RULES`, `listing` | HYDRATED | D8, the scheduled task, after 10 quiet minutes; `test_notice_explain.Session` |
 | G-89 | low | A project without questions session took the screen with nothing to decide | `cmd_watchdog` | HYDRATED | D12, `low`; `test_notice_senders` |
+| G-90 | medium | A session sent from a draft stayed a day with nothing left to decide | `listing` | HYDRATED | D8, 30 quiet minutes; `test_notice_cli.Sessions` |
+| G-91 | medium | A rehearsal could open a session in the real app | `commands.may_open` | HYDRATED | D10; `test_notice_explain.Session` |
+| G-92 | medium | Leaving a matter as it is was recorded nowhere, so its session stayed a day | `choose` | HYDRATED | D8; `test_notice_cli.Choose`, `Sessions` |
 
 ## Confirmation
 
@@ -118,7 +121,7 @@ correction and a test; those tests stay in the suite. In a second reading, the s
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
-to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-89 from
+to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-92 from
 comparing what is installed with the order of the developer.
 
 ## Pending count
@@ -126,7 +129,7 @@ comparing what is installed with the order of the developer.
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 89 |
+| HYDRATED | 92 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

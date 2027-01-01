@@ -16,7 +16,7 @@ import urllib.parse
 import uuid
 
 from notices import commands, settings
-from notices.store import clean, is_open
+from notices.store import clean, is_decision, is_open
 
 FILE = 'sessions.json'
 OPEN_S = 20
@@ -24,6 +24,7 @@ DRAFT_MAX = 4000
 HEAD = 4096     # the app writes the folder of a session at the start of its record
 MARK = 'notice-data'
 QUIET_S = 600   # a conversation whose matters are settled is left alone while somebody uses it
+DRAFT_QUIET_S = 1800    # one sent from a draft does not say its matters: this, once there is no decision left at all
 KEEP = 50
 NOTICE = '~/.claude/scripts/notice'
 
@@ -65,8 +66,13 @@ def version(item) -> str:
 
 def choices(item, cfg) -> list[dict]:
     """What can be chosen about a matter. A decision whose sender offers nothing can always be put right or left."""
-    return item.get('options') or [{'label': settings.say(cfg, name), 'effect': settings.say(cfg, f'{name}_effect')}
+    return item.get('options') or [{'label': settings.say(cfg, name), 'effect': settings.say(cfg, f'{name}_effect'), 'leaves': name == 'leave'}
                                    for name in ('mend', 'leave') if item['needs']]
+
+
+def applies(option) -> bool:
+    """Whether `notice choose` does it, or the session by its own means."""
+    return bool(option.get('argv') or option.get('leaves'))
 
 
 def facts(items, cfg) -> list[dict]:
@@ -74,7 +80,7 @@ def facts(items, cfg) -> list[dict]:
     return [{'key': i['key'], 'version': version(i), 'title': i['title'], 'text': i['text'], 'detail': i.get('detail', ''), 'needs': i['needs'],
              'severity': i['severity'], 'project': i.get('project', ''), 'since': time.strftime('%F %H:%M', time.localtime(i['first_at'])),
              'times': i['count'],
-             'options': [{'number': n, 'label': o['label'], 'effect': o.get('effect', ''), 'command': bool(o.get('argv'))}
+             'options': [{'number': n, 'label': o['label'], 'effect': o.get('effect', ''), 'command': applies(o)}
                          for n, o in enumerate(choices(i, cfg), 1)]} for i in items]
 
 
@@ -95,7 +101,7 @@ def draft(items, cfg) -> str:
     for item in items:
         lines = [f"## {item['title']}", item['text'], item.get('detail', '')]
         lines += [f"{n}. {o['label']}" + (f": {o['effect']}" if o.get('effect') else '')
-                  + (f" [{item['key']} {n} {version(item)}]" if o.get('argv') else '')
+                  + (f" [{item['key']} {n} {version(item)}]" if applies(o) else '')
                   for n, o in enumerate(choices(item, cfg), 1)]
         parts.append('\n'.join(line for line in lines if line))
     return (settings.say(cfg, 'draft') + '\n' + DRAFT_RULES.format(mark=MARK, notice=NOTICE)
@@ -138,7 +144,8 @@ class Explanations:
 
     def _claude(self):
         path = os.pathsep.join([os.environ.get('PATH', ''), os.path.expanduser('~/.local/bin'), '/usr/local/bin', '/usr/bin'])
-        return shutil.which(os.path.expanduser(self.cfg['claude']), path=path)
+        binary = shutil.which(os.path.expanduser(self.cfg['claude']), path=path)
+        return binary if commands.may_open(binary) else None
 
     def _prepare(self, items):
         binary = self._claude()
@@ -174,7 +181,7 @@ class Explanations:
         os.makedirs(self.cfg['session_dir'], mode=0o700, exist_ok=True)
         query = urllib.parse.urlencode({'folder': self.cfg['session_dir'], 'q': draft(items, self.cfg)}, quote_via=urllib.parse.quote)
         opener = shutil.which('xdg-open')
-        return bool(opener) and commands.run(commands.scoped([opener, 'claude://code/new?' + query]), OPEN_S,
+        return commands.may_open(opener) and commands.run(commands.scoped([opener, 'claude://code/new?' + query]), OPEN_S,
                                              env=commands.clean_env(commands.session_env()))[0] == 0
 
     # the sessions and their end
@@ -211,7 +218,7 @@ class Explanations:
     def listing(self) -> list[dict]:
         """Every session that is not archived: its id, the one of the app if it has it, when it opened and if it finished."""
         now, keep = self.store.clock(), self.cfg['session_keep_h'] * 3600
-        alive = {i['key'] for i in self.store.all() if is_open(i, now)}
+        alive = {i['key']: is_decision(i) for i in self.store.all() if is_open(i, now) and not i.get('left_at')}
         records = {r.get('cliSessionId'): r for r in self._of_the_app()}
         rows = []
         for s in self.recorded():
@@ -226,7 +233,8 @@ class Explanations:
         for cli, record in records.items():
             if not record.get('isArchived') and cli not in gone and record['sessionId'] not in gone:
                 last = _used_at(record)
-                rows.append({'id': cli or '', 'app': record['sessionId'], 'opened_at': last, 'finished': now - last >= keep})
+                rows.append({'id': cli or '', 'app': record['sessionId'], 'opened_at': last,
+                             'finished': now - last >= (keep if any(alive.values()) else min(DRAFT_QUIET_S, keep))})
         return rows
 
     def finished(self) -> list[dict]:

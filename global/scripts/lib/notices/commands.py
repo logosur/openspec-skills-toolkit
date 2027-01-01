@@ -7,10 +7,12 @@ script, never the path that was given.
 from __future__ import annotations
 
 import os
+import pwd
 import shutil
 import subprocess
 
 import notice_client
+from notices import settings
 
 CHECK_S, ACTION_S = 10, 120
 HOLDS, OVER, UNKNOWN = 'holds', 'over', 'unknown'
@@ -58,6 +60,16 @@ def check(item, cfg) -> str:
         return UNKNOWN
     code, out = run(argv, CHECK_S)
     return UNKNOWN if 'Traceback (most recent call last)' in out else {0: HOLDS, 1: OVER}.get(code, UNKNOWN)
+
+
+def may_open(program) -> bool:
+    """A trial opens nothing in the real app: only a stand-in of its own folder may be started to prepare or open a session."""
+    if not program or not notice_client.rehearsal():
+        return bool(program)
+    own = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    machine = {own, os.path.join(own, '.claude', 'state', 'notices')}
+    return any(os.path.realpath(program).startswith(folder + os.sep)
+               for folder in {os.path.realpath(os.path.expanduser('~')), os.path.realpath(settings.state_dir())} - machine)
 
 
 def session_env() -> dict:

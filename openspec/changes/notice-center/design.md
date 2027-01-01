@@ -198,7 +198,8 @@ restart of the service.
 
 One section for each matter, in the order of the notice: what happens, why it is for the developer, numbered options with
 what each one causes, and what happens if nothing is done. A decision whose sender gives no option has two, the same for
-every sender: that this session looks at it and puts it right, asking there for what needs permission, and to leave it. So
+every sender: that this session looks at it and puts it right, asking there for what needs permission, and to leave it. `choose`
+applies the second: the matter stays open and quiet until it changes, and its session has nothing left to wait for. So
 there is always something to choose, also for the plain text of a script of somebody else. The data goes inside a delimited block declared as data.
 
 The same text has the standing instructions for the conversation that follows. To apply a choice, the session runs
@@ -211,8 +212,9 @@ version that was explained, `choose` says so, with what it says now, and runs no
 the app gives it, and asks the developer there for what needs one. When nothing is left it says so; it does not archive itself.
 
 - **Who answers for it:** the service, which records each session it opened (identifier, matters, states, time).
-- **When it ends:** when its matters are resolved and nobody has used it for 10 minutes, so it does not close on who is still
-  reading or writing in it; or `session_keep_h` (24) hours after its last use.
+- **When it ends:** when its matters are resolved, or left as they are by the developer, and nobody has used it for 10 minutes, so it does not close on who is still
+  reading or writing in it; or `session_keep_h` (24) hours after its last use: the decision stays in the list and its notice
+  prepares another one. One sent from a draft does not say its matters: it ends after 30 quiet minutes once no decision is left.
 - **Who archives it:** the scheduled task of the app that already archives its own earlier runs, every 15 minutes, without
   asking; archiving itself would put a request for permission in front of the developer. That task
   (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`. Only the app can archive, and the service never writes in the files of the app: it
@@ -262,7 +264,8 @@ ask the center again.
 test is a trial, and nothing it says is for the developer. `notice_client.desktop_env` gives the address of the real bus only
 to the machine at work, also when a timer started without it, and to a trial an address that does not exist: without one the
 libraries find the real bus alone. Every way out uses it: the client, the center, the way round without the service, the
-stand-in and `account-switch`. A trial that wants a bus of its own names it in `$NOTICES_BUS`. An older program that calls
+stand-in and `account-switch`. A trial that wants a bus of its own names it in `$NOTICES_BUS`. It opens nothing in the app either: it prepares and opens
+only with stand-ins that are in its own folder. An older program that calls
 `/usr/bin/notify-send` by its path does not pass through here.
 
 ### D11. The stand-in

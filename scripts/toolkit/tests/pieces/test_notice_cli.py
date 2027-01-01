@@ -213,9 +213,19 @@ class Choose(Base):
 
     def test_what_is_offered_without_a_sender_s_option_is_done_by_hand(self):
         self.notice('post', 'bare', 'T', 'X', '--needs', 'hand:tried')
-        for n in ('1', '2'):
-            self.assertIn('by hand', self.notice('choose', 'bare', n, code=1).stdout)
-        self.assertIn('bare', self.listed())
+        self.assertIn('by hand', self.notice('choose', 'bare', '1', code=1).stdout)
+        self.assertIsNone(self.listed()['bare']['left_at'])
+
+    def test_what_he_leaves_as_it_is_stays_quiet_until_it_changes(self):
+        post = ('post', 'bare', 'T', 'X', '--needs', 'hand:tried', '--state')
+        self.notice(*post, 'a')
+        self.assertIn('applied', self.notice('choose', 'bare', '2').stdout)
+        self.notice(*post, 'a')
+        item = self.listed()['bare']
+        self.assertTrue(item['left_at'] and item['seen_at'], item)
+        self.notice(*post, 'b')
+        item = self.listed()['bare']
+        self.assertEqual((item['left_at'], item['seen_at']), (None, None), 'it changed: it is told again')
 
     def test_too_late(self):
         self.notice('resolve', 'd')
@@ -269,6 +279,12 @@ class Sessions(Base):
         self.assertEqual(self.rows('--finished'), {'local_a', 'done', 'local_b'})
         self.notice('resolve', 'd')
         self.assertIn('one', self.rows('--finished'))
+        self.assertIn('local_c', self.rows('--finished'), 'a draft does not say its matters, but there is no decision left')
+
+    def test_one_whose_decision_he_has_taken_is_finished_and_one_that_waits_for_it_is_not(self):
+        self.assertNotIn('one', self.rows('--finished'))
+        self.notice('choose', 'd', '2')
+        self.assertIn('one', self.rows('--finished'), 'he left it as it is')
 
     def test_once_archived_it_is_not_listed_again(self):
         for ident in ('local_a', 'done', 'local_b'):
