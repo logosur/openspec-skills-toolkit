@@ -8,7 +8,8 @@ import os
 from scripts.toolkit.tests.pieces import test_account_switch_hard_cases as hard
 from scripts.toolkit.tests.pieces import test_cross_project_message_gate as gate
 
-BAD = (None, 'local_x', 7, ['local_x'])
+BAD = (None, 'local_x', 7, ['local_x'], {}, {'sessionId': 'local_x'}, {'sessionId': None, 'cliSessionId': 'x'})
+LEFT_OUT = 'Entradas del registro que no dicen de qué sesión son'
 LISTS = ('sessions', 'woken', 'found_late')
 
 
@@ -79,8 +80,20 @@ class Program(hard.World):
                 with self.subTest(where, lists=lists):
                     whole = self.event()
                     self.write(**{name: places(whole.get(name) or [])[where] for name in lists})
-                    self.assertEqual(right, self.everything())
+                    found = self.everything()
+                    code, said = found['status']
+                    self.assertIn(f'{LEFT_OUT}, y que se dejan fuera: {len(BAD) * len(lists)}\n', said)
+                    found['status'] = (code, ''.join(line for line in said.splitlines(True) if LEFT_OUT not in line))
+                    self.assertEqual(right, found)
                     self.write(**{name: whole.get(name) for name in LISTS})
+
+    def test_how_many_were_left_out_is_still_known_when_it_is_written_again(self):
+        self.start(workers=1)
+        self.claim()
+        self.write(sessions=[*BAD, *self.event()['sessions']])
+        for _ in range(2):
+            self.mod.save(self.mod.EVENT, self.mod.load(self.mod.EVENT, None))
+            self.assertEqual((1, len(BAD)), (len(self.event()['sessions']), self.event()['left_out']))
 
     def test_with_only_bad_rows_the_record_is_damaged(self):
         """It does not pass for a switch with nobody to bring back: that would close it, and nobody would be told."""

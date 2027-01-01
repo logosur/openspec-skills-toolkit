@@ -5,6 +5,7 @@ The list is the one `detect` makes; every send is judged by the real message gat
 """
 import json
 import os
+import subprocess
 import time
 import unittest
 from unittest import mock
@@ -445,6 +446,13 @@ class TwoNoticesAtMost(Recent):
         self.make(0, supervisor, [call(NOW - 300), result(NOW - 290)])
         self.switch()
 
+    def supervisor_of(self, checkout):
+        """The lock of a live supervisor of this repository."""
+        subprocess.run(['git', '-C', checkout, 'init', '-q'], check=True)
+        with open(os.path.join(self.dirs['locks'], 'locks', 'hers.json'), 'w') as fh:
+            json.dump({'key': 'hers', 'project': 'hers', 'session_id': 'local_hers', 'checkout': checkout,
+                       'heartbeat': hard.iso(self.now)}, fh)
+
     def row(self):
         (row,) = self.event()['sessions'] + self.event().get('woken', [])
         return row
@@ -482,9 +490,7 @@ class TwoNoticesAtMost(Recent):
                 self.one(False)
                 cwd = self.row()['cwd']
                 if supervised:
-                    checkout = cwd if supervised == 'its project' else os.path.join(self.tmp, 'elsewhere')
-                    with open(os.path.join(self.dirs['locks'], 'locks', 'hers.json'), 'w') as fh:
-                        json.dump({'key': 'hers', 'project': 'hers', 'session_id': 'local_hers', 'checkout': checkout}, fh)
+                    self.supervisor_of(cwd if supervised == 'its project' else self.project('elsewhere'))
                 self.app = TAKEN
                 self.whole(until=40 * MIN)
                 self.notes.clear()
@@ -629,7 +635,7 @@ class RunningAtTheSwitch(Recent):
         for lines in ((), ((NOW - 30 * MIN,),)):
             for supervised in (False, True):
                 with self.subTest(lines=lines, supervised=supervised), \
-                        mock.patch.object(self.mod, 'supervised', lambda cwd: supervised):
+                        mock.patch.object(self.mod, 'left_to_her', lambda event, s: supervised):
                     self.assertEqual([], self.sent(old, *lines))
                     self.assertEqual([sid(0)], self.named(), 'its supervisor hears of it')
                     found = self.mod.audit_resumed(self.event())
@@ -712,14 +718,21 @@ class RunningAtTheSwitch(Recent):
         self.assertEqual([], self.sent([call(NOW - 20), result(NOW - 3), call(NOW + 30)]), 'a dead process writes no longer')
 
     def test_a_supervisor_asleep_or_archived_looks_after_nothing(self):
-        """`CUT <id> switch` would reach nobody: the audit names what was found late to the owner."""
-        lock = {'checkout': self.tmp, 'session_id': sid(7)}
-        with mock.patch.object(self.mod, 'supervisor_locks', lambda: [lock]):
-            for alone in (False, True):
-                with mock.patch.object(self.mod, 'leave_alone', lambda s, cwd=None: alone and s == sid(7)):
-                    self.assertEqual(not alone, self.mod.supervised(self.tmp))
-        with mock.patch.object(self.mod, 'supervisor_locks', list):
-            self.assertFalse(self.mod.supervised(self.tmp))
+        """Whoever may be told, only what its watcher says counts (`hers_to_hear`), and it has to be one that runs."""
+        from supervisor import interrupted
+        cut = {'id': sid(0), 'reason': 'switch', 'since': NOW, 'text': ''}
+        lock = {'checkout': self.tmp, 'session_id': sid(7), 'heartbeat': hard.iso(self.now)}
+        cases = (('alive', lock, None, True), ('not its own', lock, 'hers', False), ('asleep or archived', lock, 'alone', False),
+                 ('in pause', lock, 'paused', False), ('dead for days', dict(lock, heartbeat=hard.iso(self.now - 2 * 86400)), None, False))
+        for name, owner, why, expected in cases:
+            with self.subTest(name), mock.patch.object(self.mod, 'supervisor_locks', lambda: [owner]), \
+                    mock.patch.object(self.mod, 'cuts_to_tell', lambda event: [cut]), \
+                    mock.patch.object(interrupted, 'hers_to_hear', lambda *a: set() if why == 'hers' else {sid(0)}), \
+                    mock.patch.object(self.mod, 'paused_project', lambda cwd: why == 'paused'), \
+                    mock.patch.object(self.mod, 'leave_alone', lambda s, cwd=None: why == 'alone' and s == sid(7)):
+                event = {'id': 'sw1', 'at': NOW}
+                self.mod.look_at_hers(event)
+                self.assertEqual(expected, self.mod.left_to_her(event, {'sessionId': sid(0)}))
 
 
 if __name__ == '__main__':

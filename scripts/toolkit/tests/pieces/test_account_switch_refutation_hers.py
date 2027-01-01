@@ -84,6 +84,100 @@ class WhoHears(recent.Recent):
         self.unanswered()
         self.assertEqual((0, [f'CUT {sid(0)} switch']), self.heard(owner))
 
+    def look(self, minutes):
+        """The watchdog looks then: how many notices have named it up to now."""
+        self.clock(NOW + minutes * MIN)
+        with mock.patch.object(self.mod, 'catch_up', lambda: None):
+            self.mod.supervisors_notice()
+        return sum(sid(0) in str(n) for n in self.notes)
+
+    def test_a_live_supervisor_whose_watcher_never_says_it(self):
+        """Her line is due and does not come: he waits for it `HERS_WAIT` from the first look, and is told once."""
+        cwd = self.repo(self.cut())
+        owner = self.lock(cwd)
+        self.unanswered()
+        self.assertEqual([0, 0, 1, 1, 1], [self.look(at) for at in (50, 60, 70, 80, 24 * 60)])
+        self.assertEqual([f'CUT {sid(0)} switch'], self.she_hears(owner), 'and she still hears')
+        self.assertEqual(1, self.look(24 * 60 + 10))
+        self.assertIn('decide la supervisora', str(self.mod.audit_resumed(self.event())))
+
+    def test_once_she_has_heard_he_is_never_told(self):
+        """Not even when her lock is gone, or when the record of what she was told forgets it, two days later."""
+        cwd = self.repo(self.cut())
+        owner = self.lock(cwd)
+        self.unanswered()
+        self.clock(NOW + 45 * MIN)
+        self.assertEqual([f'CUT {sid(0)} switch'], self.she_hears(owner))
+        os.remove(os.path.join(self.dirs['locks'], 'locks', 'hers.json'))
+        self.assertEqual(0, self.look(50))
+        shutil.rmtree(os.path.join(self.dirs['locks'], 'cuts'))
+        self.assertEqual([0, 0], [self.look(at) for at in (60, 3 * 24 * 60)])
+
+    def cut_by_the_limit(self):
+        """The limit stopped it before the switch, and neither notice arrived: her watcher calls it `limit`."""
+        cwd = self.repo(self.cut())
+        self.say(cli(0), NOW - 280, limit=True)
+        owner = self.lock(cwd)
+        with mock.patch.object(self, 'only_land', lambda s: None):
+            self.unanswered()
+        return owner
+
+    def test_the_line_of_another_reason_is_hers_too(self):
+        os.environ['SUPERVISOR_USAGE'] = 'yes'
+        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+        owner = self.cut_by_the_limit()
+        self.assertEqual(0, self.look(50), 'her line is due')
+        self.assertEqual([f'CUT {sid(0)} limit'], self.she_hears(owner))
+        self.assertEqual([0, 0], [self.look(at) for at in (80, 24 * 60)])
+
+    def test_the_line_of_another_reason_that_does_not_come(self):
+        os.environ['SUPERVISOR_USAGE'] = 'yes'
+        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+        self.cut_by_the_limit()
+        self.assertEqual([0, 0, 1, 1], [self.look(at) for at in (50, 60, 70, 80)])
+
+    def test_a_line_of_before_the_switch_says_nothing_of_it(self):
+        """It is not given again, so she hears nothing: he does, at once."""
+        os.environ['SUPERVISOR_USAGE'] = 'yes'
+        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+        owner = self.cut_by_the_limit()
+        self.clock(NOW - 60)
+        self.assertEqual([f'CUT {sid(0)} limit'], self.she_hears(owner))
+        self.assertEqual([1, 1], [self.look(at) for at in (50, 80)])
+        self.assertEqual([], self.she_hears(owner))
+
+    def hold(self, until):
+        from supervisor import closable
+        path = closable.holds_path('hers')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            json.dump({sid(0): {'reason': 'later', 'until': iso(until), 'until_epoch': until}}, fh)
+
+    def test_one_she_has_parked(self):
+        """Nobody tells him while it lasts. Then her line is due, and he waits for it as for any other."""
+        cwd = self.repo(self.cut())
+        self.lock(cwd)
+        self.unanswered()
+        self.hold(NOW + 5 * HOUR)
+        self.assertEqual([0, 0, 0], [self.look(at) for at in (50, 80, 290)])
+        self.assertEqual([0, 0, 1, 1], [self.look(at) for at in (301, 311, 321, 400)])
+
+    def test_one_parked_by_a_supervisor_that_is_gone(self):
+        cwd = self.repo(self.cut())
+        self.lock(cwd)
+        self.unanswered()
+        self.hold(NOW + 5 * HOUR)
+        self.assertEqual(0, self.look(50))
+        os.remove(os.path.join(self.dirs['locks'], 'locks', 'hers.json'))
+        self.assertEqual([1, 1], [self.look(at) for at in (60, 70)])
+
+    def test_a_hold_that_had_run_out(self):
+        cwd = self.repo(self.cut())
+        self.lock(cwd)
+        self.unanswered()
+        self.hold(NOW + 30 * MIN)
+        self.assertEqual([0, 0, 1], [self.look(at) for at in (50, 60, 70)])
+
     def test_none_he_hears_once(self):
         self.cut()
         self.unanswered()
@@ -104,7 +198,6 @@ class WhoHears(recent.Recent):
         notes, line = self.he_hears()
         self.assertTrue(notes or line or 'local_hers' in str(self.notes), f'nobody hears of it, nor of her: {self.notes}')
 
-    @unittest.expectedFailure  # df2b9529: nobody hears; 1e680241 told him
     def test_a_paused_project_somebody_hears(self):
         """He may order work in a session of a paused project, and the switch brings that one back."""
         cwd = self.repo(self.cut())
@@ -124,7 +217,6 @@ class WhoHears(recent.Recent):
         self.clock(NOW + 20 * HOUR)
         self.assertEqual([f'CUT {sid(0)} switch'], self.she_hears(owner))
 
-    @unittest.expectedFailure  # df2b9529: nobody hears; 1e680241 told him
     def test_a_questions_session_somebody_hears(self):
         """It is a helper of hers: her census leaves it out (`closing.is_helper_row`)."""
         cwd = self.repo(self.cut(title='Preguntas de la supervisión de p-' + cli(0)))
@@ -133,7 +225,6 @@ class WhoHears(recent.Recent):
         notes, hers = self.heard(owner)
         self.assertTrue(notes or hers, 'nobody hears of it')
 
-    @unittest.expectedFailure  # df2b9529: nobody hears; 1e680241 told him
     def test_a_worktree_that_is_gone_somebody_hears(self):
         main = self.repo(self.project('big'))
         tree = os.path.join(main, '.claude', 'worktrees', 'w1')
@@ -154,7 +245,6 @@ class WhoHears(recent.Recent):
         self.unanswered()
         self.assertEqual((0, [f'CUT {sid(0)} switch']), self.heard(owner))
 
-    @unittest.expectedFailure  # df2b9529: nobody hears; 1e680241 told him
     def test_the_supervisor_of_another_scope_of_the_repository(self):
         """Only one part of the repository has a supervisor, and the session is of the other: her census leaves it out."""
         main = self.repo(self.project('big'))
@@ -206,7 +296,6 @@ class BadEntries(recent.Recent):
             with self.subTest(json.dumps(bad)):
                 self.with_bad([bad])
 
-    @unittest.expectedFailure  # KeyError in `claim`, as in 1e680241
     def test_an_object_without_its_ids(self):
         for bad in NO_IDS:
             self.with_bad([bad])

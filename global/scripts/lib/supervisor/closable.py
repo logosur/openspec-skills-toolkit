@@ -59,7 +59,7 @@ def read_holds(key, now=None, expired=False):
 HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding it again counts as a renewal
 
 
-def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
+def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None, by_switch=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
     A candidate is any non-archived app session (census.is_app_session) except the lock owner and its questions
@@ -74,7 +74,9 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     its idle time, and a hold does not park it (entry `verdict`: when it said so).
 
     `budget_s` bounds the time classifying the waits of all the sessions may take (a Stop hook passes one): past it a
-    session with commands running counts as working, never as stuck, so it is not closed on a guess (review m5)."""
+    session with commands running counts as working, never as stuck, so it is not closed on a guess (review m5).
+
+    `by_switch`: what account-switch says it cut, when it is account-switch that asks (`interrupted.hers_to_hear`)."""
     now = time.time() if now is None else now
     rows = census.collect_sessions(project, False, {}) if rows is None else rows
     kids = census.children_map() if kids is None else kids
@@ -97,7 +99,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             scan.update(snap=snap, env=waits.Env(snap, now, budget_s=budget_s))
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
-    by_switch = providers.switch_cuts()
+    by_switch = providers.switch_cuts() if by_switch is None else by_switch
     for r in rows:
         if (not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
                 or closing.is_other_supervision_row(r, other)):
