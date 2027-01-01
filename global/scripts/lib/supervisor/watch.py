@@ -8,7 +8,7 @@ import time
 import traceback
 
 from . import (
-    actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
+    accounting, actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
@@ -865,7 +865,7 @@ def wait_events(args):
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
-        line = skill_line() or watcher_rearm_line()
+        line = skill_line() or watcher_rearm_line() or accounting.line(args.owner)
         if line:
             emit(line)
             return 0
