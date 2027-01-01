@@ -39,7 +39,16 @@ tener que reanudarlas una a una.
   para siempre. `account-switch` la anota como «remote» y le envía un aviso corto que solo pide contestar con una
   palabra; ese turno basta. Solo si la app lo volvería a activar, nunca a las que recupera su supervisora, y con
   admisión: las más recientes, 6 por cambio, 2 cada 2 min si `heavy-job memory` lo permite (`remote-next`).
-  Las demás quedan aplazadas con su motivo, y eso no es una diferencia.
+  Tiene que volver a **todas** las abiertas que lo tenían, también a las ya reanudadas: `account-switch remote-check` las
+  lista sin cupo hasta que constan activadas y dice en cuáles usar el interruptor de la app, que no les gasta un turno. El
+  cambio no termina mientras falte una (`give_up_min`, 60 min); después se le avisa a él una vez, por su nombre. Los
+  proyectos en pausa y las sesiones auxiliares desactivadas quedan fuera, y se dice cuántas son: nunca «todas» si falta
+  alguna. Una tarea programada no usa el interruptor (la app le pediría
+  permiso a él): se le encarga a cada sesión en Bypass permissions que arranca mientras falte alguna.
+- **El cupo es el de la cuenta nueva:** el CLI tarda un poco en llegar a ella. Hasta entonces no se cree su plan ni su uso, y cada
+  `mine`, `remote-next` o rescate lo calcula otra vez. Con MINE, `remote-next` avisa de que ya sale una parada: va primero.
+- **Supervisoras que siguen paradas:** a los 30 min sin que vuelva ninguna (`supervisors_late_min`), `status`, `audit` y el watchdog
+  nombran cada una con lo que la retiene, y a él se le avisa una vez.
 - **Admisión por cupo** (2026-12-13, orden «Sí, cámbiala»): antes de listar o reanudar sesiones, `account-switch`
   comprueba el plan y el uso de 5 h de la cuenta de destino (`resume_admission`). En planes de cupo bajo (como Pro, o
   sin lectura de uso) abre olas de como mucho 2 sesiones cada 10 min (supervisoras primero) y detiene olas nuevas al
@@ -62,6 +71,10 @@ tener que reanudarlas una a una.
   alguna, como con la memoria. Cuando él aprueba, la fila sale en `mine` o la entrega la tarea de reanimación; el envío lo
   vuelve a comprobar `cross-project-message-gate`, que gasta la aprobación una sola vez. Si dos motivos se aplican a una
   fila, cada aviso dice el suyo.
+  Con `after_switch_supervisors` (apagada por defecto; `status` y `audit` avisan mientras lo esté) las supervisoras vuelven sin
+  esa pregunta, de dos en dos cada 10 min en cualquier plan, tengan el hilo que tengan. Por encima quedan su «no», que vale hasta
+  que él diga otra cosa, y su orden de dejar una dormida (`asleep` en `supervision.json` del proyecto). Las demás siguen preguntando.
+  Las sesiones de preguntas que deben presentarle esas reanudaciones vuelven justo detrás, sin esperar por su propio coste.
 - **Auditoría** (2026-12-11): tras reanudar, `account-switch audit --notify` comprueba sin cambiar nada que todo quedó
   como antes (registros, sesiones cargadas y reanudadas, Remote Control, barra lateral, orden de proyectos) y avisa si
   no. Las secciones de la barra lateral las aplica la supervisora que recibe el aviso (`sidebar-plan --claim`); si

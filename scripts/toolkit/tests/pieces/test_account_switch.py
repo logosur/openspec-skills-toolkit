@@ -9,6 +9,7 @@ the API and may open a terminal.
 """
 import datetime
 import email.message
+import glob
 import importlib.machinery
 import io
 import importlib.util
@@ -25,6 +26,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._no_units import no_units
 
 SCRIPT = os.environ.get('ACCOUNT_SWITCH_SCRIPT') or str(REPO_ROOT / 'global/scripts/account-switch')
 GATE = str(REPO_ROOT / 'global/hooks/fallback-gate')
@@ -64,6 +66,7 @@ def local_text(moment, tzinfo, other_day):
 class AccountSwitchTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix='account-switch-state-')
+        no_units(self)   # no timer of a test is ever a real unit
         self.projects = tempfile.mkdtemp(prefix='account-switch-projects-')
         self.app = tempfile.mkdtemp(prefix='account-switch-app-')
         os.makedirs(os.path.join(self.projects, 'proj'))
@@ -320,9 +323,9 @@ class AccountSwitchTest(unittest.TestCase):
         # Remote Control of a supervision's sessions: its supervisor, through RCOFF.
         self.assertRegex(task, r'Las sesiones de una supervisión lo recuperan con su supervisora[^.]*RCOFF')
         self.assertIn('restored by their supervisor', design)
-        # Sessions outside any supervision: until 2026-12-11 nobody (a known limit of that change's design); now the
-        # short "remote" text, handed out a few at a time by `remote-next` (step 6b), whose turn makes the app re-link it.
-        self.assertRegex(task, r'no son de ninguna supervisión y solo lo perdieron[^.]*no salen en `mine`')
+        # Every session that had it: `remote-check`, which alone says when the app's switch may be used; then, for the
+        # ones without a process, the short text of `remote-next`, whose turn makes the app re-link it.
+        self.assertRegex(task, r'todas las sesiones abiertas que lo tenían[^.]*[.] Ejecuta `~/.claude/scripts/account-switch remote-check`')
         self.assertIn('account-switch remote-next` hasta que empiece por NONE', task)
         self.assertIn('restored by nobody after an account switch', design)
 
@@ -776,6 +779,9 @@ class AccountSwitchTest(unittest.TestCase):
                           f'def usage():\n    return {usage_json!r}\n\n\nif __name__ == "__main__":')
         with open(path, 'w') as fh:
             fh.write(src)
+        lib = os.path.join(self.state, 'lib')   # beside the copy, as it is installed
+        if not os.path.exists(lib):
+            os.symlink(os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib'), lib)
         return path
 
     def status_with(self, org, usage_json, tz=None, **event_extra):
@@ -958,11 +964,31 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', ago=120)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
 
+    def test_a_supervisor_is_selected_however_old_its_heartbeat_and_a_closer_only_while_it_beats(self):
+        for cli in ('boss', 'closer'):
+            self.idle(cli, ago=9 * 3600)
+            folder = self.record(cli, lastActivityAt=(time.time() - 9 * 3600) * 1000)
+        for beat in ({'ago': 7 * 3600}, {'ago': 9 * 24 * 3600}, {'heartbeat': 'yesterday'}, {'heartbeat': None}):
+            with self.subTest(beat=beat):
+                self.lock(session_id='local_boss', closer='local_closer', **beat)
+                self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
+
+    def test_a_lock_without_a_readable_heartbeat_selects_nothing(self):
+        """Beside its supervisor, which needs no heartbeat."""
+        self.idle('closer')
+        folder = self.record('closer')
+        self.lock(session_id='local_boss', closer='local_closer', heartbeat='yesterday')
+        self.assertEqual(self.selected(folder), {})
+        self.lock(session_id='local_boss', closer='local_closer', heartbeat=None)
+        self.assertEqual(self.selected(folder), {})
+
     def test_a_stale_heartbeat_an_archived_or_own_session_are_left_out_but_a_paused_watcher_is_not(self):
+        self.idle('closer')
+        folder = self.record('closer')
+        self.lock(session_id='local_other', closer='local_closer', ago=7 * 3600)
+        self.assertEqual(self.selected(folder), {})   # only its supervisor comes back however stale it is
         self.idle('boss')
         folder = self.record('boss')
-        self.lock(session_id='local_boss', ago=7 * 3600)
-        self.assertEqual(self.selected(folder), {})
         self.lock(session_id='local_boss', ago=60)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
         # 2026-12-10: a paused supervisor keeps its watcher armed (sleeping), and the switch killed it
@@ -971,14 +997,6 @@ class AccountSwitchTest(unittest.TestCase):
         folder = self.record('boss', isArchived=True)
         self.assertEqual(self.selected(folder), {})
         folder = self.record('boss', scheduledTaskId='account-switch-resume')
-        self.assertEqual(self.selected(folder), {})
-
-    def test_a_lock_without_a_readable_heartbeat_selects_nothing(self):
-        self.idle('boss')
-        folder = self.record('boss')
-        self.lock(session_id='local_boss', heartbeat='yesterday')
-        self.assertEqual(self.selected(folder), {})
-        self.lock(session_id='local_boss', heartbeat=None)
         self.assertEqual(self.selected(folder), {})
 
     def test_a_hard_or_soft_cut_keeps_its_kind_over_watcher(self):
@@ -2097,7 +2115,7 @@ class AccountSwitchTest(unittest.TestCase):
     def test_the_admission_keys_come_from_the_piece_and_a_wrong_value_keeps_its_default(self):
         mod = self.module()
         self.assertEqual(mod.REMOTE, {'recent_h': 72, 'max_per_switch': 6, 'per_pass': 2, 'pass_min': 2, 'need_pct': 3,
-                                      'loop_min': 15, 'skip_on_small_plan': True})
+                                      'loop_min': 15, 'skip_on_small_plan': True, 'give_up_min': 60})
         self.assertEqual(mod.SIDEBAR, {'apply_grace_min': 30, 'claim_min': 15})
         with open(REPO_ROOT / 'global/config/account-switch.json', encoding='utf-8') as fh:
             shipped = json.load(fh)
@@ -2258,35 +2276,25 @@ class AccountSwitchTest(unittest.TestCase):
         with mock.patch.object(mod, 'SUPERVISOR_LIB', broken):
             self.assertIsNone(mod.supervised_rc_ids())
 
-    def test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference(self):
+    def test_audit_names_a_deferred_remote_row_as_missing_until_it_is_back(self):
         items = self.audit_scene()
         self.rc_log(self.rc_off('local_s2'), init=(70, 2))
         event = self.saved_event()
-        row = {'sessionId': 'local_s2', 'cliSessionId': 's2', 'title': 's2', 'cwd': '/work/demo', 'kind': 'remote',
-               'active_at': time.time() - 3600, 'wake': 'deferred', 'why': 'cap'}
-        event['sessions'].append(row)
+        event['sessions'].append({'sessionId': 'local_s2', 'cliSessionId': 's2', 'title': 's2', 'cwd': '/work/demo',
+                                  'kind': 'remote', 'active_at': time.time() - 3600, 'wake': 'deferred', 'why': 'cap'})
         with open(os.path.join(self.state, 'event.json'), 'w') as fh:
             json.dump(event, fh)
         code, out, _ = self.audit(items, '--notify')
-        self.assertEqual(code, 0, out)
-        self.assertIn('aplazada, fuera del cupo de avisos de este cambio: s2 (local_s2)', out)
+        self.assertEqual(code, 2, out)                     # still being given back: neither equal nor his to know
+        self.assertIn('sin Remote Control: s2 (local_s2)', out)
+        self.assertIn('fuera del cupo de avisos de este cambio', out)
         self.assertIn('0 de 1 sesiones abiertas lo recuperaron', out)
         self.assertFalse(self.notified.called)
-        # sent its text, past the grace, and still without Remote Control: that is a difference
-        row.update(wake='sent', sent_at=time.time() - 600)
-        row.pop('why')
-        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
-            json.dump(event, fh)
-        code, out, _ = self.audit(items, '--notify')
-        self.assertEqual(code, 1, out)
-        self.assertIn('y sigue sin Remote Control: s2 (local_s2)', out)
-        self.assertTrue(self.notified.called)
-        # just sent: not yet
-        row.update(sent_at=time.time() - 30)
-        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
-            json.dump(event, fh)
+        self.assertTrue(self.late_audit.called)            # when the time is over he is told
+        self.rc_log(self.rc_off('local_s2'), self.rc_on('local_s2', 40), init=(70, 2))
         code, out, _ = self.audit(items)
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 0, out)
+        self.assertIn('1 de 1 sesiones abiertas lo recuperaron', out)
 
     # --- account-switch audit and sidebar-plan (2026-12-11) ---------------------------------------------------------
 
@@ -2440,7 +2448,7 @@ class AccountSwitchTest(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual((code, data['result']), (0, 'igual'), out)
         self.assertEqual({c['check']: c['status'] for c in data['checks']},
-                         {'records': 'ok', 'app_init': 'ok', 'resumed': 'ok', 'remote_control': 'ok', 'sidebar': 'ok',
+                         {'records': 'ok', 'app_init': 'ok', 'resumed': 'ok', 'supervisors': 'ok', 'remote_control': 'ok', 'sidebar': 'ok',
                           'projects_order': 'ok'})
         self.assertEqual(data['sidebar_plan'], {'sections': [], 'view': {}})
         self.assertEqual(self.saved_event()['audit']['result'], 'igual')
@@ -2457,7 +2465,7 @@ class AccountSwitchTest(unittest.TestCase):
         code, out, _ = self.audit(items)
         self.assertEqual(code, 1, out)
         for text in ('DIFERENCIA', 'a la carpeta a/b le faltan 1 registros', 'la app cargó 1 sesiones',
-                     'no reanudada: s1', 'sin Remote Control y sin aviso: s2 (local_s2)',
+                     'no reanudada: s1', 'sin Remote Control: s2 (local_s2)',
                      'falta la sección «demo» con sus 2 sesiones',
                      'la lista de sesiones se agrupaba por carpeta y ahora por nada', 'la cuenta nueva no lo tiene'):
             self.assertIn(text, out)
@@ -2467,7 +2475,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertTrue(self.notified.called)
         self.assertNotIn('sidebar-plan', self.notified.call_args[0][1])   # the sidebar waits for its grace
         self.assertNotIn('barra lateral', self.notified.call_args[0][1])
-        self.assertIn('Auditado: 6 diferencias', self.run_cmd('status'))
+        self.assertIn('Auditado: 5 diferencias', self.run_cmd('status'))
 
     def test_audit_says_it_could_not_check_and_never_crashes_on_what_it_cannot_read(self):
         items = self.audit_scene()
@@ -2480,7 +2488,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertEqual({c['check'] for c in json.loads(out)['checks'] if c['status'] == 'unknown'},
                          {'app_init', 'remote_control'})
         self.assertEqual(code, 2)
-        os.unlink(os.path.join(self.state, 'event.json'))   # no switch at all
+        for path in glob.glob(os.path.join(self.state, 'event.json*')):   # no switch at all: no copy of one either
+            os.unlink(path)
         code, out, _ = self.audit(items)
         self.assertEqual(code, 2)
         self.assertIn('no hay ningún cambio de cuenta registrado', out)
@@ -2497,9 +2506,12 @@ class AccountSwitchTest(unittest.TestCase):
         code, out, _ = self.audit(items, '--json')
         remote = next(c for c in json.loads(out)['checks'] if c['check'] == 'remote_control')
         self.assertEqual(remote['status'], 'unknown', remote)
-        self.transcript('s2', [user('x'), self.delivery(ago=600)])
+        event = self.saved_event()                       # an hour later it is a difference
+        self.event([('s1', 'soft')], **dict({k: v for k, v in event.items() if k not in ('sessions', 'id')},
+                                            at=time.time() - 3700, remote_had=['local_s2']))
         code, out, _ = self.audit(items, '--json')
-        self.assertEqual(code, 1)
+        remote = next(c for c in json.loads(out)['checks'] if c['check'] == 'remote_control')
+        self.assertEqual(remote['status'], 'difference', remote)
 
     def test_audit_loaded_real_sequence_counts_open_and_deferred_archived_as_ok(self):
         items = self.audit_scene()
@@ -3442,12 +3454,22 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
         self.assertEqual(self.rows(folder)['local_web_box']['subproject'], 'app-web')
 
     def test_a_scope_of_a_stale_lock_alone_maps_nothing(self):
+        """Nothing but its supervisor, which the test below covers."""
+        self.three_locks()
+        self.lock(key='demo--marketing', session_id='', closer='local_mkt', mailbox='local_mkt_box', subproject='marketing',
+                  ago=30 * 3600)
+        found = self.scoped_map()
+        self.assertNotIn('local_mkt', found)
+        self.assertNotIn('local_mkt_box', found)
+        self.assertEqual(found['local_web'], 'app-web')
+
+    def test_a_stale_lock_maps_its_supervisor_and_nothing_else(self):
         self.three_locks()
         self.lock(key='demo--marketing', session_id='local_mkt', closer='local_mkt_closer', mailbox='local_mkt_box',
                   subproject='marketing', ago=30 * 3600)
         found = self.scoped_map()
-        self.assertNotIn('local_mkt', found)
-        self.assertNotIn('local_mkt_box', found)
+        self.assertEqual(found['local_mkt'], 'marketing')
+        self.assertFalse({'local_mkt_box', 'local_mkt_closer'} & set(found))
         self.assertEqual(found['local_web'], 'app-web')
 
     def test_when_two_live_locks_share_a_session_id_the_most_recently_beaten_wins_whatever_the_file_order(self):
@@ -3487,6 +3509,7 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
 
 class ResumeAdmissionTest(unittest.TestCase):
     def setUp(self):
+        no_units(self)
         self.state = tempfile.mkdtemp(prefix='account-switch-adm-state-')
         self.home = tempfile.mkdtemp(prefix='account-switch-adm-home-')
         self.addCleanup(shutil.rmtree, self.state, True)
@@ -3520,7 +3543,7 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_pro_zero_pct_admits_only_two_supervisors_first_and_defers_rest(self):
         mod = self.module()
         ev = self._make_event(self._sessions())
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 0}}), \
              mock.patch.object(mod, 'settled', return_value=False), \
              mock.patch.object(mod, 'lock_roles', return_value={}):
@@ -3536,7 +3559,7 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_pro_at_70_pct_admits_none_and_defers_all_with_reason(self):
         mod = self.module()
         ev = self._make_event(self._sessions())
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}), \
              mock.patch.object(mod, 'settled', return_value=False), \
              mock.patch.object(mod, 'lock_roles', return_value={}):
@@ -3548,7 +3571,7 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_max_plan_admits_all_as_before(self):
         mod = self.module()
         ev = self._make_event(self._sessions())
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_max'}, 'm@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_max'}, 'm@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}), \
              mock.patch.object(mod, 'settled', return_value=False), \
              mock.patch.object(mod, 'lock_roles', return_value={}):
@@ -3580,21 +3603,21 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_revive_admission_cap_respects_plan_and_30_min_window(self):
         mod = self.module()
         self._make_event(self._sessions(), at=time.time() - 300)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 10}}):
             cap, note = mod.revive_admission_cap()
             self.assertEqual(cap, 2)
             self.assertIsNotNone(note)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}):
             cap, _note = mod.revive_admission_cap()
             self.assertEqual(cap, 0)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_max'}, 'm@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_max'}, 'm@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}):
             cap, _note = mod.revive_admission_cap()
             self.assertIsNone(cap)
         self._make_event(self._sessions(), at=time.time() - 31 * 60)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 10}}):
             cap, _note = mod.revive_admission_cap()
             self.assertIsNone(cap)

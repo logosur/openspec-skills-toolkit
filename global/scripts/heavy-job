@@ -18,7 +18,9 @@ holder (pid, kind, label, cwd, project, argv, start time). A json whose slot loc
 reported and ignored.
 
 N is $HEAVY_JOB_SLOTS, else the first line of ~/.config/heavy-job/slots, else `default_slots` of the
-`heavy-job` config piece (4).
+`heavy-job` config piece: a number, or "auto" (the default), which takes it from the machine: one slot per
+4 CPU threads and per 8 GiB of installed RAM after the first 8 GiB, never below one. A waiting job reads it again
+on every poll, so a raised number reaches the jobs that were already in the queue.
 
 Weight: a job may take several slots at once (`--weight N`, default 1; `--kind ml` defaults to 2, because a model
 in RAM weighs several test runs). The N slot locks are taken all or nothing, the job gets all their fds,
@@ -413,7 +415,7 @@ except ImportError:
 APP_SCOPE_GLOBS = ['app.slice/app-com.anthropic.Claude-*.scope', 'app.slice/app-gnome-com.anthropic.Claude-*.scope']
 OOM_AVOID_GLOBS = APP_SCOPE_GLOBS + ['session.slice/org.gnome.Shell@*.service']
 APP_PROCESS_NAMES = ['claude-desktop']
-CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
+CONFIG = _load_config('heavy-job', {'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
                                     'orphan_min_cpu_pct': 10, 'memory_reserve_pct': 15,
                                     'memory_psi_some_max_pct': 10, 'memory_top_holders': 10,
                                     'scope': True, 'scope_start_timeout_s': 30, 'pdeathsig': True,
@@ -496,7 +498,7 @@ def ledger(event, job, **fields):
 
 def job_key(cwd, pool, weight, argv):
     """The identity of a job for its kept turn and the short lane's ban: its repository (every worktree is one), its
-    pool, its effective weight and the command after `--`. Options such as --label or --max-wait never change it."""
+    pool, the weight it asked for and the command after `--`. Options such as --label or --max-wait never change it."""
     text = json.dumps([repo_key(cwd) or '', pool, int(weight or 1), list(argv or [])], separators=(',', ':'))
     return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
 
@@ -578,6 +580,33 @@ def state_dir():
     return path
 
 
+AUTO_SLOTS = 'auto'
+THREADS_PER_SLOT = 4          # a suite, its workers and its containers keep about four threads busy
+SLOT_RAM_GIB = 8
+DESKTOP_RAM_GIB = 8           # left for the desktop, the editors and the sessions
+
+
+def auto_slot_count():
+    """How many heavy jobs this machine takes at once, from what it has installed. Never from what is free now: the
+    admission rules look at that, and a number that moved with the load would lose sight of the slots already held."""
+    by_cpu = (os.cpu_count() or 1) // THREADS_PER_SLOT
+    total = read_meminfo().get('MemTotal')
+    by_ram = by_cpu if total is None else int((total / 1048576 - DESKTOP_RAM_GIB) // SLOT_RAM_GIB)
+    return max(1, min(by_cpu, by_ram))
+
+
+def configured_slots():
+    """`default_slots` of the config piece, read from disk each time (a waiter sees a change): a whole number of at least
+    1, or the machine's own count for "auto", a missing key or any other value."""
+    raw = _load_raw_config('heavy-job')
+    value = raw.get('default_slots', AUTO_SLOTS) if isinstance(raw, dict) else AUTO_SLOTS
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    if value != AUTO_SLOTS:
+        _watch_bad('default_slots', value, AUTO_SLOTS)
+    return auto_slot_count()
+
+
 def slot_count():
     value = os.environ.get('HEAVY_JOB_SLOTS', '').strip()
     if value.isdigit() and int(value) >= 1:
@@ -589,7 +618,7 @@ def slot_count():
             return int(first)
     except OSError:
         pass
-    return max(1, int(CONFIG['default_slots']))
+    return configured_slots()
 
 
 def _config_number(env_name, file_name, default, minimum=0):
@@ -5125,6 +5154,7 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     spec = spec or pool_spec(CPU_POOL)
     directory = spec['dir']
     n = spec['n']
+    asked = weight
     if weight > n:
         print(f'heavy-job: el peso {weight} es mayor que los {n} huecos {POOL_OF[spec["name"]]} de este '
               f'equipo; lo dejo en {n}.', file=sys.stderr)
@@ -5132,7 +5162,7 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     who = dict(who or {})
     if job_id:
         who['job'] = job_id
-    who['key'] = job_key(who.get('cwd'), spec['name'], weight, who.get('argv'))
+    who['key'] = job_key(who.get('cwd'), spec['name'], asked, who.get('argv'))
     if spec['name'] == SHORT_POOL:
         who['short'] = True
         who['repo'] = repo_key(who.get('cwd')) or ''
@@ -5150,7 +5180,7 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     if ticket is not None:
         ledger_queued(who, spec['name'], weight, ticket['ts'])
     try:
-        return wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec, job_id, need_pct=who.get('need'))
+        return wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec, job_id, need_pct=who.get('need'))
     finally:
         leave_queue(ticket)  # after the slots are stamped, so the next waiter finds them held
         _WAITING.clear()
@@ -5318,12 +5348,15 @@ def need_timeout_exit(need_pct, block, waited_s):
     sys.exit(EX_TEMPFAIL)
 
 
-def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, job_id=None, need_pct=None):
+def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id=None, need_pct=None):
+    """The waiting loop of `acquire`. `asked` is the weight the job asked for. The number of slots of the pool is read
+    again on every poll, and with it the weight that fits: a waiter that kept the number it found on arrival would stand
+    first in the queue blind to the slots added since, and hold back everybody behind it."""
     spec = spec or pool_spec(CPU_POOL)
+    n, weight = spec['n'], min(asked, spec['n'])
     poll = float(os.environ.get('HEAVY_JOB_POLL', '5'))
     threshold = spec['threshold']
     settle = spec['settle']
-    need = f', necesito {weight}' if weight > 1 else ''
     which = f' {POOL_OF[spec["name"]]}' if light_slot_count() > 0 else ''
     started = time.monotonic()
     announced = None
@@ -5342,6 +5375,14 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
     cwd = who.get('cwd') or os.getcwd()
     io_gated = bool(who.get('io_gated', spec['name'] != LIGHT_POOL))
     while True:
+        fresh = pool_spec(spec['name'])
+        if fresh['n'] != n and fresh['n'] > 0:
+            print(f'heavy-job: los huecos{which} han pasado de {n} a {fresh["n"]}.', file=sys.stderr)
+            n, weight, announced = fresh['n'], min(asked, fresh['n']), None
+            spec.update(n=n, offset=fresh['offset'])     # in place: the caller numbers its slots with this same spec
+            _WAITING.update(weight=weight)
+            update_ticket(ticket, weight=weight)
+        need = f', necesito {weight}' if weight > 1 else ''
         ios = io_settings()
         request = take_priority_request(os.getpid()) if ticket is not None else None
         if request is not None:

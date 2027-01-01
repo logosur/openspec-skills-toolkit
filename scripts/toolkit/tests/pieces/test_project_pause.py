@@ -531,6 +531,21 @@ class SubprojectPauseTest(Sandbox):
         with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
             self.assertEqual(sorted(mod.to_wake(data)), ['local_main', 'local_work'])
 
+    def test_resuming_the_project_does_not_wake_what_he_left_asleep(self):
+        mod, repo = self.module(), self.repo('quiet')
+        folder = os.path.join(repo, '.claude', 'toolkit-override')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'supervision.json'), 'w') as fh:
+            json.dump({'asleep': ['puzzles']}, fh)
+        locks = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        os.makedirs(locks)
+        for scope in ('main', 'puzzles'):
+            with open(os.path.join(locks, scope + '.json'), 'w') as fh:
+                json.dump({'key': scope, 'project': 'quiet', 'checkout': repo, 'subproject': None if scope == 'main' else scope,
+                           'session_id': 'local_' + scope}, fh)
+        data = {'sessions': [], 'supervisors': [{'session': 'local_main'}, {'session': 'local_puzzles'}]}
+        self.assertEqual(mod.to_wake(data), ['local_main'])
+
     def test_free_keeps_the_owner_and_questions_session_of_every_lock(self):
         repo = self.repo('demo-repo')
         self.three_locks(repo)

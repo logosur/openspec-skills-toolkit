@@ -415,7 +415,14 @@ class NeedMemoryTest(MemoryCase):
         queue = self.status()['queue']
         return queue if queue and queue[0].get('reason') == 'need-memory' else None
 
+    def sleep_between_polls(self):
+        """A waiter locks the free slots while it evaluates each poll, and `status` reports a locked slot as held. With
+        a long poll it is asleep, holding nothing, when a test that saw the reason of its first poll reads the
+        slots."""
+        self.run_env['HEAVY_JOB_POLL'] = '10'
+
     def test_the_job_waits_in_the_queue_holding_no_slot(self):
+        self.sleep_between_polls()
         marker, cmd = self.marker_job('ran')
         proc = self.spawn('run', '--need-memory', '20', '--label', 'needy', '--', *cmd)
         queue = self.wait_for(self.queued_with_need, 'the need-memory reason in status')
@@ -443,6 +450,7 @@ class NeedMemoryTest(MemoryCase):
             json.dump(dict({'stack_admission': True}, **values), handle)
 
     def test_a_stack_start_waits_for_stack_need_pct_in_the_queue(self):
+        self.sleep_between_polls()
         self.stack_config(stack_need_pct=20)
         marker, cmd = self.marker_job('ran')
         proc = self.spawn('run', '--kind', 'stack', '--label', 'containers', '--', *cmd)

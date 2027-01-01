@@ -15,16 +15,18 @@ forbid any tool that asks the developer for approval.
 ### Requirement: The account-switch task hands over what it no longer does
 
 The scheduled task `account-switch-resume` SHALL put missing connectors in its summary as «Necesita decisión» and
-SHALL NOT offer them. It SHALL leave Remote Control of the sessions of a supervision to their supervisor, and its text
-and the design SHALL state that sessions outside any supervision do not get Remote Control back after an account
-switch, as a known limit.
+SHALL NOT offer them. It SHALL NOT switch Remote Control on in any session, because the app asks the developer there: it
+SHALL only read which ones still lack it. Those of a supervision are given it back by their supervisor; those of none, by the
+first session in bypass permissions that starts after the switch, as `account-switch-wakes` requires («Remote Control comes back
+in every session that had it»). It is no longer a limit that a session outside any supervision does not get it back.
 
 #### Scenario: A switch with a missing connector and a session outside any supervision
 
 - **GIVEN** an account switch with Gmail missing, a stopped session of a supervision and a session of no supervision
 - **WHEN** the task runs
 - **THEN** its summary says «Necesita decisión: conectar Gmail en esta cuenta», the supervision's session is named
-  by its supervisor's `RCOFF`, and the other session keeps Remote Control off until the developer switches it on
+  by its supervisor's `RCOFF`, and the other session stays in the list of `account-switch remote-check` until a session that
+  is not a scheduled run gives it back
 
 ### Requirement: Scheduled tasks are checked against the approval list
 

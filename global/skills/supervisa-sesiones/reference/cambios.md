@@ -25,6 +25,15 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 2. Rearma el vigilante: el que tienes armado no trae `TASKOVERDUE`.
 3. Una vez ahora: `supervisor-lock review` con tus propias tareas y registra las que salgan `DUE`.
 
+## 2027-01-01: mirar el plan de reanimación sin gastarlo, y la sesión de preguntas con el hilo largo
+
+Motivo: una supervisora que solo miraba `$L revive` gastaba el intento de la tarea que iba a enviar, y una sesión de preguntas
+con el hilo largo no podía recibir el aviso de lo que tenía que preguntar.
+
+1. Lee en `f5-decisiones.md` los dos puntos nuevos de «Reanudaciones caras: el lote de un proyecto».
+2. Desde este tick miras con `$L revive --look`, nunca con `$L revive` a secas.
+3. Si tu latido muestra `ASKDUE` por el hilo largo de la sesión de preguntas, abre la nueva en este tick.
+
 ## 2026-12-30: cada sesión de trabajo es de apoyo o de feature, y una feature pasa por sus tres pasos
 
 Motivo: una feature contada con palabras se implementaba sin spec, sin revisión y sin nadie que lo viera. Ahora un hook lo

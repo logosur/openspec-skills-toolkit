@@ -71,6 +71,29 @@ class FreshTests(BatchHarness):
             self.assertEqual(ledger.DENIED, self.admit('revive', [alias])['results'][0]['verdict'])
         self.assertNotIn('despertador', handoff.state().read_text())
 
+    def test_his_typed_order_in_another_session_opens_the_relay_from_there(self):
+        import time
+        from datetime import datetime, timezone
+        self.waiting('proj-a', 'original', ctx=200000)
+        batches.sync(now=NOW)
+        self.registry('here', host='local_here', cwd=self.project('proj-b'))
+        self.app('local_here', 'here', cwd=self.project('proj-b'))
+        command = [sys.executable, os.path.join(REPO_ROOT, 'global', 'scripts', 'resume-approval'), 'approve', '--target',
+                   self.old, '--order', 'resume it', '--now', str(NOW)]
+        env = dict(os.environ, CLAUDE_CODE_SESSION_ID='here', CLAUDE_CODE_HOST_SESSION_ID='local_here',
+                   SUPERVISOR_LOCK_BIN=os.path.join(REPO_ROOT, 'global', 'scripts', 'supervisor-lock'))
+        self.assertEqual(3, subprocess.run(command, env=env, capture_output=True).returncode, 'without his message: no')
+        self.assertFalse(handoff.read())
+        stamps = [datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') for t in (NOW - 60, time.time())]
+        self.transcript('here', [{'type': 'user', 'timestamp': s, 'message': {'content': 'resume it'}} for s in stamps],
+                        cwd=self.project('proj-b'))
+        out = subprocess.run(command, env=env, capture_output=True, text=True, cwd=self.project('proj-b'))
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertIn('start_session', out.stdout)
+        (nonce,) = handoff.read()
+        self.app(parent='local_here')
+        self.assertIn('RELEVO OK', handoff.accept(nonce, 'local_child', NOW + 2, self.cwd))
+
     def test_recipient_model_parent_age_directory_expiry_and_replay(self):
         nonce = self.ticket()
         with self.assertRaises(handoff.Refused):
@@ -186,3 +209,84 @@ class FreshTests(BatchHarness):
             handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
         self.assertIn(self.old, handoff.lock.read_locks())
         self.assertNotIn('to', handoff.read()[nonce])
+
+    def batch_ticket(self):
+        self.questions_session('local_box', 'proj-a')
+        self.waiting('proj-a', 'original', ctx=200000)
+        batches.sync(now=NOW)
+        (bid,) = batches.open_batches()
+        batches.answer(bid, approve=[self.old], now=NOW)
+        (nonce,) = handoff.read()
+        self.app(parent='local_box')
+        return bid, nonce
+
+    def awake(self):
+        return patch.object(handoff.stopped, 'stopped_info', return_value={'stopped': False, 'event': None, 'ids': []})
+
+    def test_no_relay_when_the_original_woke_up_and_both_are_told(self):
+        _, nonce = self.batch_ticket()
+        # What it did in the background is not the reason to give: the original is at work again.
+        with self.awake(), patch.object(handoff, 'background_work', return_value=True), \
+                self.assertRaises(handoff.Refused) as refused:
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        said = str(refused.exception)
+        self.assertIn('ya está despierta', said)
+        self.assertIn('archive_session', said)
+        self.assertIn(self.old, [lock['session_id'] for lock in handoff.lock.all_lock_files()])
+        with self.assertRaises(handoff.Refused):            # the original stops later: the dead ticket gives no second owner
+            handoff.accept(nonce, 'local_child', NOW + 3, self.cwd)
+        self.assertEqual('', handoff.refused_notice({'session_id': 'other'}, NOW + 4))
+        notice = handoff.refused_notice({'session_id': 'original'}, NOW + 4)
+        self.assertIn('local_child', notice)
+        self.assertIn('ya está despierta', notice)
+        self.assertEqual('', handoff.refused_notice({'session_id': 'original'}, NOW + 5))
+
+    def test_a_refused_relay_does_not_block_the_next_one(self):
+        _, nonce = self.batch_ticket()
+        with self.awake(), self.assertRaises(handoff.Refused):
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        self.assertIn('--accept', handoff.reserve(self.old, MODEL, NOW + 5))
+
+    def test_a_lock_nobody_can_read_refuses_the_relay_and_tells_both(self):
+        """Without it nobody knows what the original is responsible for: the project would be left without a supervisor."""
+        _, nonce = self.batch_ticket()
+        path = Path(self.dirs['locks']) / 'locks' / (self.key + '.json')
+        good = path.read_text()
+        path.write_text('{"half')
+        with self.assertRaisesRegex(handoff.Refused, 'duplicado'):
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        self.assertEqual('{"half', path.read_text(), 'nothing is written over it')
+        self.assertFalse(handoff.redirected(handoff.read(), [self.old]))
+        self.assertIn('local_child', handoff.refused_notice({'session_id': 'original'}, NOW + 3))
+        with self.assertRaisesRegex(handoff.Refused, self.key):
+            handoff.reserve(self.old, MODEL, NOW + 5)
+        path.write_text(good)
+        self.assertIn('--accept', handoff.reserve(self.old, MODEL, NOW + 5))
+
+    def test_no_ticket_for_an_original_that_is_awake(self):
+        self.questions_session('local_box', 'proj-a')
+        self.waiting('proj-a', 'original', ctx=200000)
+        batches.sync(now=NOW)
+        (bid,) = batches.open_batches()
+        with self.awake():
+            reply = batches.answer(bid, approve=[self.old], now=NOW)
+        self.assertIn('ya está despierta', reply['handoffs'][0])
+        self.assertEqual({}, handoff.read())
+
+    def test_a_stranger_cannot_kill_the_ticket(self):
+        _, nonce = self.batch_ticket()
+        self.app('local_x', 'x', parent='local_other')
+        with self.awake(), self.assertRaises(handoff.Refused):
+            handoff.accept(nonce, 'local_x', NOW + 2, self.cwd)
+        self.assertNotIn('refused', handoff.read()[nonce])
+
+    def test_the_refusal_reaches_the_original_in_any_turn_it_runs(self):
+        _, nonce = self.batch_ticket()
+        with self.awake(), self.assertRaises(handoff.Refused):
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        main = REPO_ROOT / 'global'
+        out = subprocess.run([sys.executable, main / 'hooks' / 'ask-queue-prompt'], cwd=self.cwd, text=True,
+                             env=dict(os.environ, SUPERVISOR_LOCK_BIN=str(main / 'scripts' / 'supervisor-lock')),
+                             input=json.dumps({'cwd': self.cwd, 'session_id': 'original', 'prompt': '<task-notification>'}),
+                             capture_output=True, check=True).stdout
+        self.assertIn('local_child', out)

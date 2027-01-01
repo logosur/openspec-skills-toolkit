@@ -68,7 +68,7 @@ Paths for tests: CROSS_PROJECT_GATE_{STATE,REGISTRY,APP_SESSIONS,CONFIG_DIRS,LOC
 HEAVY_JOB_DIR (the ledger), ASK_GATE_PRESENCE_MIN,
 ACCOUNT_SWITCH_STATE, ACCOUNT_SWITCH_PROJECTS, PROJECT_PAUSE_BIN.
 """
-import calendar, glob, hashlib, io, json, math, os, re, subprocess, sys, time, unicodedata
+import calendar, glob, hashlib, importlib.machinery, importlib.util, io, json, math, os, re, subprocess, sys, time, unicodedata
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'scripts', 'lib'))
 try:
@@ -86,6 +86,10 @@ try:
 except ImportError:  # no library: a project then declares nothing about itself
     def _project_flag(piece, key, cwd=None, approved_only=False):
         return False
+try:
+    import switch_event as _switch_event
+except ImportError:  # no library: the switch keeps its plain lifetime and only its first cut counts
+    _switch_event = None
 CONFIG = _load_config("supervision", {
     "account_switch_marker": "[cambio de cuenta]",
     "project_resume_marker": "[reanudar proyecto]",
@@ -513,9 +517,65 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     return "allow", lock.get("project") or key
 
 
+def _counted_from(cli_session_id: str, since: float):
+    """Since when a resume or a turn settles this session: the switch, or the usage-limit error that cut it again."""
+    for path in glob.glob(os.path.join(SWITCH_PROJECTS, "*", f"{cli_session_id}.jsonl")) if _switch_event else ():
+        try:
+            since = _switch_event.counted_from(since, _switch_event.limit_cut_at(_lines_backwards(path)))
+        except OSError:
+            continue
+    return since
+
+
+def who_delivers(to: str, payload: dict) -> str:
+    """What the sender of a late «[cambio de cuenta]» is told about the session it wanted to wake: with his yes still unused,
+    the revive task delivers it (`plan_approved`), so nobody has to send it again or ask him. Only looks; '' without one."""
+    try:
+        from supervisor import resume_admit, util
+        found = cold_recipient(to, payload.get("tool_name") or "", payload.get("session_id") or "", warm_too=True)
+        ids = {to, *(found[0] if found else ())}
+        with util.look_only():
+            waiting = any(row["target"] in ids for row in resume_admit.approved() or [])
+    except Exception:
+        return ""   # the refusal stands the same; only this hint is missing
+    return (" Esa sesión ya tiene su visto bueno sin usar y no se pierde: la despierta la tarea de la app "
+            "«reanimar-supervisoras», que pasa cada 15 min, con las supervisoras aprobadas delante de todo lo demás "
+            "(`~/.claude/scripts/supervisor-lock revive --look` lo muestra sin cambiar nada).") if waiting else ""
+
+
+def switch_record():
+    """(the record of the account switch or None, True when it is the last good copy of a damaged or lost one)."""
+    try:
+        with open(SWITCH_EVENT) as fh:
+            event = json.load(fh)
+    except (OSError, ValueError):
+        event = None
+    if not _switch_event:
+        return (event if isinstance(event, dict) else None), False
+    if event is not None and _switch_event.valid(event):
+        return event, False
+    event = _switch_event.read(SWITCH_EVENT)
+    return event, event is not None
+
+
+def switch_notice_exact(text: str, row: dict) -> bool:
+    """True when `text` is exactly a notice that account-switch prints for this row of the event (`notice_forms`, the same
+    test project-pause makes when it arrives). False when account-switch cannot say."""
+    path = os.path.expanduser(os.environ.get("ACCOUNT_SWITCH_BIN") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "scripts", "account-switch"))
+    try:
+        loader = importlib.machinery.SourceFileLoader("account_switch_for_gate", path)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return any(form.fullmatch(text.strip()) for form in module.notice_forms(row))
+    except Exception:
+        return False
+
+
 def account_switch_resume(to: str, inp: dict, sid: str):
     """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it),
-    ("ran", HH:MM of its latest turn since the switch) or ("stale", reason).
+    ("ran", HH:MM of its latest turn since the switch), ("stale", reason) or ("other", reason): the sender and the session
+    are right but the text is not the notice printed for it, so it is a message like any other, without the switch's pass.
 
     Allowed only from the session holding the current, fresh claim, to a session the switch left stopped: one that
     already ran a turn since the switch (the revive task or the developer woke it) is refused, except a questions
@@ -523,19 +583,16 @@ def account_switch_resume(to: str, inp: dict, sid: str):
     text = str(inp.get("message") or inp.get("content") or "")
     if SWITCH_MARKER not in text:
         return None
-    try:
-        with open(SWITCH_EVENT) as fh:
-            event = json.load(fh)
-    except (OSError, ValueError):
-        return "stale", "no hay ningún cambio de cuenta pendiente"
-    if not isinstance(event, dict):
+    event, copied = switch_record()
+    if event is None:
         return "stale", "no hay ningún cambio de cuenta pendiente"
     now = time.time()
     if event.get("done"):
         return "stale", "el cambio de cuenta ya terminó"
     # Age counts from `not_before` when the new account had no usage at the switch.
     at = event.get("at") or 0
-    if not at <= now or now - max(at, event.get("not_before") or 0) >= SWITCH_TTL:
+    if _switch_event.expired(event, now, SWITCH_TTL) if _switch_event else (
+            not at <= now or now - max(at, event.get("not_before") or 0) >= SWITCH_TTL):
         return "stale", "el cambio de cuenta ya terminó o es demasiado antiguo"
     if not event.get("claimed_by"): 
         return "stale", ("nadie lo ha reclamado todavía (lo reclama la tarea de la app o la primera sesión que "
@@ -553,14 +610,25 @@ def account_switch_resume(to: str, inp: dict, sid: str):
     listed = next((s for s in event.get("sessions") or [] if to in (s.get("sessionId"), s.get("cliSessionId"))), None)
     if not listed:
         return "stale", f"«{to}» ya no está en la lista"
-    got = delivered_at(listed.get("cliSessionId") or to, event.get("at") or 0)
+    since = _counted_from(listed.get("cliSessionId") or to, at)
+    got = delivered_at(listed.get("cliSessionId") or to, since)
     if got is not None:
         return "duplicate", time.strftime("%H:%M", time.localtime(got))
     if listed.get("kind") != "questions":
-        ran = ran_turn_at(listed.get("cliSessionId") or to, event.get("at") or 0)
+        ran = ran_turn_at(listed.get("cliSessionId") or to, since)
         if ran is not None:
             return "ran", time.strftime("%H:%M", time.localtime(ran))
-    return "allow", ""
+    if not switch_notice_exact(text, listed):
+        return "other", "el texto no es el que imprime `account-switch mine` para esa sesión"
+    return "allow", " (su registro está dañado: se ha usado su última copia buena)" if copied else ""
+
+
+def note_switch(verdict):
+    """Remember the switch a send belongs to, only when it was let through as one of its resumes: the approval ledger may
+    then give a supervisor the pass of that switch (`after_switch_supervisors`), and it checks everything again."""
+    _RUN["switch"] = None
+    if verdict and verdict[0] == "allow":
+        _RUN["switch"] = (switch_record()[0] or {}).get("id")
 
 
 def project_root(cwd: str) -> str:
@@ -1327,12 +1395,16 @@ def resume_deny(sid: str, to: str, label: str, reason: str, figures: str, where:
     return True
 
 
-def deny_old_thread(sid, to, label):
+def deny_old_thread(sid, to, label, notice=False):
+    """`notice`: the text was the question about stopped sessions. Its sender learns who asks it instead."""
     log(sid, "deny-old-thread", to, label)
     json.dump({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": "Hilo largo o ya relevado. No reintentes ni despiertes el original. "
                                     "Comprueba la nueva sesión o deja el relevo pendiente para el turno del usuario."
+                                    + (" La pregunta no se pierde: la hace una sesión de preguntas nueva, que abre la supervisora "
+                                       "de ese proyecto con `supervisor-lock handoff --questions`, o la primera sesión en la que "
+                                       "él escriba." if notice else "")
     }}, sys.stdout)
     return True
 
@@ -1347,6 +1419,9 @@ def resume_where(ids, project) -> tuple:
             if set(ids) & set(batch.get("targets") or []):
                 batch_text = f", en el lote {bid}"
                 project = project or batch.get("project")
+                if resume_batch.blocked(batch):
+                    return ("una sesión de preguntas nueva, porque la suya tiene un hilo largo (la abre su supervisora), o la "
+                            "primera sesión en la que él escriba"), batch_text
                 break
         if project:
             where = f"«{resume_cost.supervisor_module('settings').questions_title(project)}»"
@@ -1355,16 +1430,26 @@ def resume_where(ids, project) -> tuple:
     return where, batch_text
 
 
+def questions_batch(ids):
+    """The open batch of expensive resumes that one of these ids has to ask about, or None."""
+    try:
+        import resume_batch
+        return resume_batch.questions_session_of_open_batch(ids)
+    except Exception:
+        return None
+
+
 def resume_exception(payload, sid, to, text, ids, label):
     """Return a decision, or None to ask the normal approval gate."""
     exempt = developer_drives(payload, sid)
-    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX)
+    # the batch's own notice, or the one a switch of account owes to the session through which he is asked
+    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX) or bool(_RUN.get("switch") and questions_batch(ids))
     if exempt or notice:
         try:
             from supervisor import handoff
             if handoff.protected(ids):
                 if notice:
-                    return deny_old_thread(sid, to, label)
+                    return deny_old_thread(sid, to, label, notice=True)
                 exempt = False
         except Exception as exc:
             log(sid, "resume-handoff-error", to, type(exc).__name__)
@@ -1373,11 +1458,7 @@ def resume_exception(payload, sid, to, text, ids, label):
         log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
         return False
     if notice:
-        try:
-            import resume_batch
-            batch = resume_batch.questions_session_of_open_batch(ids)
-        except Exception:
-            batch = None
+        batch = questions_batch(ids)
         if batch:
             log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
             return False
@@ -1427,7 +1508,8 @@ def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
     try:
         # the config session's reload notice is a wake like any other: a stopped supervisor waits for the batch
         source = "skill-reload" if RELOAD_MARKER in text else "gate"
-        data = resume_admit.ask(source, [ids[0]], peek=peek, text=text or None)
+        data = resume_admit.ask(source, [ids[0]], peek=peek, text=text or None,
+                                **({"switch": _RUN["switch"]} if _RUN.get("switch") else {}))
     except Exception as exc:
         data = {"error": {ids[0]: ("WAIT", resume_admit.ERROR_REASON)}}
         log(sid, "resume-approval-error", to, type(exc).__name__)
@@ -1448,7 +1530,34 @@ def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
     return explain_resume_denial(sid, to, label, ids, row or {}, verdict)
 
 
+# A wake that waits for something that is not a decision of his: no question is open for it. `rule` of the ledger's row.
+RESUME_HELD = {
+    "switch": "la despierta el cambio de cuenta en su ola, sin preguntarle. Quien lleve ese cambio la recibe otra vez con "
+              "`~/.claude/scripts/account-switch mine` cuando le toque",
+    "spent": "la cuenta no tiene uso hasta que se restablezca su límite, y un aviso enviado ahora se perdería. Sale solo "
+             "cuando la cuenta vuelva a contestar",
+    "handoff": "su conversación es tan larga que ningún aviso automático la reabre: no se reabre ni con su visto bueno. La "
+               "sigue una sesión nueva por relevo, que se ofrece en la sesión de preguntas de su proyecto",
+}
+
+
+def explain_held(sid, to, label, rule):
+    log(sid, "deny-resume-held", to, f"{rule}: {label}")
+    json.dump({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"cross-project-message-gate: «{label}» está parada y {RESUME_HELD[rule]}. No repitas "
+                                        "el envío ni preguntes al desarrollador por ello; sigue con lo demás.",
+        },
+        "systemMessage": f"cross-project-message-gate: reanudación que todavía no toca ({label[:60]})",
+    }, sys.stdout)
+    return True
+
+
 def explain_resume_denial(sid, to, label, ids, row, verdict):
+    if row.get("rule") in RESUME_HELD and not verdict.startswith("DENIED"):
+        return explain_held(sid, to, label, row["rule"])
     tokens, pct = row.get("tokens"), row.get("pct")
     figures = ""
     if isinstance(tokens, (int, float)):
@@ -1512,7 +1621,7 @@ def dialog_presence_text() -> str:
 
 
 # What the run knows before it can fail: the recipient and, once identified, why it is outside the project.
-_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None}
+_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None, "switch": None}
 
 
 def main() -> int:
@@ -1600,7 +1709,7 @@ def _decide() -> int:
     if not to:
         return 0
     sid = payload.get("session_id") or "unknown"
-    _RUN.update(sid=sid, to=to, outside=None, payload=payload)
+    _RUN.update(sid=sid, to=to, outside=None, payload=payload, switch=None)
     transcript = payload.get("transcript_path") or ""
     mine = project_root(payload.get("cwd") or os.getcwd())
 
@@ -1641,9 +1750,14 @@ def _decide() -> int:
 
     # Before the same-project shortcut: a stale resume to a sibling of the same project is just as wrong.
     switch = account_switch_resume(to, payload.get("tool_input") or {}, sid) if enabled("account_switch") else None
+    note_switch(switch)
+    other = None
     if switch and switch[0] == "allow":
-        log(sid, "allow-account-switch", to, "reanudación tras un cambio de cuenta")
+        log(sid, "allow-account-switch", to, "reanudación tras un cambio de cuenta" + switch[1])
         return 0
+    if switch and switch[0] == "other":      # no pass: the ordinary rules decide, and its refusal says what was wrong
+        log(sid, "other-account-switch", to, switch[1])
+        other, switch = switch[1], None
     if switch and switch[0] == "duplicate":
         log(sid, "deny-duplicate-account-switch", to, "ya recibió el aviso a las " + switch[1])
         json.dump({
@@ -1685,6 +1799,7 @@ def _decide() -> int:
                     f"cross-project-message-gate: este aviso de cambio de cuenta ya no es tuyo ({switch[1]}). "
                     "Solo lo envía la sesión que tiene la reclamación vigente. No lo envíes ni ejecutes "
                     "account-switch done, no le preguntes al desarrollador por ello y sigue con tu propia tarea."
+                    + who_delivers(to, payload)
                 ),
             },
             "systemMessage": f"cross-project-message-gate: aviso de cambio de cuenta rechazado ({switch[1]})",
@@ -1764,6 +1879,8 @@ def _decide() -> int:
     save_state(sid, state)
     log(sid, "deny-dialog" if bypass else "ask-prompt", to, why)
 
+    if other:
+        why = f"{why} (la excepción «{SWITCH_MARKER}» no aplica: {other}; envía ese texto tal cual, sin añadirle nada)"
     if reload:
         why = f"{why} (la excepción «{RELOAD_MARKER}» no aplica: {reload[1]})"
     if revive:

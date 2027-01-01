@@ -98,11 +98,13 @@ Defines when a question queued for the developer (`ask-queue`) is presented to h
 - **THEN** `beat` exits as it would without this change and prints no `ASKDUE` line
 
 ### Requirement: Deny texts name both early paths
-The deny texts of the ask gate that say only a radical course goes to the questions session before the final batch SHALL also name the partial batch of blocking-due questions (`ask-queue list --due`).
+The deny texts of the ask gate that say what goes to the questions session before the final batch SHALL name the radical
+course, the partial batch of blocking-due questions (`ask-queue list --due`) and the expensive resumes, and SHALL point to
+the rule that defines when he is interrupted.
 
 #### Scenario: Owner deny text
 - **WHEN** the ask gate denies a question to the lock owner
-- **THEN** the text names the radical path and the partial batch, in one line
+- **THEN** the text names the three early paths and the rule, in one line
 
 ### Requirement: Queueing texts teach blocks and order
 The texts that tell a session how to queue a hard limit SHALL tell it to write what it really blocks and to add `--order "<the developer's words>"` when it blocks something the developer ordered.
@@ -112,11 +114,13 @@ The texts that tell a session how to queue a hard limit SHALL tell it to write w
 - **THEN** the text mentions `--order` for questions that block an order of the developer
 
 ### Requirement: Skill and rules describe the same model
-The supervision skill, the three supervision rules and the decision panel skill SHALL describe the final batch at the end and, before it, only a unanimous radical course and the partial batch of blocking-due questions.
+The supervision skill, the three supervision rules and the decision panel skill SHALL name the final batch and, before it,
+only a unanimous radical course, the partial batch of blocking-due questions and the expensive resumes. Only
+`desatencion-sin-preguntas.md` SHALL define when each applies; the others SHALL point to it.
 
 #### Scenario: Reading any of them
 - **WHEN** a session reads the supervision skill core, `f5-decisiones.md`, any of the three rules or the panel skill
-- **THEN** each names the final batch and the same two early paths, and none says that only a radical goes before the end
+- **THEN** each names the final batch and the same three early paths, and none says that fewer go before the end
 
 ### Requirement: No report blames an unasked question
 The supervision skill SHALL forbid saying, in a status report, a summary or a session's final message, that work waits for the developer's answer, or needs something only he has, about a question that was not presented to him; the supervisor SHALL trigger the partial batch instead, and say in one line in which session the dialog will open.

@@ -391,9 +391,22 @@ def retired_helpers():
         return set()
 
 
+def kept_asleep(sid, cwd=None):
+    """True when he ordered to leave this session asleep (lib/supervisor/asleep.py): resuming its project is not naming
+    it. False without the supervision module."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import resume_cost
+        return resume_cost.supervisor_module('asleep').holds(sid, cwd)
+    except Exception:
+        return False
+
+
 def to_wake(data):
     """Session ids to wake on resume: busy at pause time, every supervisor lock owner, and every session a blocked
-    prompt hit, except a leftover helper."""
+    prompt hit, except a leftover helper and one asleep by his order."""
     wanted = []
     for s in data.get('sessions', []):
         if s.get('live') and s.get('status') == 'busy':
@@ -405,7 +418,8 @@ def to_wake(data):
     for sid in wanted:
         if sid and sid not in seen:
             seen.add(sid)
-            out.append(sid)
+            if not kept_asleep(sid):
+                out.append(sid)
     return out
 
 
@@ -732,6 +746,18 @@ def switch_event_path():
                         'event.json')
 
 
+def read_switch_event():
+    """The record of the switch, or its last good copy when it is damaged (lib/switch_event.py)."""
+    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        import switch_event
+    except ImportError:
+        return read_json(switch_event_path())
+    return switch_event.read(switch_event_path())
+
+
 def switch_module():
     """account-switch as a module (its texts are the source of what it sends), or None when it is not next to this
     script. Never raises."""
@@ -778,13 +804,21 @@ def switch_notice(payload, ids):
     prompt = payload.get('prompt')
     if not isinstance(prompt, str) or marker not in prompt:
         return False
-    event = read_json(switch_event_path())
+    event = read_switch_event()
     if not isinstance(event, dict):
         return False
     at = event.get('at') if isinstance(event.get('at'), (int, float)) else 0
     start = max(at, event.get('not_before') if isinstance(event.get('not_before'), (int, float)) else 0)
     ttl = CONFIG['account_switch_ttl_s'] if isinstance(CONFIG.get('account_switch_ttl_s'), (int, float)) else 21600
-    if not at or not at <= time.time() or time.time() - start >= ttl:
+    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+    try:
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import switch_event
+        over = switch_event.expired(event, time.time(), ttl)
+    except ImportError:
+        over = not at or not at <= time.time() or time.time() - start >= ttl
+    if over:
         return False
     wanted = {i for i in ids if isinstance(i, str) and i}
     return any(isinstance(s, dict) and wanted & {s.get('sessionId'), s.get('cliSessionId')} and switch_text_ok(prompt, s)

@@ -44,7 +44,7 @@ kept it. His standing preference is that an order ships as a detector, a signal 
   - the module wiring.
 - **Broken behaviour.** Remote Control after a switch was found weakened. A real switch showed the app links it again
   when a session runs a turn; the idle sessions that run none were the hole. The account-switch fix covers them and the
-  registry protects what it promises (`AS-REMOTE-CONTROL` and its siblings).
+  registry protects what it promises (`AS-REMOTE-NOTICE` and its siblings).
 
 ## Impact
 
