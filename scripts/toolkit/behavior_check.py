@@ -707,8 +707,9 @@ def apply_waivers(findings: list[Finding], reg: Registry, base: Registry | None,
             out.append(f)
             continue
         old = base.behavior(f.contract, f.behavior) if base else None
+        # Only the order of the tests is free: the registry keeps its own and the record of an install is sorted.
         if f.kind == 'behavior' and old and (match.get('statement') != old['statement']
-                                             or list(match.get('tests') or []) != old['tests']):
+                                             or sorted(match.get('tests') or [], key=str) != sorted(old['tests'])):
             out.append(Finding('RED', f.contract, f.behavior, f'{f.text}; waiver {match["id"]} does not copy the '
                                                               'statement and tests it removes (use `waive`)'))
             continue
