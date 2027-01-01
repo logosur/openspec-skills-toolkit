@@ -73,5 +73,5 @@ Left for later, none of them leaves a supervisor asleep or spends without his ye
   it runs on: `next_remote` now runs with the fake HOME, so it reads the configuration of the test.
 - [x] A wake can be sent twice before the app shows its first one (`test_25` of the controls): same text and same pass, one pass
   used, refused once it landed. The reason is in `design.md`.
-- [ ] The reset hour with a year in a limit message is not read by `session-nudge`: that session waits for the next check.
+- [x] The reset hour with a year in a limit message is read by `session-nudge` (`test_reset_with_a_date_that_carries_its_year`).
 - [ ] A test that proves the sandbox keeps `notify-send` and the session bus away from a child with a clean environment.

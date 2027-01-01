@@ -243,6 +243,14 @@ class TestEnvelopeAndReset(NudgeTestCase):
         self.assertEqual(N.reset_epoch("You've hit your weekly limit · resets Nov 5, 2am (Europe/Paris)", stamp),
                          datetime(2026, 11, 5, 2, 0, tzinfo=PARIS).timestamp())
 
+    def test_reset_with_a_date_that_carries_its_year(self):
+        stamp = datetime(2026, 12, 30, 22, 54, tzinfo=PARIS).timestamp()
+        self.assertEqual(N.reset_epoch("You've hit your weekly limit · resets Jan 2, 2027, 2am (Europe/Paris)", stamp),
+                         datetime(2027, 1, 2, 2, 0, tzinfo=PARIS).timestamp())
+        # the year written wins over the guess of a date without one
+        self.assertEqual(N.reset_epoch('resets Dec 31, 2027, 5:30pm (Europe/Paris)', stamp),
+                         datetime(2027, 12, 31, 17, 30, tzinfo=PARIS).timestamp())
+
     def test_twelve_oclock_edges(self):
         stamp = datetime(2026, 11, 4, 8, 0, tzinfo=PARIS).timestamp()
         self.assertEqual(N.reset_epoch('resets 12pm (Europe/Paris)', stamp),

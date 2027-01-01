@@ -475,7 +475,7 @@ def unanswered_question(recs):
     return None
 
 
-RESET = re.compile(r'resets\s+(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),\s*)?'
+RESET = re.compile(r'resets\s+(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),\s*(?:(?P<y>\d{4}),\s*)?)?'
                    r'(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)\s*\((?P<tz>[^)]+)\)')
 MONTHS = {m: i for i, m in enumerate(
     ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], 1)}
@@ -483,7 +483,8 @@ MONTHS = {m: i for i, m in enumerate(
 
 def reset_epoch(text, stamp):
     """Epoch of the reset an API usage-limit message names (`... resets 5pm (<IANA zone>)`), given when the error was
-    written (stamp, epoch s), or None. Accepts a time of day with minutes (`1:30am`) or with a date (`Nov 5, 2am`)."""
+    written (stamp, epoch s), or None. Accepts a time of day with minutes (`1:30am`) or with a date (`Nov 5, 2am`,
+    `Jan 2, 2027, 2am`)."""
     found = RESET.search(text or '')
     if not found:
         return None
@@ -500,10 +501,10 @@ def reset_epoch(text, stamp):
         if not month:
             return None
         try:
-            when = base.replace(month=month, day=int(found['day']), hour=hour, minute=minute, second=0, microsecond=0)
+            when = base.replace(year=int(found['y'] or base.year), month=month, day=int(found['day']), hour=hour, minute=minute, second=0, microsecond=0)
         except ValueError:
             return None
-        if when < base - timedelta(days=1):
+        if not found['y'] and when < base - timedelta(days=1):
             when = when.replace(year=base.year + 1)
         return when.timestamp()
     when = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
