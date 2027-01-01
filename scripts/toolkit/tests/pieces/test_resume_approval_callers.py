@@ -130,7 +130,7 @@ class ApproveCommandTests(Harness):
         path = os.path.join(self.tmp, 'fake-lock.py')
         with open(path, 'w') as fh:
             fh.write("def session_files(sid, cwd):\n    return ['transcript']\n"
-                     f"def last_human_input(path, cutoff):\n    return {time.time() - 60 if typed else None!r}\n")
+                     f"def last_proven_human_input(path, cutoff):\n    return {time.time() - 60 if typed else None!r}\n")
         return path
 
     def approve(self, typed, *extra, session='local_me'):

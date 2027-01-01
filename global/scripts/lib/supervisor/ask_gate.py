@@ -402,14 +402,15 @@ def belongs_here(items, session):
     return all(i.get('admitted') == 'asked' or his_yes([i], session) for i in items)
 
 
-def present_verdict(payload, session, now, minutes):
+def present_verdict(payload, session, now, minutes, proven=False):
     """(what, why) when the developer is driving this session in person, else None: the place of an admitted question in a
     supervised session and in the supervisor. For a tool that asks nothing (the message control) it is only his presence.
+    A caller that grants something on it passes `proven`: then a record that only may be his does not count.
 
     A question that has no admitted reason answers too: the caller's next check, `ask_gate_backstop`, denies it by name."""
     if payload.get('tool_name') not in QUESTION_TOOLS:
         try:
-            return presence(payload, session, now, minutes)
+            return presence(payload, session, now, minutes, proven=proven)
         except TimeoutError:
             ask_gate_error(f'{str(session)[:8]} presence scan over budget: counted as away')
             return None
@@ -419,13 +420,13 @@ def present_verdict(payload, session, now, minutes):
     if not belongs_here(items, session):
         return None
     try:
-        here = presence(payload, session, now, minutes, his_yes(items, session))
+        here = presence(payload, session, now, minutes, his_yes(items, session), proven)
     except TimeoutError:
         here = 'presence-unknown', 'presence not known: the search of his last message ran out of time'
     return here and (here[0], f'{admitted_for(payload)}: {here[1]}')
 
 
-def presence(payload, session, now, minutes, ordered=False):
+def presence(payload, session, now, minutes, ordered=False, proven=False):
     """('dialog' | 'present', reason) when the developer is driving this session in person, else None. That is
     when their genuine message here is less than ASK_GATE_FRESH_MIN old, or inside the presence window and asks to be
     asked, or inside the presence window while another gate (cross-project) sent this session to a dialog for an order
@@ -434,7 +435,8 @@ def presence(payload, session, now, minutes, ordered=False):
     enough. Raises TimeoutError when the transcript is too big to scan in budget: not known."""
     path = session_transcript(payload, session)
     answered_age = None
-    seen = human_turns.last_human_input(path, now - minutes * 60, True) if path else None
+    last = human_turns.last_proven_human_input if proven else human_turns.last_human_input
+    seen = last(path, now - minutes * 60, True) if path else None
     if ask_gate_dialog_minutes() > 0 and not (seen and now - seen[0] < ask_gate_fresh_minutes() * 60):
         answered_age = dialog_answer_age(path, now)  # a stale typed message newer than the dialog must not hide it
     if seen is None and answered_age is None:

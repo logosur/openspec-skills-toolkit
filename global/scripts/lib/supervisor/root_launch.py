@@ -60,7 +60,7 @@ def _typed(call):
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and human_turns.human_input(rec) and human_turns._typed(rec):
+        if isinstance(rec, dict) and human_turns.proven_human_input(rec) and human_turns._typed(rec):
             yield human_turns.human_text(rec)
 
 

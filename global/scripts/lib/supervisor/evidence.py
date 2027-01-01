@@ -185,7 +185,7 @@ def scan(path, found, deadline):
             continue
         if not isinstance(rec, dict):
             continue
-        if typed and human_turns._typed(rec) and human_turns.human_input(rec):
+        if typed and human_turns._typed(rec) and human_turns.proven_human_input(rec):
             found['words'].append(human_turns.human_text(rec))
         if dialog:      # what he wrote in a dialog instead of choosing an option
             found['words'] += [text for _question, text, by_hand in answered.dialog_answers(rec) if by_hand]

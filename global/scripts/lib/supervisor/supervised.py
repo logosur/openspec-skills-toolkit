@@ -66,7 +66,8 @@ def his_to_answer(text, payload, session):
         return True
     path = ask_gate.session_transcript(payload, session)
     try:
-        last = human_turns.last_human_input(path, time.time() - ask_gate.ask_gate_presence_minutes() * 60, True) if path else None
+        last = (human_turns.last_proven_human_input(path, time.time() - ask_gate.ask_gate_presence_minutes() * 60, True)
+                if path else None)
     except TimeoutError:
         return False
     return bool(last and interruptions.asks_to_be_asked(last[1]))

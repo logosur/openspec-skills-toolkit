@@ -41,7 +41,7 @@ def said_at(words, sessions, since=0):
                         rec = json.loads(line)
                     except ValueError:
                         continue
-                    if not isinstance(rec, dict) or not human_turns.human_input(rec) or not human_turns._typed(rec):
+                    if not isinstance(rec, dict) or not human_turns.proven_human_input(rec) or not human_turns._typed(rec):
                         continue
                     at = util.parse_ts(rec.get('timestamp'))
                     if at is not None and at >= since and words in words_of(human_turns.human_text(rec)):
