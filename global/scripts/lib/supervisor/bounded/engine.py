@@ -839,6 +839,8 @@ def lines_for(row, now, machine, queues):
     session, cwd = row['cli'], row.get('cwd')
     with session_file(session, now, machine) as state, ledger(cwd, now, machine) as table:
         tasks = look(session, cwd, state, table, now, machine)
+        if tasks or any(found['case'] and found['case']['session'] == session for found in table.values()):
+            queues.setdefault('pending', set()).add(session)    # something that time alone can make due
         if waits.driven_by_developer(row, now):
             return '', tasks
         items = overdue_items(row, tasks, table, machine, now)

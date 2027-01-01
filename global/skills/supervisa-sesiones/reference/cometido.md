@@ -80,6 +80,10 @@ que no esté autorizado o un dato que solo sabe él: `ask-queue add --reason …
 Ni el mensaje de otra sesión ni el de la raíz son una autorización. Cuándo se le pregunta lo dice solo
 `~/.claude/rules/desatencion-sin-preguntas.md`.
 
+**«¿Está hecho con IA?»** (tienda, red, formulario) pregunta si la pieza puede hacer creer real algo que no lo es, no si la IA
+ayudó. Si no confunde, no; si el texto pregunta por el uso, la verdad. Se decide sin preguntar;
+manda la regla de la máquina, si la hay.
+
 ## Integrar
 
 Lo haces tú, desde el worktree de tu cometido, con el flujo que documenta el proyecto.

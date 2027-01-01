@@ -531,11 +531,27 @@ def gate(payload, now=None):
 
 # ---------------------------------------------------------------- the supervisor's watcher
 
-def poll(project, owner_id, rows, now=None, snap=None, ask=None, known=()):
+QUIET_LOOK_S = 300
+
+
+def _mark(row, alive):
+    """What moves when a session starts something: its conversation and those of its helpers. None when it cannot be told."""
+    try:
+        main, subs = transcripts.session_files(row['cli'], row.get('cwd'))
+        info = os.stat(main)
+        return alive, info.st_mtime_ns, info.st_size, len(subs), max(map(util.file_mtime, subs), default=0)
+    except (OSError, TypeError):
+        return None
+
+
+def poll(project, owner_id, rows, now=None, snap=None, ask=None, known=(), quiet=None):
     """One round of the supervisor's watcher: `TASKREVIEW` for its own tasks that are due, `REVIEWLATE` once for the tasks
     another session left without review for `task_review_grace_min` more minutes, and `TASKOVERDUE` for what the limits of
     background work say of them. A session that cannot be looked at twice running is told too (R13). `known` are the sessions
-    of the project that are not watched: nothing is said of them either."""
+    of the project that are not watched: nothing is said of them either.
+
+    `quiet` is the memory of a watcher between its polls: a session with nothing live or recorded that time can make due, of
+    which nothing was said and whose conversation did not change, is looked at again only after QUIET_LOOK_S."""
     if limit_s() <= 0:
         return []
     from .bounded import engine, overdue, share
@@ -551,6 +567,11 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None, known=()):
             try:
                 if kept_still(row.get('cwd')):
                     continue
+                mark = _mark(row, alive) if quiet is not None else None
+                last = quiet.get(session) if mark else None
+                if last and last[0] == mark and now - last[1] < QUIET_LOOK_S:
+                    continue
+                said = len(lines)
                 if not alive:
                     lines.append(engine.lines_for(row, now, machine, queues)[0])
                 elif row['id'] == owner_id:
@@ -563,6 +584,11 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None, known=()):
                         if not speaks():
                             lines.append(late(row, now, machine))
                 polls['sessions'].pop(session, None)
+                if mark:
+                    if any(lines[said:]) or session in queues.get('pending', ()):
+                        quiet.pop(session, None)
+                    else:
+                        quiet[session] = mark, now
             except (Exception, SystemExit) as error:
                 seen = polls['sessions'].setdefault(session, {})
                 lines.append(overdue.failed(seen, row['id'], f'{type(error).__name__}: {error}', now))

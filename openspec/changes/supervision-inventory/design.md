@@ -301,3 +301,12 @@ from the files it names, a folder is listed once per pass and that search reads 
 The target of 5 % is not reached. Left, by weight: the conversation of a session where a question was asked is read again
 whole while it grows (`late_answers._scan`, about a third); the review of background work and the search for results
 nobody has seen, each minute; the one listing of the app folders per pass.
+
+Installed, the live watchers of the same machine, load over 20: 27 to 65 % of a core each before (`ps`, nine of them), 18 to
+32 %, mean 24 %, after (seven started after the install, 150 s window once warm).
+
+Second pass, on the expensive polls: a conversation that grew is read from where the last look ended (it was half of the
+remaining cost); a large folder of app records whose mtime did not move is not listed again within 60 s; a session with
+nothing that time can make due, whose conversation is still, is reviewed every five minutes, and so is the search for
+unshown results while it finds none (a delivery still settles for ten minutes before it is announced). Laboratory, same
+method: 23.0 % before this pass, 10.1 % after.
