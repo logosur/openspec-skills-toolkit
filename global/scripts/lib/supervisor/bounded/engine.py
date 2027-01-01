@@ -423,7 +423,7 @@ def look(session, cwd, state, table, now, machine):
         if task.get('loose'):
             left_over(session, state, task, speaks, machine, now)
         if task['view']['past'] or task.get('left') is not None:
-            task['under_way'] = total.under_way(task, tasks, machine.snap)
+            task.update(total.state_of(task, tasks, machine.snap))
     state['left'] = {t['id']: t['left'] for t in tasks if t.get('left') is not None}
     goals.prune(table, now)
     mark(session, table, tasks)
@@ -437,13 +437,13 @@ def left_over(session, state, task, speaks, machine, now):
     rec['alone'] = session not in machine.cli_pids          # it outlived its session: its end is not a cut
     mine, before = state['left'].get(task['id']) or {}, task['found'].get('loose')
     if before and not mine and before['pid'] != rec['pid'] and rec['start'] >= before['at'] - goals.SAME_MOMENT_S:
-        mine = {'ran': before['ran'], 'orders': before['orders']}      # the same work in another process (R16f)
+        mine = {'ran': before['ran']}      # the same work in another process (R16f)
     start = left.began(mine, rec['start'])
     if not left.old(start, now):
         return
     task['left'] = mine
     if now >= left.last(start):
-        task['found']['loose'] = {'pid': rec['pid'], 'at': now, 'ran': now - start, 'orders': mine.get('orders') or []}
+        task['found']['loose'] = {'pid': rec['pid'], 'at': now, 'ran': now - start}
     if not speaks:
         view['due'] = left.asks(mine, start, now)
     elif left.owed(mine, start, now) is None:
@@ -574,6 +574,8 @@ def measure(task, now):
         head += f', {overdue.SPENT}'
     if task.get('under_way'):
         bits.append(f'está en medio de {task["under_way"]}, que no se corta')
+    if task.get('mentions') and spent(task, now):
+        bits.append(overdue.MENTIONS + task['mentions'])
     passed = (task.get('left') or task['found']['clock'].get('acc') or {}).get('until')
     if passed and passed <= now:
         bits.append(f'dijiste que acababa a las {clock(passed)}')
@@ -618,8 +620,9 @@ def notice(session, items, now):
            and party(session, task['cwd']) == 'alone' for _, task, _ in items):
         asks += signed.SIGN.format(session=session)
     asks += ' ' + left.ASK.format(most=settings.SERVICE_MAX_MIN // 60) if loose else ''
-    if any(spent(task, now) and not task.get('under_way') for _, task, _ in items if task):
-        asks += ' ' + overdue.CUT.replace('{session}', session)
+    gone_by = [{'over': True, 'mentions': task.get('mentions')} for _, task, _ in items
+               if task and spent(task, now) and not task.get('under_way')]
+    asks += ' ' + overdue.ends(gone_by, session) if gone_by else ''
     return (f'Revisión de tareas en segundo plano: {len(items)} lleva(n) tiempo sin una revisión válida o se cortó sin '
             f'cerrar. Las lanzaste tú y solo tú respondes de ellas.\n{lines}\n'
             'Estos datos ayudan, no son la revisión, y que haya actividad no basta. Pregunta a cada ayudante qué está '
@@ -699,7 +702,7 @@ def overdue_items(row, tasks, table, machine, now):
             alive = session in machine.cli_pids
             if left.due(mine_left, left.began(mine_left, task['rec']['start']), alive, now):
                 items.append(left.item(task, mine_left, name_of(task['type'], task['id'], task['title']), alive, now,
-                                       share.tree(dict(task, snap=machine.snap)), facts(task, found, machine), task['under_way']))
+                                       share.tree(dict(task, snap=machine.snap)), facts(task, found, machine), task['under_way'], task['mentions']))
             continue
         if mine_left is not None and left.owed(mine_left, left.began(mine_left, task['rec']['start']), now) is None:
             continue
@@ -717,6 +720,8 @@ def overdue_items(row, tasks, table, machine, now):
         if over:
             said = [overdue.SPENT] + said
             mine['acc']['cut'] = task['rec']['start']
+        if over and task.get('mentions'):
+            said = said + [overdue.MENTIONS + task['mentions']]
         if task.get('under_way'):
             said = said + [f'está en medio de {task["under_way"]}']
         words = facts(task, found, machine)
@@ -724,6 +729,7 @@ def overdue_items(row, tasks, table, machine, now):
         items.append({'clock': mine, 'name': name_of(task['type'], task['id'], task['title']), 'age': view['age'], 'live': True,
                       'tries': view['tries'], 'account': not rule, 'pool': view['pool'] if view['queued'] else '',
                       'tree': share.tree(dict(task, snap=machine.snap)), 'over': over, 'under_way': task.get('under_way'),
+                      'mentions': task.get('mentions'),
                       'repeat': bool(mine.get('told')), 'facts': '; '.join(filter(None, [words, *said, about]))})
     for found in table.values():
         case = found['case']
@@ -776,7 +782,7 @@ def left_behind(key, known, now, machine, still):
                 if left.due(mine, left.began(mine, task['start']), False, now):
                     tree = share.tree(dict(task, rec={'loose': True}, snap=snap))
                     items.append(left.item(task, mine, name_of('command', task['id'], task['title']), False, now, tree,
-                                           under_way=total.under_way(task, [], snap)))
+                                           **total.state_of(task, [], snap)))
             state['left'] = kept
             if items:
                 share.told(session, items, now)
@@ -790,7 +796,8 @@ def queue_line(pool, lines):
         return lines[0]
     works = [re.sub(r'^TASKOVERDUE (\S+) 1 tarea\(s\) por encima de su límite: (.*?\.) (?:' + overdue.ENDS.pattern + r').*$', r'\1 \2', line)
              for line in lines]
-    flags = [{'over': overdue.SPENT in line, 'live': True} for line in lines]
+    flags = [{'over': overdue.SPENT in line, 'mentions': overdue.MENTIONS in line, 'under_way': 'está en medio de ' in line, 'live': True}
+             for line in lines]
     return (f'TASKOVERDUE cola «{pool}»: {len(lines)} tarea(s) por encima de su límite: {" ".join(works)} '
             f'{overdue.ends(flags, "<la de cada una>")}')
 

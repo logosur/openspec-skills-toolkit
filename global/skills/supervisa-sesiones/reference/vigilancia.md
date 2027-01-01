@@ -223,8 +223,9 @@ trabajo en segundo plano, y tú solo del tuyo y de que las demás atiendan el su
   quien supervisa. Entre todas las firmas suman 4 h (24 h un servicio o un proceso suelto): acaba a las 6 h, o a las 28.
 - **Al gastarlo se corta; no se pregunta.** Ese mismo turno: se guarda lo hecho (commits, lista de lo que falta y el error
   exacto), se para, y lo que queda se parte o se da a otro nuevo. Relanzar lo mismo no da más tiempo. Una hora después, al
-  desarrollador le llega un solo aviso de que la supervisión ha fallado. Un merge, un rebase o un despliegue en curso no se corta.
-  Solo un mensaje suyo posterior, que hable de ese trabajo, lo alarga, y una vez: `--order <id del mensaje>`.
+  desarrollador le llega un solo aviso de que la supervisión ha fallado. Un merge, un rebase o un despliegue en curso no se corta. Si
+  la línea dice que la orden solo lo **menciona**, mira si hay uno en marcha; si no lo hay, se corta.
+  Solo un mensaje suyo posterior, que hable de ese trabajo, lo alarga, y una vez, para uno solo: `--order <id del mensaje>`.
 - **Primero registra, después habla.** Hasta que `$L limits-check` pasa, lo que pasa de 30 min sin dar señales solo se anota, y
   rigen `TASKREVIEW` y `REVIEWLATE` como siempre. Lo cierto y la cuenta de lo que tarda se dicen desde el primer día.
 - **Antes de parar nada:** que no sea un límite de uso, un diálogo, una herramienta larga, un merge o un despliegue en

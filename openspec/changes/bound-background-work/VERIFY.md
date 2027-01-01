@@ -64,7 +64,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
 | R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
-| R16f | R16.37 to R16.41: `test_background_total` | passed, in the simulated machine; the table is below |
+| R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` | passed, in the simulated machine; the table is below |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
@@ -121,6 +121,20 @@ notice for each piece of work.
 Two starting data, and no expected value, in R16.34 (`OwnerTest`): the hour that the supervisor gives at 200, 400 before and 350 now, because R16f refuses it past 360.
 `test_r6_5_a_helper_of_150_minutes` changed with its scenario: at 130 its supervisor gave until 150 with `--expect-min`, and now that is refused (R6) and it signs
 that hour with a reason. So the session is asked at 135 too, and the supervisor hears at 150 and not at 160, as with every signed hour (R16d).
+
+Another agent attacked it on `d1d5df7c` with 11 tests (`test_background_refuted_total`), with everything else only recorded, as installed. Run there first, five of them failed. With the code of today
+ten pass and one is an expected failure; the 14 tests of `test_background_total` pass too:
+
+| Case | Before | Now |
+|---|---|---|
+| one message of the owner for two pieces of work | both accepted | the second refused (R16.43) |
+| the goals of the project gone, or damaged, and the same message again | accepted | refused (R16.43) |
+| a hung wait on `git merge-base` | «it is not to be cut, whatever its hour», without end | look, and cut it if there is none (R16.42) |
+| a reader of `deploy.log` | the same | the same (R16.42) |
+| ten passes that exit with 1 and the same last line | told to be cut at 360 | the same: expected failure, W-61 |
+
+One expected value changed in `UnderWayTest`: a test whose name speaks of a deploy, and `node deployment_notes.js`, were told only to be cut; now to look first and then cut
+(R16f, in doubt).
 
 ## What no test reaches
 

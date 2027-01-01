@@ -14,20 +14,25 @@ DECIDE = ('Decide sobre cada una, con `~/.claude/scripts/supervisor-lock review 
           'Hasta entonces sigue abierta.')
 
 SPENT = 'ha gastado todo el tiempo que se le puede dar'
-CUT = ('La que ha gastado todo el tiempo que se le puede dar se corta ahora: nadie le da más, lo firme quien lo firme. Antes guarda lo que '
-       'ha hecho (sus commits, la lista de lo que falta y el error exacto); después parte lo que queda o dáselo a otro nuevo, con eso y '
+MENTIONS = 'su orden o su nombre menciona '
+HOW = ('Antes guarda lo que ha hecho (sus commits, la lista de lo que falta y el error exacto); después parte lo que queda o dáselo a otro nuevo, con eso y '
        'nada más. El mismo encargo relanzado sigue con este reloj. Regístralo con `~/.claude/scripts/supervisor-lock review --session '
        '{session} --task <id> --decide relieved|stopped`.')
+CUT = f'La que ha gastado todo el tiempo que se le puede dar se corta ahora: nadie le da más, lo firme quien lo firme. {HOW}'
+LOOK = ('La que pasó de su total y menciona un despliegue, un merge o un rebase: mira ahora si hay uno en curso. Si lo hay, déjalo acabar y '
+        f'decide después; si no lo hay, se corta ahora. {HOW}')
 UNDER_WAY = 'La que está en medio de un merge, un rebase o un despliegue no se corta, sea la hora que sea: espera a que acabe y entonces decide.'
-ENDS = re.compile('|'.join(re.escape(text.split('{')[0][:30]) for text in (CHANGE, DECIDE, CUT, UNDER_WAY)))
+ENDS = re.compile('|'.join(re.escape(text.split('{')[0][:30]) for text in (CHANGE, DECIDE, CUT, LOOK, UNDER_WAY)))
 
 
 def ends(items, session):
     """What is to be done about those items, each thing once."""
     free = [i for i in items if not i.get('over') and not i.get('under_way')]
+    spent = [i for i in items if i.get('over') and not i.get('under_way')]
     return ' '.join(text for text, wanted in (
         (CHANGE, any(not i.get('account') for i in free)), (DECIDE, any(i.get('live') for i in free)),
-        (CUT, any(i.get('over') and not i.get('under_way') for i in items)), (UNDER_WAY, any(i.get('under_way') for i in items))) if wanted
+        (CUT, any(not i.get('mentions') for i in spent)), (LOOK, any(i.get('mentions') for i in spent)),
+        (UNDER_WAY, any(i.get('under_way') for i in items))) if wanted
     ).replace('{session}', session)
 
 
@@ -70,7 +75,7 @@ def line(session, row, items, now):
         clock = item['clock']
         clock.update(told=now, n=clock.get('n', 0) + 1, **({} if item.get('account') and not item.get('over') else {'ruled': now}))
         clock.pop('held', None)
-        clock['cut'] = bool(item.get('over') and not item.get('under_way'))
+        clock['cut'] = ('look' if item.get('mentions') else 'now') if item.get('over') and not item.get('under_way') else ''
         tries = f', {item["tries"]} intentos' if item['tries'] > 1 else ''
         text = f'{item["name"]}: {int(item["age"] // 60)} min de trabajo{tries}, aviso {clock["n"]}; {item["facts"]}.'
         clock.update(session=session, line=f'TASKOVERDUE {row} {text}')
@@ -91,14 +96,15 @@ def open_line(found):
 
 def hold(table):
     """The lines that hold the end of the supervisor's turn, `waits_stop_blocks_max` times for each notice."""
-    lines, cut = [], ''
+    lines, cut = [], {}
     for found in table.values():
         clock = found['clock']
         if open_line(found) and clock.get('held', 0) < settings.WAITS_STOP_BLOCKS_MAX:
             clock['held'] = clock.get('held', 0) + 1
             lines.append(clock['line'])
-            cut = cut or clock['session'] if clock.get('cut') else cut
-    return ' '.join(lines + ([CUT.replace('{session}', cut)] if cut else []))
+            if clock.get('cut'):
+                cut.setdefault(clock['cut'], clock['session'])
+    return ' '.join(lines + [text.replace('{session}', cut[how]) for how, text in (('now', CUT), ('look', LOOK)) if how in cut])
 
 
 def failed(seen, row, error, now):

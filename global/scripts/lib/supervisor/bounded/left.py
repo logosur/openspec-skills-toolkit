@@ -54,7 +54,7 @@ def due(mine, start, alive, now):
         (not alive or now - since >= cap(settings.TASK_REVIEW_GRACE_MIN))
 
 
-def item(task, mine, name, alive, now, tree, facts='', under_way=''):
+def item(task, mine, name, alive, now, tree, facts='', under_way='', mentions=''):
     """What the supervisor is told of one of them."""
     until = mine.get('until')
     if until is None:
@@ -70,7 +70,9 @@ def item(task, mine, name, alive, now, tree, facts='', under_way=''):
     spent = over(mine, start, now)
     words += [overdue.SPENT] if spent else []
     words += [f'está en medio de {under_way}'] if under_way else []
-    return {'clock': mine, 'name': name, 'age': now - start, 'over': spent, 'under_way': under_way, 'live': True, 'left': True, 'tries': 1, 'account': True,
+    words += [overdue.MENTIONS + mentions] if mentions and spent else []
+    return {'clock': mine, 'name': name, 'age': now - start, 'over': spent, 'under_way': under_way, 'mentions': mentions,
+            'live': True, 'left': True, 'tries': 1, 'account': True,
             'pool': '', 'tree': tree, 'start': task['start'], 'facts': '; '.join(filter(None, words))}
 
 
