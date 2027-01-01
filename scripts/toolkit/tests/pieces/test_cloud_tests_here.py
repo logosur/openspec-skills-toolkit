@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.tests.pieces.test_cloud_tests import HEAVY_JOB, SCRIPT, BuildBase
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 UNIT = 'bash unit.sh'
 SUITE = '''#!/bin/bash
@@ -724,7 +725,7 @@ class HereRunTest(HereBase):
 
     def test_a_cut_step_also_ends_what_it_started_in_a_container(self):
         mod = self.module()
-        inside = subprocess.Popen(['sleep', '300'], start_new_session=True)
+        inside = tied_popen(['sleep', '300'])
         self.addCleanup(inside.wait)
         self.addCleanup(inside.kill)
         with mock.patch.object(mod, 'container_execs', return_value=([inside.pid], [])) as found:

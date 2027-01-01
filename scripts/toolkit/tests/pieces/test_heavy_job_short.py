@@ -16,6 +16,7 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.tests.pieces.test_heavy_job_fairness import SCRIPT, SECOND, QueueCase  # noqa: E402
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 
 class ShortCase(QueueCase):
@@ -33,8 +34,8 @@ class ShortCase(QueueCase):
         return os.path.join(self.dir, 'short')
 
     def spawn_in(self, cwd, *args):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
