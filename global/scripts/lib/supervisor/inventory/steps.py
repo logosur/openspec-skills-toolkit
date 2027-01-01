@@ -302,10 +302,17 @@ def _product(name, args, shell, end, raw, notice):
 
 
 _HEAVY = {}
+# What a test or a build is called by. Reading a command with the classifier costs milliseconds and a turn can hold a
+# thousand of them, so one that names none of these is neither.
+RUNNERS = re.compile(r'test|e2e|\bci\b|check|smoke|gate|build|playwright|maestro|jest|npm|pnpm|yarn|emulator|avd|whisper'
+                     r'|torch|accelerate|ffmpeg|remotion|video|render|gradle|assemble|bundle|heavy-job|xargs|parallel'
+                     r'|\.sh\b|\.py\b', re.I)
 
 
 def _heavy(command):
     """The kind `heavy-job classify` gives a command, None for a light one or without the classifier."""
+    if not RUNNERS.search(command):
+        return None
     if command not in _HEAVY:
         try:
             from heavy_job_classifier import classify_command   # scripts/lib: settings puts it on the path

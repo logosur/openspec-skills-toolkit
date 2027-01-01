@@ -95,6 +95,26 @@ class RowsTest(SessionWorld):
                          ('local_sup', 'cli-sup', self.sup_pid))
         self.assertTrue(evidence['pid_started'])
 
+    def test_a_secret_in_a_command_is_not_shown(self):                       # V-57
+        self.supervisor_did([(30, None, 'Bash', 'cat /dev/stdin')])
+        self.add_wait(99002, self.sup_pid, 'mysql --password hunter2 TOKEN=hunter3 dump', age=1500, cwd=self.repo_dir)
+        self.add_watcher()
+        shown = json.dumps(self.sup())
+        self.assertIn('mysql', shown)
+        self.assertNotIn('hunter', shown)
+
+    def test_a_long_turn_is_not_read_whole_for_its_waits_and_helpers(self):
+        self.supervisor_did([(30, 30, 'Read', {'file_path': '/x'}), (25, None, 'Bash', 'cat /dev/stdin')])
+        self.add_wait(99002, self.sup_pid, 'cat /dev/stdin', age=1500, cwd=self.repo_dir)
+        self.add_watcher()
+        row = self.sup(before='''
+            from supervisor import stalls
+            def never(path, now, main=False, since=None):
+                assert not main, 'the main thread was scanned whole'
+            stalls.scan = never
+            ''')
+        self.assertEqual([b['label'] for b in row['evidence']['background']], ['cat /dev/stdin'])   # null when it raised
+
     def test_a_test_that_runs_is_a_wait(self):                              # V-34
         self.supervisor_did([(30, 0, 'Read', {'file_path': '/x'}), (9, None, 'Bash', 'make test')])
         self.add_wait(99003, self.sup_pid, 'make test', age=540, cwd=self.repo_dir)

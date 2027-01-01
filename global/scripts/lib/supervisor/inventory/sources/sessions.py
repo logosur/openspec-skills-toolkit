@@ -140,7 +140,8 @@ def measure(ref, ctx):
         if owner:
             thing.error = 'transcript not found'
         return thing
-    turn = steps.read(path, ctx.now, whole_closed=bool(owner))
+    turn = ctx.commons.get(path) or steps.read(path, ctx.now, whole_closed=bool(owner))   # read once in a look
+    ctx.commons[path] = turn
     if turn is None:
         thing.error = 'transcript could not be read'
         return thing
@@ -239,9 +240,7 @@ def _helpers(ctx, ref):
     """[(thread, step_at)] of the helpers of a session that have not ended."""
     row = {'cli': ref['cli'], 'cwd': ref['cwd']}
     out = []
-    for thread in stalls.threads(row, ctx.now):
-        if thread['agent'] == stalls.MAIN:
-            continue
+    for thread in stalls.threads(row, ctx.now, with_main=False):
         turn = steps.read(thread['path'], ctx.now)
         step = turn.last_step.at if turn and turn.last_step else turn.started_at if turn else None
         out.append((thread, step))
@@ -274,9 +273,11 @@ def _waits(ctx, ref, path, turn):
             break
     waiting = [o for o in pending if o.kind in SHELL_WAITS] or \
         ([turn.last_order] if not pending and turn.last_order and turn.last_order.wait else [])
-    scan = stalls.scan(path, ctx.now, main=True) if waiting else None
-    if scan is None:
+    if not waiting:
         return out
+    # The orders the turn waits in, already read: `stalls.scan` would read and weigh every order of a long turn again.
+    calls = [{'kind': 'wait' if o.wait else 'open', 'command': o.command} for o in waiting]
+    scan = {'calls': calls, 'pending': calls if pending else []}
     state, words = stalls.activity({'path': path, 'scan': scan}, {'cli': ref['cli'], 'cwd': ref['cwd']},
                                    ctx.machine, ctx.now)
     if state:

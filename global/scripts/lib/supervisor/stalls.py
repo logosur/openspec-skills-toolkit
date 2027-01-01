@@ -222,12 +222,12 @@ def meta_of(path):
     return hit[1], mtime
 
 
-def threads(row, now, cli_start=None):
+def threads(row, now, cli_start=None, with_main=True):
     """The live threads of a session: [{path, agent, title, scan}]. An agent the CLI marked finished, one whose last
     record closes its turn, and one that was writing before the CLI process started (it died with the old process) are out."""
     main, subs = transcripts.session_files(row.get('cli'), row.get('cwd'))
     out = []
-    for path in subs + ([main] if main else []):
+    for path in subs + ([main] if main and with_main else []):
         mtime = util.file_mtime(path)
         if not mtime or now - mtime > LIVE_FILE_S or (cli_start and mtime < cli_start):
             continue

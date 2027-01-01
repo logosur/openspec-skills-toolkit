@@ -318,6 +318,8 @@ def add_inventory_command(add):
     p.add_argument('--project', metavar='DIR', help='all the sessions of one project')
     p.add_argument('--all', action='store_true', help='every project (the default without --project or --dir)')
     p.add_argument('--hung', action='store_true', help='only the supervisors that stopped advancing')
+    p.add_argument('--would', action='store_true', help='who the passes in shadow would have told')
+    p.add_argument('--pass', dest='maker', choices=['timer', 'watcher'], help='make one remembered pass')
 
 
 def main():

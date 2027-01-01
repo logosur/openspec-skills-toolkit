@@ -168,5 +168,8 @@
     "section_max_chars": 4000,
     "keep_days": 14
   },
-  "recovery": {"mode": "look", "on": []}
+  "recovery": {"mode": "look", "on": []},
+  "inventory": {
+    "mode": "off"
+  }
 }
