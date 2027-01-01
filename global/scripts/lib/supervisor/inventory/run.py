@@ -24,26 +24,36 @@ def checkout_of(path):
         return os.path.realpath(path)
 
 
-def look(project=None, supervisors_only=False):
-    """(things, {id: Verdict}, problems, [what was not read], seconds). OSError when the machine cannot be read."""
+def _measured(source, ref, ctx):
+    try:
+        return source.measure(ref, ctx)
+    except Exception as exc:       # one that breaks is said; the others are still looked at
+        return sources.Thing(id=f"session:{ref['id']}", kind='supervisor' if ref['lock'] else 'session', state='rest',
+                             project=ref['project'], error=f'{type(exc).__name__}: {exc}')
+
+
+def look(project=None, supervisors_only=False, brief=False):
+    """(things, {id: Verdict}, problems, [what was not read], seconds). OSError when the machine cannot be read.
+
+    With `brief` what costs is looked at only for the rows that are in alarm without it, and then judged again."""
     ctx = sources.context()
+    ctx.brief = brief
     began = time.monotonic()
-    things, unread = [], []
+    things, looked, unread = [], [], []
     for source in sources.sources():
         try:
-            refs = source.find(ctx)
+            refs = source.find(ctx, supervisors_only=supervisors_only)
         except Exception as exc:
             raise OSError(f'the {source.NAME} could not be listed: {type(exc).__name__}: {exc}')
         for ref in refs:
             if project and ref['project'] != project or supervisors_only and not ref['lock']:
                 continue
-            try:
-                things.append(source.measure(ref, ctx))
-            except Exception as exc:       # one that breaks is said; the others are still looked at
-                kind = 'supervisor' if ref['lock'] else 'session'
-                broken = sources.Thing(id=f"session:{ref['id']}", kind=kind, state='rest', project=ref['project'],
-                                       marks={'standby': False}, error=f'{type(exc).__name__}: {exc}')
-                things.append(broken)
+            things.append(_measured(source, ref, ctx))
+            looked.append((source, ref))
     verdicts, problems = rules.judge(things, ctx.now, config())
+    if brief:
+        ctx.brief = False
+        things = [_measured(*one, ctx) if verdicts[thing.id].reason else thing for thing, one in zip(things, looked)]
+        verdicts, problems = rules.judge(things, ctx.now, config())
     unread.extend(f'{t.id}: {t.error}' for t in things if t.error)
     return things, verdicts, problems, unread, time.monotonic() - began

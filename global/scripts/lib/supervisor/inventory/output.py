@@ -65,7 +65,7 @@ def _listing(things, verdicts, problems, unread, took):
 def cmd_inventory(args):
     project = run.checkout_of(args.project or args.dir) if args.project or args.dir else None
     try:
-        things, verdicts, problems, unread, took = run.look(project, supervisors_only=args.hung)
+        things, verdicts, problems, unread, took = run.look(project, supervisors_only=args.hung, brief=args.hung)
     except OSError as exc:
         print(f'supervisor-lock inventory: {exc}', file=sys.stderr)
         return 1

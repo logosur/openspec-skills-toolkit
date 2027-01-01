@@ -61,6 +61,11 @@ class CommandTest(base.SessionWorld):
         self.assertEqual((row['watcher'], row['limit_until'], row['told']), (None, None, []))
         self.assertEqual([b['label'] for b in row['background']], ['cat /dev/stdin'])
 
+    def test_a_supervisor_waiting_for_its_test_is_not_hung(self):           # V-34
+        self.supervisor_did([(40, 0, 'Read', {'file_path': '/x'}), (30, None, 'Bash', 'make test')])
+        self.add_wait(99003, self.sup_pid, 'make test', age=1800, cwd=self.repo_dir)
+        self.assertEqual(self.hung(), [])
+
     def test_a_supervisor_without_a_watcher(self):                          # V-32
         self.supervisor_did([(20, None, 'text', 'done')])
         row, = self.hung()

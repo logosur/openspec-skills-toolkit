@@ -10,7 +10,7 @@ import io
 import os
 import re
 
-from ... import backlog, census, lock as lock_mod, projects, providers, stalls, transcripts, util, waits
+from ... import appindex, backlog, census, lock as lock_mod, projects, providers, stalls, transcripts, util, waits
 from .. import steps
 from . import Thing
 
@@ -34,15 +34,34 @@ def _newest(records, key, rank):
     return out
 
 
-def find(ctx):
+def _app_records(only):
+    """The records of the application that are not archived. With `only` just those of these ids, without opening the
+    thousands of the others: an id of the application is the name of its file."""
+    if only is None:
+        return census.read_json_files(census.app_glob(), live_only=True)
+    folder = os.path.dirname(census.app_glob())
+    found = []
+    for sid in only:
+        if str(sid).startswith('local_'):
+            found.extend(census.read_json_files(os.path.join(folder, glob.escape(sid) + '.json'), live_only=True))
+        else:
+            found.extend(r for path in appindex.may_carry(sid, census.app_glob())
+                         for r in census.read_json_files(glob.escape(path), live_only=True)
+                         if r.get('cliSessionId') == sid)
+    return found
+
+
+def find(ctx, supervisors_only=False):
     locks = {o['session_id']: o for o in lock_mod.all_lock_files() if o.get('session_id')}
-    apps = _newest(census.read_json_files(census.app_glob(), live_only=True), lambda r: r.get('sessionId'),
+    apps = _newest(_app_records(set(locks) if supervisors_only else None), lambda r: r.get('sessionId'),
                    lambda r: util.num(r.get('lastActivityAt')) or 0)
     clis = _newest((dict(r, _live=census.process_alive(r))
                     for r in census.read_json_files(os.path.join(census.cli_dir(), '*.json'))),
                    lambda r: r.get('hostSessionId') or r.get('sessionId'),
                    lambda r: (r['_live'], util.num(r.get('updatedAt')) or 0))
-    ids = set(apps) | set(locks) | {sid for sid, rec in clis.items() if rec['_live'] and not _archived(sid)}
+    ids = set(apps) | set(locks)
+    if not supervisors_only:
+        ids |= {sid for sid, rec in clis.items() if rec['_live'] and not _archived(sid)}
     # a lock may name the id of the conversation of a session that is listed under the id of the application
     other = {r.get('cliSessionId'): sid for sid, r in apps.items()}
     other.update({r.get('sessionId'): sid for sid, r in clis.items()})
@@ -126,6 +145,9 @@ def measure(ref, ctx):
         thing.error = 'transcript could not be read'
         return thing
     _facts(thing, turn, ctx, ref)
+    if ctx.brief:
+        evidence['background'] = None
+        return thing
     evidence['background'] = _background(ctx, ref) if pid else []
     if turn.open and thing.state == 'turn':
         thing.waits = _waits(ctx, ref, path, turn)

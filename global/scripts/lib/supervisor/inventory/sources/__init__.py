@@ -34,6 +34,7 @@ class Context:
     snap: object = None
     machine: object = None          # the processes and the queue of heavy work, read once and only when needed
     commons: dict = field(default_factory=dict)  # folder -> main checkout, asked of git once
+    brief: bool = False             # leave out what costs and only matters to a row in alarm: waits and background
 
 
 def context(now=None):

@@ -147,6 +147,21 @@ class RowsTest(SessionWorld):
         ''')
         self.assertEqual(sorted(rows), ['session:local_a'])
 
+    def test_looking_for_supervisors_only_opens_no_other_record(self):
+        self.app_record('local_idle', 'cli-idle')
+        result = self.py(textwrap.dedent('''
+            from supervisor import census
+            from supervisor.inventory import sources
+            from supervisor.inventory.sources import sessions
+            import os
+            asked, real = [], census.read_json_files
+            census.read_json_files = lambda pattern, **kw: asked.append(os.path.basename(pattern)) or real(pattern, **kw)
+            ctx = sources.context(NOW)
+            result = [[r['id'] for r in sessions.find(ctx, supervisors_only=True)], asked]
+        '''))
+        self.assertEqual(result[0], ['local_sup'])
+        self.assertNotIn('local_*.json', result[1])
+
     def test_a_list_of_processes_that_comes_empty_is_a_failure(self):       # V-13
         result = self.py(textwrap.dedent('''
             import os
