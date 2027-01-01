@@ -30,9 +30,9 @@
 - [x] 6.3 Validator, privacy check and contract check
 
 ## 8. More room in the cloud
-- [ ] 8.1 `runners_max`, the list of runners, `dispatch`, `settle` and the failed launch (LR19)
-- [ ] 8.2 `status`, `runner`, `sweep` and the titles with several runners (LR19)
-- [ ] 8.3 A run that returns gives way; `outdated`, with the lock of `wait` (LR20)
+- [x] 8.1 `runners_max`, the list of runners, `dispatch`, `settle` and the failed launch (LR19)
+- [x] 8.2 `status`, `runner`, `sweep` and the titles with several runners (LR19)
+- [x] 8.3 A run that returns gives way; `outdated`, with the lock of `wait` (LR20)
 
 ## 9. Quiet jobs
 - [ ] 9.1 Use per job, budget and extra slots in the admission (LR21, LR23)

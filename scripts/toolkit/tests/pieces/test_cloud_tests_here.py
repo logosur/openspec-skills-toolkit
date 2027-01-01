@@ -8,6 +8,7 @@ a script that obeys files of a control directory outside the checkout: `hold` ke
 """
 import contextlib
 import fcntl
+import io
 import json
 import os
 import signal
@@ -143,6 +144,11 @@ class HereBase(BuildBase):
         with mod.ledger(mod.Project(self.proj)) as data:
             data['runs'][rid].update(fields)
 
+    def change_ledger(self, edit):
+        mod = self.module()
+        with mod.ledger(mod.Project(self.proj)) as data:
+            edit(data)
+
     def entry(self, rid):
         return self.read_ledger()['runs'][rid]
 
@@ -239,6 +245,7 @@ class RecipeTest(HereBase):
                 kind, never = self.module().judge_here([command], self.proj)
                 self.assertIsNone(kind)
                 self.assertIn(why, never)
+        self.assertIn('builds an app', self.module().judge_here([UNIT, './gradlew assembleRelease'], self.proj)[1])   # one step is enough
         self.push_recipe({'suites': {'unit': {'command': './gradlew assembleRelease', 'here': './gradlew assembleRelease'}}})
         self.busy_runner()
         _, out = self.queued()
@@ -358,6 +365,119 @@ class RequestTest(HereBase):
         self.assertEqual(self.entry(rid)['suite'], 'affected')
         self.assertEqual(len(self.starts()), 1)
         self.assertFalse(os.path.exists(setup))
+
+    def copy_by_hand(self):
+        """The same suite, started by somebody in that checkout, without the cloud knowing."""
+        job = subprocess.Popen([sys.executable, HEAVY_JOB, 'run', '--kind', 'test', '--label', 'by hand', '--', 'bash', 'unit.sh'],
+                               env=self.env, cwd=self.proj, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.held.append(job)
+        self.until(self.starts, 'the copy to start')
+        return job
+
+    def test_a_copy_started_by_hand_gives_its_place(self):
+        self.set_slots(3)
+        self.busy_runner()
+        self.hold()
+        copy = self.copy_by_hand()
+        mod = self.module()
+        start = mod.start_here
+
+        def start_when_it_ended(proj, rids):
+            self.assertEqual(copy.wait(timeout=20), 76)
+            return start(proj, rids)
+        with mock.patch.object(mod, 'start_here', start_when_it_ended):
+            code, out = self.in_process(mod)
+        self.assertEqual(code, 0, out)
+        rid = [line.split()[1] for line in out.splitlines() if line.startswith('HERE ')][0]
+        self.release()
+        self.assertEqual(self.ended(rid)['state'], 'local')
+
+    def test_with_no_cloud_a_copy_started_by_hand_stays(self):
+        self.set_slots(3)
+        self.hold()
+        copy = self.copy_by_hand()
+        p = self.request(env={'FAKE_CLAUDE_MODE': 'launch-fail'})
+        self.assertEqual(p.returncode, 5, p.stdout)
+        self.assertIsNone(copy.poll(), 'the only run of that code was stopped')
+        self.release()
+        self.assertEqual(copy.wait(timeout=20), 0)
+        self.assertEqual(len(self.starts()), 1)
+
+    def in_process(self, mod, *args):
+        """A request inside this process, to look at it in the middle: (exit code, output)."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), mock.patch.object(
+                sys, 'argv', [SCRIPT, 'request', '--suite', 'unit', *args]), contextlib.chdir(self.proj):
+            try:
+                mod.main()
+                code = 0
+            except SystemExit as end:
+                code = end.code or 0
+        return code, out.getvalue()
+
+    def test_nobody_takes_or_expires_a_run_that_is_being_tried_here(self):
+        mod = self.module(FAKE_CLAUDE_MODE='launch-fail')
+        order, start = [], mod.start_here
+
+        def start_while_others_look(proj, rids):
+            order.append('start')
+            self.change_ledger(lambda data: data.pop('launch_backoff_until', None))
+            self.settle(FAKE_CLAUDE_MODE='launch-fail')
+            self.assertEqual(self.entry(rids[0])['state'], 'queued')
+            self.assertIsNone(self.pump_pass())
+            return start(proj, rids)
+        with mock.patch.dict(os.environ, {'FAKE_CLAUDE_MODE': 'launch-fail'}), \
+                mock.patch.object(mod, 'start_here', start_while_others_look), \
+                mock.patch.object(mod, 'ensure_pump', lambda *a, **kw: order.append('pump')):
+            code, out = self.in_process(mod)
+        self.assertEqual(code, 0, out)
+        rid = [line.split()[1] for line in out.splitlines() if line.startswith('HERE ')][0]
+        self.assertEqual(order[:2], ['pump', 'start'])
+        self.assertNotIn('trying_here_until', self.entry(rid))
+        self.assertEqual(self.ended(rid)['state'], 'local')
+
+    def test_who_asked_died_while_it_was_tried(self):
+        self.busy_runner()
+        self.write_config({'here': 'off'})
+        rid, _ = self.queued()
+        self.write_config({'here': 'when-queued'})
+        plan = {'commands': [UNIT], 'timeout_min': 5, 'kind': 'test', 'checkout': self.proj, 'env': {'PATH': self.env['PATH']}}
+        self.change_run(rid, here=plan, trying_here_until=time.time() + 60)
+        self.assertIsNone(self.pump_pass())
+        self.change_run(rid, trying_here_until=time.time() - 1)
+        self.assertEqual(self.pump_pass(), rid)
+
+    def test_given_back_before_it_started_is_not_here(self):
+        self.busy_runner()
+        mod = self.module()
+        reserve = mod.reserve_here
+
+        def reserve_and_lose(data, rid, now):
+            got = reserve(data, rid, now)
+            mod.leave_here(data, rid, now)
+            return got
+        with mock.patch.object(mod, 'reserve_here', reserve_and_lose):
+            code, out = self.in_process(mod)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('HERE ', out)
+        self.assertIn('not_here="it was given back before it started"', out)
+        self.assertEqual(self.starts(), [])
+
+    def test_a_request_that_cannot_start_gives_back_what_it_replaced(self):
+        self.busy_runner()
+        self.hold()
+        old = self.here()
+        self.until(self.starts, 'the first suite to start')
+        self.change_ledger(lambda data: data['runs'].pop('20270101-000000-c10d'))
+        self.push_recipe({'suites': {'unit': {'command': UNIT, 'here': {'command': UNIT, 'need_memory': 99}}}})
+        p = self.request(env={'FAKE_CLAUDE_MODE': 'launch-fail'})
+        self.assertEqual(p.returncode, 5, p.stdout)
+        runs = self.read_ledger()['runs']
+        self.assertEqual(list(runs), [old])
+        self.assertEqual(runs[old]['state'], 'queued')
+        self.assertIn('stopped for a newer request', runs[old]['here_returned'])
+        for key in ('superseded_by', 'finished', 'token', 'job'):
+            self.assertNotIn(key, runs[old])
 
 
 class RoomTest(HereBase):
@@ -528,8 +648,43 @@ class HereRunTest(HereBase):
         self.put('extra', 'echo x > left-behind.txt\n')
         self.assertGivenBack(self.start(), 'left-behind.txt')
 
+    def test_a_file_written_and_put_back(self):
+        self.put('extra', 'cp a.txt ../kept; echo broken >> a.txt; cat ../kept > a.txt\n')
+        self.assertGivenBack(self.start(), 'these files were written while it ran and then put back: a.txt')
+
+    def test_nothing_private_in_the_summary(self):
+        self.put('extra', 'echo "failed for dev@example.com"; exit 1\n')
+        e = self.ended(self.start())
+        self.assertEqual((e['state'], e['result']['summary']), ('local', 'failed for <email>'))
+
+    def test_what_it_leaves_in_the_background_ends_with_it(self):
+        mod = self.module()
+        self.assertEqual(mod.run_step(f'sleep 300 & echo $! > {self.ctl}/child; exit 3', self.proj, time.time() + 20), 3)
+        self.assertTrue(self.gone(self.child()))
+
+    def test_a_cut_step_also_ends_what_it_started_in_a_container(self):
+        mod = self.module()
+        inside = subprocess.Popen(['sleep', '300'], start_new_session=True)
+        self.addCleanup(inside.wait)
+        self.addCleanup(inside.kill)
+        with mock.patch.object(mod, 'container_execs', return_value=([inside.pid], [])) as found:
+            self.assertIsNone(mod.run_step('sleep 300', self.proj, time.time() + 0.2))
+        self.assertTrue(found.called)
+        self.assertEqual(inside.wait(timeout=5), -signal.SIGTERM)
+
+    def child(self):
+        with open(os.path.join(self.ctl, 'child')) as f:
+            return int(f.read())
+
+    def gone(self, pid):
+        try:
+            with open(f'/proc/{pid}/stat') as f:
+                return f.read().rsplit(')', 1)[1].split()[0] == 'Z'
+        except OSError:
+            return True
+
     def test_exits_that_are_not_a_result(self):
-        for code in ('75', '97', '126', '127', '130'):
+        for code in ('75', '97', '124', '126', '127', '130'):
             with self.subTest(code=code):
                 self.put('exit', code)
                 rid = self.start()
@@ -544,16 +699,8 @@ class HereRunTest(HereBase):
         self.busy_runner()
         rid = self.here(env={'CLOUD_TESTS_HERE_MINUTE_S': '1'})
         self.assertGivenBack(rid, 'passed its limit of 2 min')
-        with open(os.path.join(self.ctl, 'child')) as f:
-            child = int(f.read())
-
-        def gone():
-            try:
-                with open(f'/proc/{child}/stat') as f:
-                    return f.read().rsplit(')', 1)[1].split()[0] == 'Z'
-            except OSError:
-                return True
-        self.until(gone, 'the child of the suite to die')
+        child = self.child()
+        self.until(lambda: self.gone(child), 'the child of the suite to die')
 
     def test_a_step_that_does_not_exist(self):
         mod = self.module()
@@ -675,7 +822,7 @@ class ReturnTest(HereBase):
         self.busy_runner()
         now = time.time()
         rid = self.reserved(dispatched=now - 100, deadline=now - 10)
-        self.put_run('20270101-020000-5e5e', suite='unit', kind=None, state='sent', session='session_R1', created=now,
+        self.put_run('20270101-020000-5e5e', suite='unit', kind=None, target=None, state='sent', session='session_R1', created=now,
                      dispatched=now, deadline=now + 3600, result=None, finished=None)
         self.settle()
         e = self.entry(rid)
@@ -728,6 +875,18 @@ class ReadersTest(HereBase):
         self.assertNotIn('token', e)
 
 
+    def test_a_cloud_result_that_arrives_late_stops_the_job_here(self):
+        self.busy_runner()
+        self.hold()
+        rid = self.here()
+        self.until(self.starts, 'the suite to start')
+        job = self.entry(rid)['job']
+        self.publish_result(rid, self.tree())
+        self.settle()
+        self.assertEqual(self.entry(rid)['state'], 'done')
+        self.until(lambda: self.job_state(job) in ('finished', 'dead'), 'the job here to stop')
+
+
 class GuardTest(HereBase):
     """LR7: the controls do not stop their own run, and stop a copy."""
 
@@ -765,6 +924,9 @@ class GuardTest(HereBase):
         self.assertEqual(guard().returncode, 3)
         self.assertEqual(guard(CLOUD_TESTS_HERE_RUN='20270101-000000-dead').returncode, 3)
         self.assertEqual(guard(CLOUD_TESTS_HERE_RUN=rid).returncode, 0)
+        other = self.queued('--cloud')[0]   # the same code, asked for in the cloud: what runs here goes on
+        self.assertEqual(guard(CLOUD_TESTS_HERE_RUN=rid).returncode, 0)
+        self.assertIn(other, guard().stdout)
 
 
 class ReservationTest(HereBase):
@@ -796,6 +958,8 @@ class ReservationTest(HereBase):
         before = self.entry(rid)
         p = self.cli('here-run', rid, 'not-the-token', cwd=self.proj)
         self.assertEqual(p.returncode, 75)
+        self.assertEqual(self.cli('here-run', '20270101-000000-c10d', 'not-the-token', cwd=self.proj).returncode, 75)
+        self.assertEqual([name for name in os.listdir(self.state) if name.endswith('.here.lock') and rid not in name], [])
         self.release()
         self.ended(rid)
         self.put_run('20270101-040000-7e7e', state='queued', suite='unit', kind=None, result=None, finished=None, here=before['here'])

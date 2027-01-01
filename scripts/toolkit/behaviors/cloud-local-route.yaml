@@ -1,6 +1,7 @@
 # Behaviour contract of the place where cloud-tests runs a suite. How to add one, how the gates fail: README.md here.
 contract: cloud-local-route
-summary: A suite the cloud would leave waiting starts on this machine when there is room for it now.
+summary: The cloud runs several suites of a project at once, and one it would leave waiting starts on this machine when there
+  is room for it now.
 paths:
 - global/scripts/cloud-tests
 - global/config/cloud-tests.json
@@ -30,6 +31,9 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_a_red_is_told_and_not_reused
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_newer_code_replaces_the_run_here
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_an_affected_run_runs_its_steps_without_the_setup
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_nobody_takes_or_expires_a_run_that_is_being_tried_here
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_given_back_before_it_started_is_not_here
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_a_request_that_cannot_start_gives_back_what_it_replaced
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_no_free_slot
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_somebody_waits
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RoomTest::test_more_memory_than_there_is
@@ -43,6 +47,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_the_real_pump_starts_it_and_lives_while_it_runs
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_the_oldest_first_and_one_per_pass
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::PumpTest::test_the_path_of_who_asked
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_who_asked_died_while_it_was_tried
 - id: CR-RESULT-OF-THE-CODE
   statement: A run here gives a result only for exactly the requested code, run to its end; any other goes back to the
     cloud queue.
@@ -56,6 +61,10 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_steps_run_one_after_another_and_one_red_is_a_red
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_a_request_inside_a_heavy_job_takes_its_own_slot
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_the_stopped_job_gives_the_run_back
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_a_file_written_and_put_back
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_nothing_private_in_the_summary
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_what_it_leaves_in_the_background_ends_with_it
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::HereRunTest::test_a_cut_step_also_ends_what_it_started_in_a_container
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_killed_also_with_the_account_at_its_limit
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_a_reservation_nobody_fulfils
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReturnTest::test_a_run_that_had_waited_almost_three_hours
@@ -70,6 +79,9 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_an_unknown_state_is_not_green
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_one_an_older_version_sent_to_the_cloud
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_a_cloud_result_that_arrives_late_counts
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::ReadersTest::test_a_cloud_result_that_arrives_late_stops_the_job_here
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_a_copy_started_by_hand_gives_its_place
+  - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::RequestTest::test_with_no_cloud_a_copy_started_by_hand_stays
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::GuardTest::test_a_copy_by_hand_is_refused_and_the_run_goes_on
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::GuardTest::test_a_suite_that_wraps_itself
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::GuardTest::test_the_mark_of_another_run_opens_nothing
@@ -97,3 +109,35 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::MeasureTest::test_both_places
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::MeasureTest::test_nothing_yet
   - scripts/toolkit/tests/pieces/test_cloud_tests_here.py::MeasureTest::test_check_names_the_suites
+- id: CR-SEVERAL-RUNNERS
+  statement: The cloud keeps up to `runners_max` runs of a project at once, each on its own runner, and one that is silent or cannot be
+    launched does not stop the others.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_two_requests_at_once
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_a_free_runner_is_used_again
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_the_last_used_goes_first
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_all_of_them_busy
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_one_of_them_goes_silent
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_another_one_cannot_be_launched
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_none_can_be_launched
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_a_runner_that_refuses_gives_its_turn_to_the_next_one
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_the_most_is_a_setting_of_the_machine
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_a_ledger_of_the_previous_version
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_forget_drops_all_of_them
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_nobody_needs_the_second_one_any_more
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_all_of_them_get_the_title_of_the_project
+- id: CR-OUTDATED
+  statement: A run that came back from the cloud gives way to a newer request, and one whose branch has other code and that nobody waits
+    for is not sent.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_newer_code_was_already_asked_for
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_another_suite_or_branch_replaces_nothing
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_the_branch_moved_on_and_nobody_waits
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_it_had_waited_for_long
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_the_branch_is_gone
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_somebody_waits_for_it
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_what_stays
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_one_that_is_being_tried_here_is_left_alone
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_sweep_removes_the_marks_of_waits_that_were_killed

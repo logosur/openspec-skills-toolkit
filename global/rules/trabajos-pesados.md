@@ -142,14 +142,17 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - **Tests en la nube:** en un proyecto con `.claude/cloud-tests.json`, las suites que declara se piden con
   `~/.claude/scripts/cloud-tests request --suite <suite>` y se esperan con `cloud-tests wait <run>` en segundo plano.
   Las dos cosas son ligeras: `request` no se envuelve con `heavy-job`, tampoco cuando la suite acaba corriendo aquí.
-- **Si la nube la dejaría en cola y aquí hay hueco, la suite empieza aquí en el momento.** La nube corre una suite de cada
-  proyecto a la vez. Con `here` en la receta (la orden local de la suite; en `affected`, `true`), la misma petición mira esta
+- **Si la nube la dejaría en cola y aquí hay hueco, la suite empieza aquí en el momento.** La nube corre hasta
+  `runners_max` (3) suites de cada proyecto a la vez, cada una en su sesión. Con `here` en la receta (la orden local de la suite; en `affected`, `true`), la misma petición mira esta
   máquina: si `heavy-job` la admite ya, contesta `HERE` y corre en tu checkout; si no, `QUEUED` con el motivo
   (`not_here=…`), y cada minuto se vuelven a mirar los dos sitios. Nadie elige el sitio a mano ni lanza una copia local:
   se pide y se espera igual.
-  - Mientras corre aquí no se toca ese checkout: si su código cambia, no hay resultado y la suite vuelve a la cola de la nube.
+  - Mientras corre aquí no se toca ese checkout: si se escribe en un fichero de su código, no hay resultado y la suite vuelve a
+    la cola de la nube.
   - Un rojo de aquí se mira como cualquier otro, pero no se reutiliza: la siguiente petición va a la nube. Lo que exige un
-    resultado de la nube (compilar, lanzar un workflow) lo pide con `request --cloud`.
+    resultado de la nube (compilar una app, publicar) lo pide con `request --cloud`.
+  - Una petición que lleva `outdated_after_min` (30) en cola, sin nadie que la espere y con la rama ya en otro commit, caduca
+    (`EXPIRED … reason=outdated`): no se corre en local, se pide la del commit de ahora.
   - Una suite del proyecto sin `here` que podría correr aquí es trabajo pendiente de su receta: `cloud-tests check` las lista.
     Lo decide cada máquina con la clave `here` de la pieza `cloud-tests` (`auto`: solo donde caben dos trabajos a la vez).
 - **Solo los tests afectados (2026-12-11, «solo hay que correr las que estén afectadas por el cambio, no todas»):**
@@ -161,9 +164,9 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `heavy-job` la rechaza con 79 sobre un cambio acotado salvo `CLOUD_TESTS_FULL_WHY='<motivo>' heavy-job run …`, y un
   79 no se reintenta igual: se piden los afectados o se escribe el motivo. Se vuelve a `heavy-job` si contesta `LOCAL`,
   `LAUNCH_FAILED`, `EXPIRED` o `MISMATCH`, y el resultado local se anota con `record-local`. `QUEUED` es esperar turno
-  (ya se ha mirado si cabía aquí), y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local. Mientras la misma suite corre o espera turno en `cloud-tests`
-  para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un 76 no se reintenta, se
-  espera ese run.
+  (ya se ha mirado si cabía aquí), y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local. Mientras la misma suite corre o
+  espera turno en `cloud-tests` para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un
+  76 no se reintenta, se espera ese run.
 - **Un run en verde de la nube es la evidencia:** para el mismo commit se cita (`cloud-tests result <run>`, y por test
   `result <run> --tests --grep <patrón>`) en lugar de repetir la suite en local. Ningún encargo prohíbe `cloud-tests` a
   una sesión o a un subagente.

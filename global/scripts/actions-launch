@@ -401,9 +401,10 @@ class Launch:
         print(f'Comprobando {self.sha[:12]}: {command}', flush=True)
         code = subprocess.run(argv, cwd=self.top, stdout=sys.stderr).returncode
         if code:
-            why = {76: 'esa suite ya corre o ya pasó en la nube: usa --cloud-run <run>',
+            why = {76: 'esa suite ya corre o ya pasó con este código: si fue en la nube, usa --cloud-run <run>; si fue en esta '
+                       'máquina, pídela con `cloud-tests request --suite <suite> --cloud`',
                    77: 'compila una app, que va a la nube: `cloud-tests build`',
-                   79: 'basta con los tests afectados: `cloud-tests request --affected` y --cloud-run <run>',
+                   79: 'basta con los tests afectados: `cloud-tests request --affected --cloud` y --cloud-run <run>',
                    124: 'ha pasado su límite de tiempo'}.get(code, 'arregla lo que falla, publica el commit y repite')
             raise Refused(f'La comprobación local no pasa (salida {code}): {why}.')
         os.makedirs(os.path.dirname(path), exist_ok=True)
