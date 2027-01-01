@@ -24,6 +24,7 @@ from unittest import mock
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 
@@ -572,8 +573,8 @@ class SlotTestCase(unittest.TestCase):
                               timeout=timeout)
 
     def spawn(self, *args, env=None):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=env or self.env, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=env or self.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
@@ -833,8 +834,8 @@ class SlotTest(SlotTestCase):
         repo = os.path.join(self.dir, 'myrepo')
         os.makedirs(repo)
         subprocess.run(['git', 'init', '-q', repo], check=True)
-        proc = subprocess.Popen([sys.executable, SCRIPT, 'run', '--kind', 'tests', '--label', 'L1', '--', 'sleep',
-                                 '5'], env=self.env, cwd=repo, start_new_session=True)
+        proc = tied_popen([sys.executable, SCRIPT, 'run', '--kind', 'tests', '--label', 'L1', '--', 'sleep',
+                           '5'], env=self.env, cwd=repo)
         self.procs.append(proc)
         info = self.wait_for_json()
         self.assertEqual((info['kind'], info['label'], info['project']), ('tests', 'L1', 'myrepo'))
@@ -1343,7 +1344,7 @@ class ScanTest(SlotTestCase):
     scan = '1'
 
     def start_fake_pytest(self, env):
-        proc = subprocess.Popen(['bash', '-c', 'exec -a pytest sleep 20'], env=env, start_new_session=True)
+        proc = tied_popen(['bash', '-c', 'exec -a pytest sleep 20'], env=env)
         self.procs.append(proc)
         time.sleep(0.3)
         return proc
@@ -1377,8 +1378,8 @@ class ScanTest(SlotTestCase):
         self.assertEqual(free.returncode, 0, free.stderr)
 
     def start_fake_emulator(self, cwd, env=None):
-        proc = subprocess.Popen(['bash', '-c', 'exec -a emulator python3 -c "import time; time.sleep(30)" -avd t -port 5599'],
-                                env=env or self.env, cwd=cwd, start_new_session=True)
+        proc = tied_popen(['bash', '-c', 'exec -a emulator python3 -c "import time; time.sleep(30)" -avd t -port 5599'],
+                                env=env or self.env, cwd=cwd)
         self.procs.append(proc)
         time.sleep(0.4)
         return proc
@@ -1389,9 +1390,9 @@ class ScanTest(SlotTestCase):
         work = tempfile.mkdtemp(prefix='hj-cover-', dir=self.dir)
         other = tempfile.mkdtemp(prefix='hj-other-', dir=self.dir)
         env2 = dict(self.env, HEAVY_JOB_SLOTS='2')
-        holder = subprocess.Popen([sys.executable, SCRIPT, 'run', '--kind', 'e2e', '--label', 'smoke', '--', 'sleep', '30'],
-                                  env=env2, cwd=work, start_new_session=True, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True)
+        holder = tied_popen([sys.executable, SCRIPT, 'run', '--kind', 'e2e', '--label', 'smoke', '--', 'sleep', '30'],
+                            env=env2, cwd=work, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
         self.procs.append(holder)
         self.wait_for_json(0)
         mine = self.start_fake_emulator(work, env2)
@@ -1410,8 +1411,8 @@ class ScanTest(SlotTestCase):
     def test_only_top_most_process_of_a_tree_counts(self):
         env = self.env
         # pytest (bash) -> forks -> pytest (sleep): both match, only the parent is a job of its own
-        parent = subprocess.Popen(['bash', '-c', 'exec -a pytest bash -c "(exec -a pytest sleep 20) & wait"'],
-                                  env=env, start_new_session=True)
+        parent = tied_popen(['bash', '-c', 'exec -a pytest bash -c "(exec -a pytest sleep 20) & wait"'],
+                            env=env)
         self.procs.append(parent)
         time.sleep(0.5)
         children = [int(n) for n in os.listdir('/proc') if n.isdigit() and HJ._parent_pid(int(n)) == parent.pid]
@@ -1449,7 +1450,7 @@ class ScanTest(SlotTestCase):
                 'data = bytearray(b"x" * (80 << 20))\n'
                 'time.sleep(120)\n')
         env = dict(self.env, HEAVY_JOB_ML_MIN_RSS_MIB='50')
-        proc = subprocess.Popen([sys.executable, '-c', code], env=env, start_new_session=True)
+        proc = tied_popen([sys.executable, '-c', code], env=env)
         self.procs.append(proc)
         time.sleep(0.8)
         return proc
@@ -1977,7 +1978,7 @@ class LightPoolScanTest(SlotTestCase):
         path = os.path.join(base, name)
         with open(path, 'w') as handle:
             handle.write('sleep 20\n')
-        proc = subprocess.Popen(['sh', path, *args], env=env, start_new_session=True)
+        proc = tied_popen(['sh', path, *args], env=env)
         self.procs.append(proc)
         time.sleep(0.4)
         return proc

@@ -18,6 +18,7 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT  # noqa: E402
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 
@@ -75,8 +76,8 @@ class FairnessCase(unittest.TestCase):
                               timeout=timeout)
 
     def spawn(self, *args, env=None):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=env or self.env, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=env or self.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
@@ -228,8 +229,8 @@ class QueueCase(FairnessCase):
         return self.spawn(*args, '--', sys.executable, '-c', code, script=script), marker
 
     def spawn(self, *args, env=None, script=None):
-        proc = subprocess.Popen([sys.executable, script or SCRIPT, *args], env=env or self.env, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, script or SCRIPT, *args], env=env or self.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
@@ -584,8 +585,8 @@ class KeepTurnTest(QueueCase):
         marker = os.path.join(self.tmp, f'started-{name}')
         code = f'import time; open({marker!r}, "w").write(repr(time.time()))'
         args = ['run', '--label', label or name, *extra, '--', sys.executable, '-c', code]
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd or self.tmp,
-                                start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd or self.tmp,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         self.wait_registered(proc)
         return proc, marker
@@ -672,9 +673,9 @@ class KeepTurnTest(QueueCase):
         self.job('B')
         self.cancel(first)
         code = f'import time; open({os.path.join(self.tmp, "started-A")!r}, "w").write(repr(time.time()))'
-        takers = [subprocess.Popen([sys.executable, SCRIPT, 'run', '--label', 'A', '--', sys.executable, '-c', code],
-                                   env=self.env, cwd=self.tmp, start_new_session=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        takers = [tied_popen([sys.executable, SCRIPT, 'run', '--label', 'A', '--', sys.executable, '-c', code],
+                             env=self.env, cwd=self.tmp, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True) for _ in range(2)]
         self.procs.extend(takers)
         for taker in takers:
             self.wait_registered(taker)

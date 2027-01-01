@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 SANDBOX = tempfile.mkdtemp(prefix='heavy-job-vitals-home-')
@@ -211,8 +212,8 @@ class StatusTest(VitalsCase):
     def test_status_of_a_real_held_slot_carries_the_vitals(self):
         env = dict(os.environ, HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='0', HEAVY_JOB_POLL='0.2',
                    HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_SETTLE='0')
-        proc = subprocess.Popen([sys.executable, SCRIPT, 'hold', '--label', 'emu', '--', 'sleep', '30'], env=env,
-                                start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, 'hold', '--label', 'emu', '--', 'sleep', '30'], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         def stop():
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

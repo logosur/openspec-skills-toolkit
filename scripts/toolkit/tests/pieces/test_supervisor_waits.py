@@ -13,6 +13,7 @@ import textwrap
 import unittest
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 LIB = str(REPO_ROOT / 'global/scripts/lib')
 BTIME = 1_000_000
@@ -513,7 +514,7 @@ class StopAdviceTest(WaitsBase):
         # a real process tree under a real /proc: `kill -- -<pgid>` of the leader reaches both stages of the pipe
         import signal
         import time
-        proc = subprocess.Popen(['bash', '-c', 'sleep 600 | sleep 601'], start_new_session=True)
+        proc = tied_popen(['bash', '-c', 'sleep 600 | sleep 601'])
         self.addCleanup(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL))
         children = '/proc/%d/task/%d/children' % (proc.pid, proc.pid)
         for _ in range(100):
