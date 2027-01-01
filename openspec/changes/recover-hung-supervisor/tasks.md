@@ -22,7 +22,7 @@ too. So neither the tag of the task (3.4) nor the form of a notice (3.4b) can be
 of the application are one reminder and nothing else: what is left is empty, and it counts as not typed
 unless the event carries something attached.
 
-- [ ] 1.1 Failing tests of `rules`: findings and their order, outcomes, budget, success, and the clock with its three periods and every offset (R1, R3, R5, R6)
+- [x] 1.1 Failing tests of `rules`: findings and their order, outcomes, budget, success, and the clock with its three periods and every offset (R1, R3, R5, R6)
 - [ ] 1.2 Failing tests of the attempt: a run that dies after each step, stop once, message owed and each thing that holds it, one held and another hung,
   process with another start (R2, R3, R4, R6)
 - [ ] 1.3 Failing tests of the held post, of the sign of life and of the matcher in the settings; the present decisions of each touched hook, recorded before
