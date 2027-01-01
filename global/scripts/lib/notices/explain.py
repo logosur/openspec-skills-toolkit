@@ -16,7 +16,7 @@ import urllib.parse
 import uuid
 
 from notices import commands, settings
-from notices.store import clean, is_decision, is_open
+from notices.store import clean, is_open
 
 FILE = 'sessions.json'
 OPEN_S = 20
@@ -24,7 +24,7 @@ DRAFT_MAX = 4000
 HEAD = 4096     # the app writes the folder of a session at the start of its record
 MARK = 'notice-data'
 QUIET_S = 600   # a conversation whose matters are settled is left alone while somebody uses it
-DRAFT_QUIET_S = 1800    # one sent from a draft does not say its matters: this, once there is no decision left at all
+DRAFT_QUIET_S = 1800    # one sent from a draft does not say its matters: this, once none of those that were drafted waits
 KEEP = 50
 NOTICE = '~/.claude/scripts/notice'
 
@@ -139,8 +139,8 @@ class Explanations:
     def _ready(self, items):
         """A session already prepared for the same matters in the same state, if it has not finished."""
         same = [s['id'] for s in reversed(self.recorded()) if s['matters'] == signature(items) and not s.get('archived_at')]
-        done = {s['id'] for s in self.finished()} if same else ()
-        return next((ident for ident in same if ident not in done), None)
+        over = {s['id'] for s in self._sessions() if s['archived'] or s['finished']} if same else ()
+        return next((ident for ident in same if ident not in over), None)
 
     def _claude(self):
         path = os.pathsep.join([os.environ.get('PATH', ''), os.path.expanduser('~/.local/bin'), '/usr/local/bin', '/usr/bin'])
@@ -160,8 +160,8 @@ class Explanations:
         if code != 0 or not out.strip():
             return None
         with self.store.locked():
-            self.store.save(FILE, {'sessions': [*self.recorded(), {'id': session, 'matters': signature(items),
-                                                                  'opened_at': self.store.clock()}][-KEEP:]})
+            self.store.save(FILE, {**self.store.read(FILE, {}), 'sessions': [*self.recorded(), {
+                'id': session, 'matters': signature(items), 'opened_at': self.store.clock()}][-KEEP:]})
         return session
 
     def _show(self, session) -> bool:
@@ -186,7 +186,8 @@ class Explanations:
             return False
         with self.store.locked():
             data = self.store.read(FILE, {})
-            self.store.save(FILE, {**data, 'drafted': sorted({*data.get('drafted', []), *(i['key'] for i in items)})})
+            now = self.store.clock()
+            self.store.save(FILE, {**data, 'drafted': {**self._drafted(data, now), **{i['key']: now for i in items}}})
         return True
 
     # the sessions and their end
@@ -220,54 +221,50 @@ class Explanations:
                 found.append(record)
         return found
 
-    def listing(self) -> list[dict]:
-        """Every session that is not archived: its id, the one of the app if it has it, when it opened and if it finished."""
-        now, keep = self.store.clock(), self.cfg['session_keep_h'] * 3600
-        alive = {i['key']: is_decision(i) for i in self.store.all() if is_open(i, now) and not i.get('left_at')}
-        records = {r.get('cliSessionId'): r for r in self._of_the_app()}
-        rows = []
+    def _sessions(self) -> list[dict]:
+        """Every session known here or in the app: its id, the one of the app if it has it, when it opened, if it finished and if
+        it was archived, by the scheduled task or by the developer."""
+        now, keep, data = self.store.clock(), self.cfg['session_keep_h'] * 3600, self.store.read(FILE, {})
+        waiting = {i['key'] for i in self.store.all() if is_open(i, now) and not i.get('left_at')}
+        records, rows = self._of_the_app(), []
+
+        def add(ident, record, opened_at, matters, quiet, archived):
+            last = max(opened_at, _used_at(record))
+            rows.append({'id': ident, 'app': record.get('sessionId', ''), 'opened_at': opened_at, 'archived': bool(archived or record.get('isArchived')),
+                         'finished': now - last >= (keep if waiting.intersection(matters) else min(quiet, keep))})
+
         for s in self.recorded():
-            record = records.pop(s['id'], {})
-            if s.get('archived_at') or record.get('isArchived'):
-                continue
-            solved = not any(m[0] in alive for m in s['matters'])
-            last = max(s['opened_at'], _used_at(record))
-            rows.append({'id': s['id'], 'app': record.get('sessionId', ''), 'opened_at': s['opened_at'],
-                         'finished': now - last >= (min(QUIET_S, keep) if solved else keep)})
-        gone = {s['id'] for s in self.recorded()} | set(self.store.read(FILE, {}).get('archived', []))
-        for cli, record in records.items():
-            if not record.get('isArchived') and cli not in gone and record['sessionId'] not in gone:
-                last = _used_at(record)
-                rows.append({'id': cli or '', 'app': record['sessionId'], 'opened_at': last,
-                             'finished': now - last >= (keep if any(alive.values()) else min(DRAFT_QUIET_S, keep))})
+            own = next((r for r in records if s['id'] in (r.get('cliSessionId'), r['sessionId'].removeprefix('local_'))), {})
+            records = [r for r in records if r is not own]
+            add(s['id'], own, s['opened_at'], [m[0] for m in s['matters']], QUIET_S, s.get('archived_at'))
+        for record in records:      # sent from a draft: which one is not known, so it waits for the matters of them all
+            ident = record.get('cliSessionId') or ''
+            add(ident, record, _used_at(record), self._drafted(data, now), DRAFT_QUIET_S,
+                {ident, record['sessionId']} & set(data.get('archived', [])))
         return rows
+
+    def _drafted(self, data, now) -> dict:
+        """{matter: when a draft about it was opened}, while that draft can still be in use."""
+        drafted = data.get('drafted')
+        return {k: at for k, at in drafted.items() if now - at < self.cfg['session_keep_h'] * 3600} if isinstance(drafted, dict) else {}
+
+    def listing(self) -> list[dict]:
+        """What is open in the app and can be archived: one that never got there, or that the developer deleted, is not."""
+        return [{k: v for k, v in s.items() if k != 'archived'} for s in self._sessions() if s['app'] and not s['archived']]
 
     def finished(self) -> list[dict]:
         return [s for s in self.listing() if s['finished']]
 
     def archived(self, ident) -> bool:
-        """Note that a session was archived, by either of its identifiers. What it left without a decision is told again."""
-        known = {i for s in self.listing() if ident in (s['id'], s['app']) for i in (s['id'], s['app']) if i}
+        """Note that a session was archived, by either of its identifiers. The app may already say so."""
+        known = {i for s in self._sessions() if ident in (s['id'], s['app']) for i in (s['id'], s['app']) if i}
         if not known:
             return False
         with self.store.locked():
             data = self.store.read(FILE, {})
-            ended = [s for s in data.get('sessions', []) if s.get('id') in known]
-            for s in ended:
-                s['archived_at'] = self.store.clock()
-            matters = {m[0] for s in ended for m in s['matters']} if ended else set(data.pop('drafted', []))
+            for s in data.get('sessions', []):
+                if s.get('id') in known:
+                    s['archived_at'] = self.store.clock()
             data['archived'] = [*data.get('archived', []), *sorted(known)][-4 * KEEP:]
             self.store.save(FILE, data)
-        self._tell_again(matters)
         return True
-
-    def _tell_again(self, keys):
-        """A press took the notice of these matters away. With its session gone, one that still waits for the developer comes out
-        again, unless another session explains it."""
-        live = {s['id'] for s in self.listing()}
-        held = {m[0] for s in self.recorded() if s['id'] in live for m in s['matters']}
-        waiting = {i['key']: i['changed_at'] for i in self.store.open_items()
-                   if i['key'] in keys - held and is_decision(i) and i['seen_at'] and not i.get('left_at')}
-        if waiting:
-            self.store.mark(waiting, seen_at=None, shown_at=None)
-            self.store.wake()

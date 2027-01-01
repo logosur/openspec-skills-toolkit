@@ -138,7 +138,7 @@ What something is already mending SHALL be only in the list until that way is ex
 - **THEN** it is a decision on screen
 
 ### Requirement: Only what needs a decision insists
-An informative matter SHALL be shown at most once, in a transient notice that never stays until attended, and only within its life. A matter with a decision pending SHALL have no end of its own unless its sender declares one.
+An informative matter SHALL be shown at most once, in a transient notice that never stays until attended, and only within its life. A matter with a decision pending SHALL have no end of its own unless its sender declares one, and a relative one SHALL count only from when the developer closed it or from its last repetition. Opening its explanation SHALL NOT count as an answer: 24 hours later a matter that is still open SHALL be told again.
 
 #### Scenario: News while present
 - **WHEN** 3 informative matters are posted within the grouping wait
@@ -151,6 +151,15 @@ An informative matter SHALL be shown at most once, in a transient notice that ne
 #### Scenario: News that got old
 - **WHEN** the developer returns 11 minutes after an informative matter with the default life
 - **THEN** it is not shown and `notice list --all` has it
+
+#### Scenario: Nobody was there
+- **GIVEN** a decision whose sender gave a life of 12 hours
+- **WHEN** the developer returns three days later and it is not resolved
+- **THEN** its notice comes out
+
+#### Scenario: Opened and not decided
+- **WHEN** 24 hours pass after the press and the matter is still open, whether its session was shown, sent, archived by anybody or deleted
+- **THEN** its notice comes out again, without the matters that were resolved or left as they are
 
 ### Requirement: Pressing opens an explanation to decide on
 Pressing a decision notice SHALL open one session in the desktop app that already contains an explanation of every open matter of the notice, with numbered options and their consequences. It SHALL answer on screen at once, run one preparation at a time, and fall back to a filled draft when the session cannot be prepared or opened within its limits.
@@ -217,13 +226,20 @@ account change or by the revival task.
 - **THEN** it is not listed as finished yet
 
 #### Scenario: Sent from a draft
-- **WHEN** a session sent from a draft is quiet for 30 minutes and no decision is left in the list
+- **WHEN** a session sent from a draft is quiet for 30 minutes and none of the matters that drafts were opened for in the last 24 hours is waiting
 - **THEN** it is listed as finished
 
 #### Scenario: Forgotten
 - **WHEN** 24 hours pass with its matters open and nobody uses it
-- **THEN** it is listed as finished
-- **AND** once it is archived, the notice of what was not decided comes out again, and pressing it prepares another one
+- **THEN** it is listed as finished, and pressing the notice, which is out again, prepares another one
+
+#### Scenario: Archived before it is noted
+- **WHEN** the app already says that a session is archived and `notice sessions --archived` names it
+- **THEN** it is noted and the exit code is 0
+
+#### Scenario: Deleted in the app
+- **WHEN** the developer deletes a session of a press
+- **THEN** it is not listed as finished
 
 #### Scenario: An account change
 - **WHEN** the account changes with a temporary session open
@@ -370,7 +386,7 @@ The stand-in for `notify-send` SHALL turn a plain call into a matter and SHALL r
 
 #### Scenario: A plain critical call
 - **WHEN** a script calls it with `-u critical`, a title and a text
-- **THEN** there is a decision with the key of its application and title and a life of one day
+- **THEN** there is a decision with the key of its application and title, which ends two days after it is closed or last repeated
 
 #### Scenario: A script tells the end of its trouble
 - **WHEN** two calls have the same replacement hint of the desktop

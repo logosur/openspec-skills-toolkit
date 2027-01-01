@@ -12,7 +12,7 @@ import fnmatch
 from dataclasses import dataclass, field
 
 from notices import settings
-from notices.store import SEVERITIES, is_decision, is_open, past
+from notices.store import SEVERITIES, end_of, is_decision, is_open, past
 
 DECISION, NEWS = 'decision', 'news'
 APPEAR, QUIET, WITHDRAW, CHECK = 'appear', 'quiet', 'withdraw', 'check'
@@ -120,7 +120,7 @@ def _decisions(view, usable, later):
     slot, cfg = view.slots[DECISION], view.cfg
     decisions = [i for i in usable if is_decision(i)]
     unseen = order([i for i in decisions if not i['seen_at']])
-    earlier = len(decisions) - len(unseen)
+    earlier = sum(1 for i in decisions if i['seen_at'] and not i.get('left_at'))
     back = view.away_s >= cfg['reappear_after_s']
     new = [i for i in unseen if not i['shown_at'] or back and i['shown_at'] < view.present_since]
     # what left the screen without an answer (it was held, or over and back) comes out again, but never ahead of its turn
@@ -189,10 +189,12 @@ def plan(view: View) -> tuple[list[Op], float | None]:
     """The operations to do now, at most one for each slot, and when to look again if nothing happens before."""
     times = []
     for item in view.items:
-        if is_open(item, view.now) and item['severity'] != 'low' and item.get('expires_at') is not None:
+        if is_open(item, view.now) and item['severity'] != 'low':
             shown = any(item['key'] in s.keys for s in view.slots.values())
-            if shown or not item['shown_at']:
-                times.append(item['expires_at'])
+            if end_of(item) is not None and (shown or not item['shown_at']):
+                times.append(end_of(item))
+            if item.get('back_at'):
+                times.append(item['back_at'])
     usable = [i for i in view.items if is_open(i, view.now) and i['severity'] != 'low' and not held_by(i, view.items, view.cfg, view.now)]
     ops = [None if view.frozen else _decisions(view, usable, times.append), _news(view, usable, times.append)]
     return [op for op in ops if op], min((t for t in times if t > view.now), default=None)

@@ -29,7 +29,7 @@ the real desktop (7.2).
 
 - `claude --resume <id> --desktop`, from a terminal of its own (`script`), opened in the app a session made with `claude -p`: exit 0
   and "Imported CLI session … as Desktop session local_…". The explanation already written was on screen, with its two options, the model
-  Sonnet and the permission mode "Don't ask".
+  Sonnet. The app opens it in its mode "Accept edits": a command that is not allowed beforehand is asked for there.
 - `claude://code/new?q=…&folder=…` opened a new session with the text written and not sent, under a note of the app asking for caution
   with a prompt that comes from outside. Its model and mode were the ones of the app.
 - The first time, the app asked whether the folder is trusted; the second, it did not. Only the developer answers that.

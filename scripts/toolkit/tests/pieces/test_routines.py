@@ -1221,6 +1221,8 @@ class CommandsTest(RoutinesTestCase):
         self.assertEqual(self.main('notify', 'T', 'X', '--needs', 'hand:tried', '--severity', 'high', '--until', '9'), 1)
         self.notify.assert_called_with('T', 'X', '', **{**plain, 'needs': 'hand:tried', 'severity': 'high'}, until=9)
         self.notify.return_value = True
+        self.assertEqual(self.main('notify', 'T', 'X', '--needs', 'hand:tried'), 0)
+        self.notify.assert_called_with('T', 'X', '', **{**plain, 'needs': 'hand:tried'}, ttl=None)      # it waits for him
         self.assertEqual(self.main('notify', 'It works again', 'X', '--key', 'site'), 0)
         self.notify.assert_called_with('It works again', 'X', 'routines:site', **{**plain, 'state': 'It works again'}, ttl=43200)
 

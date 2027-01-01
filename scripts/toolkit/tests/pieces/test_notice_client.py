@@ -131,7 +131,7 @@ class StandIn(Base):
         items = self.items()
         self.assertEqual(items['notify-send:Backup:Done']['needs'], '')
         urgent = items['notify-send:Backup:Disk full']
-        self.assertEqual((urgent['severity'], round(urgent['expires_at'] - urgent['first_at'])), ('high', 86400))
+        self.assertEqual((urgent['severity'], urgent['ttl'], urgent['expires_at']), ('high', 172800, None))
         self.assertTrue(urgent['needs'].startswith('hand:'))
         self.assertEqual(len(self.lines()), 2)          # only the urgent one, which has two lines: there is no service here
 

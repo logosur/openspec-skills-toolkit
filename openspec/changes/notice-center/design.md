@@ -75,7 +75,7 @@ pieces ──► lib/notice_client.py (core) ──► notice post|resolve ─�
 | `--needs KIND:VALUE` | needs the developer (a decision), and where its answer goes: D2. Without it, informative | informative |
 | `--severity low\|normal\|high` | `high`: something the developer ordered is stopped, or something is being lost. `low`: something is on it already, so it is only in the list (D4) | `normal` |
 | `--state S` | what distinguishes this situation of the matter; a change of state is a real change | empty |
-| `--ttl SECONDS` / `--until EPOCH` / `--until-resolved` | life | informative: 600 s; decision: until resolved |
+| `--ttl SECONDS` / `--until EPOCH` / `--until-resolved` | life | informative: 600 s; decision: until resolved. The `--ttl` of a decision runs from when the developer closes it (D3) |
 | `--detail TEXT` (`-`: stdin) | context for the explanation, up to 6,000 characters | empty |
 | `--option JSON` (up to 4) | `{"label", "effect", "argv"}`: a choice, its consequence and, if there is one, the command that records it | none |
 | `--action JSON` | `{"label", "argv"}`: an extra button that runs this | none |
@@ -112,6 +112,15 @@ Posting an open key keeps `first_at`, updates texts and adds one to `count`. It 
 differs, `severity` rises, or an informative matter becomes a decision. Changed clears `seen` and `shown`. A different
 text, number or time is never a change. An informative life starts at `first_at`, so a repetition does not extend it; after a
 change it starts again.
+
+A decision does not run out while nobody has seen it, unless its sender gives an absolute end (`--until`). With a `ttl`, it
+ends that long after the developer closed its notice, or after its last repetition if that came later: so one that nobody
+will ever resolve does not stay in the list for good, and one that goes on happening stays closed. What was opened and not
+decided has no end.
+
+**A press is not an answer.** It marks the matter as seen only until `back_at`, `session_keep_h` (24) hours later. From then
+on the matter reads as not seen, so its notice comes out again, unless it was resolved, left as it is, or changed before. It
+depends on nothing else: neither on the scheduled task, nor on the session having been shown, sent, archived or deleted.
 
 A resolved matter that comes back within `flap_s` (600) keeps its `seen` and `shown`. After that it is new, except that an
 informative one shown in the last `repeat_s` (14,400) with the same state is stored and not shown.
@@ -214,8 +223,9 @@ the app gives it, and asks the developer there for what needs one. When nothing 
 
 - **Who answers for it:** the service, which records each session it opened (identifier, matters, states, time).
 - **When it ends:** when its matters are resolved, or left as they are by the developer, and nobody has used it for 10 minutes, so it does not close on who is still
-  reading or writing in it; or `session_keep_h` (24) hours after its last use: what was not decided in it stops being
-  `seen`, so its notice comes out again and prepares another one, unless another session explains it. One sent from a draft does not say its matters: it ends after 30 quiet minutes once no decision is left.
+  reading or writing in it; or `session_keep_h` (24) hours after its last use; by then the notice of what was not decided is out again (D3), and a press
+  prepares another one. One sent from a draft does not say its matters: it ends after 30 quiet minutes once none of those that
+  a draft was opened for in the last 24 hours waits. One that is not in the app, because it was never shown or the developer deleted it, is not listed.
 - **Who archives it:** the scheduled task of the app that already archives its own earlier runs, every 15 minutes, without
   asking; archiving itself would put a request for permission in front of the developer. That task
   (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`. Only the app can archive, and the service never writes in the files of the app: it
@@ -272,7 +282,7 @@ only with stand-ins that are in its own folder. An older program that calls
 ### D11. The stand-in
 
 `notify-send-gate` accepts the usual options. With `-A`, `-w`, `-p`, `-r` or an unknown option it runs the real one
-untouched. Otherwise: key `notify-send:<app>:<title>`, critical → `hand` with a life of `stray_ttl_s` (86,400), since nobody
+untouched. Otherwise: key `notify-send:<app>:<title>`, critical → `hand` with a `ttl` of `stray_ttl_s` (172,800: one that repeats every day stays closed), since nobody
 else is known to be on it; any other → informative. It finds the real one in `/usr/bin`, `/bin`, `/usr/local/bin`, never
 itself. The override declares it and links it; the installer does not write in `~/.local/bin`. A script that tells a trouble
 and later its end gives both the same hint `string:x-canonical-private-synchronous:<name>`, with which desktops already
@@ -300,7 +310,7 @@ goes to the real program too.
 | routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
 | routines paused by usage | `routines:paused` | informative until the usage is back | that time, or the pause is cleared |
 | routines sign-in | `routines:auth:<kind>` | `hand`, with action | the alert is cleared |
-| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`) | life, or another one with the same `--key K` (`routines:<K>`), which takes its place: "it works again" after "it is down"; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
+| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`); with `--needs`, no end unless it is given | life, or another one with the same `--key K` (`routines:<K>`), which takes its place: "it works again" after "it is down"; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
 | app relaunch | `app:<kind>` | `hand` when the app does not come back; informative otherwise | the app is back, or the state is readable |
 | session copies between accounts | `sessions:new`, `sessions:failing` | informative; the second until resolved | life; the next good pass |
 | fallback mode | `fallback:mode` | informative | life |

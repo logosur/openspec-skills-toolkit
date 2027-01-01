@@ -1,8 +1,8 @@
 """Matters on disk: one JSON file each, written whole and behind one flock, shared by every short-lived sender.
 
 A matter is open until it is resolved or its life ends. `shown_at` says that it came out in a banner, `seen_at` that
-the developer closed or opened it; neither is an answer. `rev` grows with each post or resolve: the service watches it,
-and what it has not processed yet tells a sender that the service is stuck.
+the developer closed or opened it; neither is an answer, so one that was opened comes out again at `back_at`. `rev` grows
+with each post or resolve: the service watches it, and what it has not processed yet tells a sender that the service is stuck.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ OPEN_MAX = 200
 KEEP_ENDED_S = 3 * 86400
 STUCK_S = 20
 SEVERITIES = ('low', 'normal', 'high')
+MARKS = ('shown_at', 'seen_at', 'back_at', 'left_at')   # what the developer knows of it: a change starts them again
 _CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
 _BROKEN = re.compile('[\ud800-\udfff]')     # bytes that were not UTF-8: they cannot be written
 
@@ -36,8 +37,11 @@ def is_decision(item) -> bool:
 
 
 def end_of(item):
-    """When it ended or will end, or None."""
+    """When it ended or will end, or None. The `ttl` of a decision runs from when the developer closes it, or from its last
+    repetition if it comes later: one that nobody has seen, or that was opened and waits for an answer, does not run out."""
     ends = [t for t in (item.get('ended_at'), item.get('expires_at')) if t is not None]
+    if is_decision(item) and item.get('ttl') and item.get('expires_at') is None and item.get('seen_at') and not item.get('back_at'):
+        ends.append(max(item['seen_at'], item['last_at']) + item['ttl'])
     return min(ends) if ends else None
 
 
@@ -47,10 +51,18 @@ def past(moment, now):
 
 
 def is_open(item, now) -> bool:
-    if item.get('ttl') and item['life_from'] - now > item['ttl']:
+    if item.get('ttl') and not is_decision(item) and item['life_from'] - now > item['ttl']:
         return False            # the clock went back more than a whole life: one that cannot be measured is over
     end = end_of(item)
     return end is None or now < end
+
+
+def come_back(item, now):
+    """The matter as it is now: what was opened `back_at` ago and nobody decided has not been seen."""
+    opened, back = item.get('seen_at'), item.get('back_at')
+    if opened and back and (now >= back or opened - now > back - opened):      # the second: the clock went back for longer than that
+        return {**item, 'seen_at': None, 'shown_at': None, 'back_at': None}
+    return item
 
 
 class Store:
@@ -108,7 +120,7 @@ class Store:
             with open(path, encoding='utf-8') as fh:
                 item = json.load(fh)
             if isinstance(item, dict) and isinstance(item.get('key'), str) and isinstance(item.get('first_at'), (int, float)):
-                return item
+                return come_back(item, self.clock())
         except FileNotFoundError:
             return None
         except (OSError, ValueError):
@@ -172,7 +184,7 @@ class Store:
             processed = self.read('service.json', {}).get('processed_rev', 0)
             old = self.get(key)
             item = self._merge(old, fresh, now)
-            item['expires_at'] = until if until is not None else item['life_from'] + ttl if ttl is not None else None
+            item['expires_at'] = until if until is not None else item['life_from'] + ttl if ttl is not None and not needs else None
             item['queued_at'] = old['queued_at'] if old and old.get('rev', 0) > processed and 'queued_at' in old else now
             item['rev'] = self._bump()
             self.write(self._path(key), item)
@@ -181,17 +193,17 @@ class Store:
 
     def _merge(self, old, fresh, now):
         born = {'first_at': now, 'last_at': now, 'changed_at': now, 'life_from': now, 'count': 1,
-                'shown_at': None, 'seen_at': None, 'left_at': None, 'ended_at': None}
+                **dict.fromkeys(MARKS), 'ended_at': None}
         if old is None:
             return {**born, **fresh}
         worse = (old.get('state') != fresh['state'] or (fresh['needs'] and not old.get('needs'))
                  or SEVERITIES.index(fresh['severity']) > SEVERITIES.index(old.get('severity', 'normal')))
-        marks = {k: old.get(k) for k in ('shown_at', 'seen_at', 'left_at')}
+        marks = {k: old.get(k) for k in MARKS}
         if is_open(old, now):
             item = {**born, **marks, **{k: old[k] for k in ('first_at', 'changed_at', 'life_from') if k in old},
                     'count': old.get('count', 1) + 1, **fresh}
             if worse:
-                item.update(changed_at=now, life_from=now, shown_at=None, seen_at=None, left_at=None)
+                item.update(changed_at=now, life_from=now, **dict.fromkeys(MARKS))
             return item
         item = {**born, **fresh}
         if not worse:
@@ -232,7 +244,7 @@ class Store:
         return [i['key'] for i in done]
 
     def mark(self, keys, **marks):
-        """Set `shown_at`, `seen_at` or `left_at` (the developer leaves it as it is). Not a post: the revision stays. With
+        """Set some of MARKS (`left_at`: the developer leaves it as it is). Not a post: the revision stays. With
         {key: `changed_at`}, what has changed since is another situation, which nobody has seen."""
         versions = keys if isinstance(keys, dict) else {}
         with self.locked():
@@ -240,6 +252,11 @@ class Store:
                 item = self.get(key)
                 if item and versions.get(key, item['changed_at']) == item['changed_at']:
                     self.write(self._path(key), {**item, **marks})
+
+    def opened(self) -> dict:
+        """The marks of a press: seen, until the session that it opens has had its time."""
+        now = self.clock()
+        return {'seen_at': now, 'back_at': now + self.cfg['session_keep_h'] * 3600}
 
     def wake(self):
         """Have the service look again: a mark alone does not tell it."""

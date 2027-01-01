@@ -261,6 +261,7 @@ class Sessions(Base):
                      {'id': 'done', 'matters': [['gone', '', 'normal']], 'opened_at': now - 900}])
         os.makedirs(os.path.join(self.tmp, 'app'))
         for name, cli, cwd, age, archived in (('a', 'old', self.folder, 25, False), ('b', 'draft', self.folder, 30, False),
+                                              ('one', 'one', self.folder, 0.25, False), ('done', 'done', self.folder, 0.25, False),
                                               ('c', 'fresh-draft', self.folder, 1, False), ('d', 'work', '/some/project', 90, False),
                                               ('e', 'gone-draft', self.folder, 90, True)):
             with open(os.path.join(self.tmp, 'app', f'local_{name}.json'), 'w') as fh:
@@ -269,25 +270,25 @@ class Sessions(Base):
 
     def record(self, sessions):
         with open(os.path.join(self.state, 'sessions.json'), 'w') as fh:
-            json.dump({'sessions': sessions}, fh)
+            json.dump({'sessions': sessions, 'drafted': {'d': time.time() - 3600}}, fh)
 
     def rows(self, *args):
         return {r['app'] or r['id'] for r in json.loads(self.notice('sessions', '--json', *args).stdout)}
 
     def test_finished_are_the_solved_the_forgotten_and_the_old_drafts(self):
-        self.assertEqual(self.rows(), {'one', 'local_a', 'done', 'local_b', 'local_c'})
-        self.assertEqual(self.rows('--finished'), {'local_a', 'done', 'local_b'})
+        self.assertEqual(self.rows(), {'local_one', 'local_a', 'local_done', 'local_b', 'local_c'})
+        self.assertEqual(self.rows('--finished'), {'local_a', 'local_done', 'local_b'})
         self.notice('resolve', 'd')
-        self.assertIn('one', self.rows('--finished'))
-        self.assertIn('local_c', self.rows('--finished'), 'a draft does not say its matters, but there is no decision left')
+        self.assertIn('local_one', self.rows('--finished'))
+        self.assertIn('local_c', self.rows('--finished'), 'what it was opened for is solved')
 
     def test_one_whose_decision_he_has_taken_is_finished_and_one_that_waits_for_it_is_not(self):
-        self.assertNotIn('one', self.rows('--finished'))
+        self.assertNotIn('local_one', self.rows('--finished'))
         self.notice('choose', 'd', '2')
-        self.assertIn('one', self.rows('--finished'), 'he left it as it is')
+        self.assertIn('local_one', self.rows('--finished'), 'he left it as it is')
 
     def test_once_archived_it_is_not_listed_again(self):
-        for ident in ('local_a', 'done', 'local_b'):
+        for ident in ('local_a', 'done', 'local_b'):    # by either of its identifiers
             self.notice('sessions', '--archived', ident)
         self.assertEqual(self.rows('--finished'), set())
         self.notice('sessions', '--archived', 'local_d', code=1)

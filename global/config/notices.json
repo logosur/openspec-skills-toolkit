@@ -8,7 +8,7 @@
   "flap_s": 600,
   "news_ttl_s": 600,
   "routine_ttl_s": 43200,
-  "stray_ttl_s": 86400,
+  "stray_ttl_s": 172800,
   "presence_idle_s": 180,
   "return_wait_s": 3,
   "reappear_after_s": 1800,

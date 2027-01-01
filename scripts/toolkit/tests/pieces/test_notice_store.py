@@ -154,8 +154,37 @@ class Merge(Base):
     def test_default_lives(self):
         self.assertEqual(self.post('news')['expires_at'], T0 + 600)
         self.assertIsNone(self.decide('decision')['expires_at'])
+        self.assertIsNone(self.decide('with one', ttl=600)['expires_at'])
         self.assertIsNone(self.post('open', until_resolved=True)['expires_at'])
         self.assertEqual(self.post('until', until=T0 + 5)['expires_at'], T0 + 5)
+
+    def test_the_life_of_a_decision_runs_from_when_he_closes_it(self):
+        self.decide(ttl=600)
+        self.now += 90 * 86400
+        self.assertEqual(len(self.store.open_items()), 1, 'nobody has seen it')
+        self.store.mark(['a'], shown_at=self.now, seen_at=self.now)
+        self.now += 500
+        self.decide(ttl=600)
+        self.now += 500
+        self.assertEqual(len(self.store.open_items()), 1, 'it has happened again since')
+        self.now += 100
+        self.assertEqual(self.store.open_items(), [])
+
+    def test_what_was_opened_and_not_decided_has_not_been_seen_a_day_later(self):
+        for key in 'abc':
+            self.decide(key, ttl=600)
+            self.store.mark([key], shown_at=T0, **self.store.opened())
+        self.store.mark(['b'], seen_at=T0, back_at=None, left_at=T0)
+        self.now += 300
+        self.assertEqual(self.decide('a', ttl=600)['seen_at'], T0, 'a repetition is not news')
+        self.decide('c', ttl=600, state='worse')
+        self.assertIsNone(self.store.get('c')['back_at'], 'a change starts again')
+        self.now = T0 + 86399
+        self.assertEqual({i['key']: i['seen_at'] for i in self.store.open_items()}, {'a': T0, 'c': None}, 'the one he left is over')
+        self.now = T0 + 86400
+        self.assertEqual((self.store.get('a')['seen_at'], self.store.get('a')['shown_at']), (None, None))
+        self.store.mark(['a'], seen_at=self.now)
+        self.assertEqual(self.store.get('a')['seen_at'], self.now, 'this time he closed it')
 
     def test_resolve_by_key_and_by_pattern(self):
         for key in ('r:1', 'r:2', 's:1', 'r:[x]'):

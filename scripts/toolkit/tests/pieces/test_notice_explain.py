@@ -155,54 +155,52 @@ class Session(Base):
         return path
 
     def test_a_first_press_reads_no_record_of_the_app(self):
-        self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
+        self.in_the_app()
         with mock.patch.object(Explanations, '_of_the_app', side_effect=AssertionError('read')):
             self.assertTrue(self.explain.open(self.matters('a')))
 
-    def archive_all(self):
-        for s in self.explain.finished():
-            self.explain.archived(s['id'] or s['app'])
+    def in_the_app(self):
+        self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
 
-    def test_after_the_limit_what_he_did_not_decide_is_told_again_and_opens_another_session(self):
-        items = self.matters('a', 'b')
-        self.explain.open(items)
-        first = self.explain.recorded()[0]['id']
-        self.store.mark(['a', 'b'], seen_at=self.now, shown_at=self.now)
-        self.now += 23 * 3600
-        self.archive_all()
-        self.assertTrue(self.store.get('a')['seen_at'], 'the session is still there')
-        self.store.mark(['b'], left_at=self.now)
-        self.now += 2 * 3600
-        self.archive_all()
-        a, b = self.store.get('a'), self.store.get('b')
-        self.assertEqual((a['ended_at'], a['seen_at'], a['shown_at']), (None, None, None), 'open, and its notice comes out again')
-        self.assertTrue(b['seen_at'], 'he left this one as it is')
-        self.assertTrue(self.explain.open(self.store.open_items()))
-        self.assertNotEqual(self.explain.recorded()[-1]['id'], first)
-
-    def test_what_another_session_explains_is_not_told_again(self):
+    def test_noting_one_that_the_app_has_already_archived(self):
+        self.in_the_app()
         self.explain.open(self.matters('a'))
-        self.now += 20 * 3600
-        self.explain.open(self.matters('a', 'b'))
-        self.store.mark(['a', 'b'], seen_at=self.now)
-        self.now += 5 * 3600
-        self.archive_all()
-        self.assertTrue(self.store.get('a')['seen_at'])
-        self.assertEqual(len(self.explain.listing()), 1)
+        ident = self.explain.recorded()[0]['id']
+        self.app_record('one', ident, self.now)
+        self.now += 25 * 3600
+        self.assertEqual([s['app'] for s in self.explain.finished()], [f'local_{ident}'])
+        self.app_record('one', ident, self.now, isArchived=True)        # the scheduled task archives first and notes it afterwards
+        self.assertTrue(self.explain.archived(f'local_{ident}'))
+        self.assertTrue(self.explain.recorded()[0]['archived_at'])
+        self.assertFalse(self.explain.archived('local_unknown'))
 
-    def test_what_was_sent_as_a_draft_is_told_again_too(self):
+    def test_one_that_he_archived_is_not_opened_and_one_that_he_deleted_is_not_listed(self):
+        self.in_the_app()
+        self.explain.open(self.matters('a'))
+        ident = self.explain.recorded()[0]['id']
+        path = self.app_record('one', ident, self.now, isArchived=True)
+        self.explain.open(self.matters('a'))
+        self.assertEqual(self.prepared(), 2, 'another one')
+        os.unlink(path)
+        self.now += 25 * 3600
+        self.assertEqual(self.explain.listing(), [], 'nothing of it is left to archive')
+
+    def test_a_draft_waits_for_what_it_was_opened_for_and_for_nothing_else(self):
+        self.in_the_app()
         self.codes(prepare=1)
         self.explain.open(self.matters('a'))
-        self.matters('closed')
-        self.store.mark(['a', 'closed'], seen_at=self.now)
-        with mock.patch.object(self.explain, '_of_the_app', lambda: [{'sessionId': 'local_d', 'cliSessionId': 'd', 'createdAt': self.now * 1000}]):
-            self.now += 1
-            self.explain.archived('local_d')
-        self.assertIsNone(self.store.get('a')['seen_at'])
-        self.assertTrue(self.store.get('closed')['seen_at'], 'he closed this one himself')
+        self.matters('of another project')
+        self.app_record('one', 'draft', self.now)
+        self.now += 1801
+        self.assertEqual(self.explain.finished(), [], 'he has not decided')
+        self.codes(prepare=0)
+        self.explain.open(self.matters('b'))        # a session of its own does not make it forget
+        self.assertEqual(self.explain.finished(), [])
+        self.store.resolve('a')
+        self.assertEqual([s['app'] for s in self.explain.finished()], ['local_draft'])
 
     def test_a_settled_conversation_ends_when_nobody_uses_it(self):
-        self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
+        self.in_the_app()
         self.explain.open(self.matters('a', 'b'))
         ident = self.explain.recorded()[0]['id']
         opened = self.now
@@ -219,7 +217,7 @@ class Session(Base):
         self.assertEqual(finished(), [f'local_{ident}'])
 
     def test_of_the_records_of_the_app_only_the_newest_copy_of_its_own_sessions_is_read(self):
-        self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
+        self.in_the_app()
         self.app_record('one', 'mine', self.now - 60, isArchived=True)
         self.app_record('two', 'mine', self.now - 90)
         self.app_record('one', 'kept', self.now - 90, isArchived=True)

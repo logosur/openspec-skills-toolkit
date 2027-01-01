@@ -127,6 +127,13 @@ def mark_alerted(key, owner, **fields):
         locked.write(key, current)
 
 
+def forget_alert(key, owner):
+    """The stop that was told is over, and so is its notice."""
+    if 'alerted_at' in owner or 'alert_kind' in owner:
+        providers.notice_over(stopped_key(key))
+        mark_alerted(key, owner, alerted_at=None, alert_kind=None, alert_reason=None, alert_needs=None, alert_turn_end=None)
+
+
 def tell_unwatched(owner, local):
     """A supervisor ended its turn twice without a watcher. It only goes in the list: the watchdog takes it away when the
     session is alive again, and asks for a person if nothing wakes it."""
@@ -237,6 +244,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         use_cloud = os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0'
         reports.ensure_for(owner, cloud_enabled=use_cloud)   # its own pause and standby checks; silent, never raises, never changes this output
         if quiet_on_purpose(owner):
+            if args.notify:     # its notice is over: if the supervision is still stopped afterwards, that is a new incident
+                forget_alert(key, owner)
             continue
         if use_cloud and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
@@ -317,9 +326,8 @@ def cmd_watchdog(args, pushed=frozenset()):
                          alert_needs=bool(tried), alert_turn_end=None)
         elif kind is None and owner.get('alert_reason') == 'idle' and still(f'stopped:{key}'):
             pass    # its last beat is recent, but it ended the turn without a watcher and nothing has moved since
-        elif kind is None and ('alerted_at' in owner or 'alert_kind' in owner):
-            providers.notice_over(stopped_key(key))
-            mark_alerted(key, owner, alerted_at=None, alert_kind=None, alert_reason=None, alert_needs=None, alert_turn_end=None)
+        elif kind is None:
+            forget_alert(key, owner)
     return 0
 
 

@@ -189,6 +189,24 @@ class Supervision(Store, memory_tests.MemoryGateTest):
         self.assertEqual((item['needs'], item['severity']), ('', 'low'), 'its supervisor opens it')
         self.assertTrue(self.still('no-questions'))
 
+    def test_still_stopped_after_a_pause_it_is_told_again(self):
+        script = os.path.join(self.tmp, 'project-pause')
+        with open(script, 'w') as fh:
+            fh.write(f'import os\ndef paused_marker(path):\n    return {{"at": "x"}} if os.path.exists({script + ".on"!r}) else None\n')
+        self.env['PROJECT_PAUSE_BIN'] = script
+        self.lock(heartbeat='2020-01-01T00:00:00+00:00')
+        self.watchdog()
+        self.assertIn(self.stopped, self.matters())
+        open(script + '.on', 'w').close()
+        self.run_cli('watchdog')
+        self.assertIn('alerted_at', self.lock(), 'only the one that notifies touches it')
+        self.watchdog()
+        self.assertNotIn(self.stopped, self.matters())
+        self.assertNotIn('alerted_at', self.lock())
+        os.unlink(script + '.on')
+        self.watchdog()
+        self.assertTrue(self.matters()[self.stopped]['needs'].startswith('hand:'))
+
     def test_a_lock_that_is_gone_or_paused_holds_nothing(self):
         self.lock(heartbeat='2020-01-01T00:00:00+00:00')
         self.watchdog()
