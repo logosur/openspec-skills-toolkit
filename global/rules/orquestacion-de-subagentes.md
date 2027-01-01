@@ -1,6 +1,6 @@
 # Orquestación de subagentes
 
-- Unas cinco llamadas: hazlo tú. Antes de lanzar, agentes y piezas a las tareas.
+- Unas cinco llamadas: hazlo tú. Antes de lanzar, apunta agentes y piezas en la lista de tareas.
 - Un agente por pieza, un encargo con sus preguntas y microtareas; verifica cada paso. Paralelo solo si es disjunto.
 - `SendMessage` al mismo si actuó hace <5 min o su contexto es menor; si no, otro con ficheros, resultados y error exacto.
 - Agente nuevo adrede (rol, modelo, verificar aparte o a ciegas, panel, contexto limpio): dilo en `description`.
