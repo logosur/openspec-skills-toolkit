@@ -201,3 +201,36 @@ time; no supervisor would have had more than one signal an hour; and no legitima
 - **Judging each row with a model.** It costs on every pass and gives one more claim.
 - **Stopping what is in alarm.** Its one mistake destroys the work it was there to protect.
 - **A written reason that extends a deadline.** It is how a hung task was approved again and again.
+
+## D13. First part built: the sessions, and the rows the recovery reads
+
+Built: `steps.py` (a module added to D3: D4's step and product, for every reader), `sources/__init__.py`,
+`sources/sessions.py`, `rules.py`, `run.py` without memory, `output.py` and the command. Not built: the helpers and processes
+sources, `memory.py`, the limits of time of a pass, the calls from `watchdog.py`, `watch.py` and `hook.py`, `mode`, `--would`,
+`together` and coming back. The command works whatever `mode` says, because it only reads.
+
+The rows (format 1), a contract with `recover-hung-supervisor`: `supervisor-lock inventory --hung --json` gives the supervisors
+in alarm for `quiet`, `no-product`, `approval`, `dead`, `vacant` or `no-watcher`; `--json --project DIR` gives every session of
+one project, each with `alarm`. Fields in `inventory/output.py`. A machine that cannot be read gives exit 1 and no output, so
+that nothing is taken for "nothing hung". `told` is empty until there is memory. A row that cannot be read is `unread`: it is in
+the listing and in `--project`, said on the error output, and not in `--hung`.
+
+Decided while building, where the text above did not say:
+
+1. A turn ends with an answer that asks for no order, an error of the API or an interruption, unless a stop hook sent it on.
+   Local commands, compaction summaries, side chains and the notice of what a dead process left behind open no turn.
+2. A step counts when it ends, or when it was given while it has no result. A command repeated with another description is the
+   same order. A product in the background counts when its notice arrives; a refused one, or one that never got its turn in
+   the queue, is none. The total limit is counted inside the open turn only, since nothing is remembered between two looks.
+3. `since` of an alarm is the moment its deadline passed. `repeats` adds to `quiet`, it is no reason of its own.
+4. A session is `approval` with a pending order that ends at once (a read, an edit, a read-only command) and no process for
+   it. A command that still runs keeps the turn open and is judged as quiet after its limit.
+5. A wait is reported only when something of it is seen: a helper that stepped in the last 14 minutes, or `stalls.activity`
+   saying running or queued. Either excuses for at most 120 minutes.
+6. A paused project and a machine on standby are never `dead`, `vacant` or `no-watcher`: nothing is expected of them, and a
+   paused one keeps its lock on purpose. A turn that is open and quiet is still in alarm, and nobody is told of it.
+7. A supervisor that `asleep.py` says was ordered asleep is no row. Without that module nothing is asleep.
+8. A list of commands and helpers that could not be read is `null`, never empty. A command is named by its program and first
+   words: options and their values, assignments and what looks like a key are dropped.
+9. The last step and the last product are looked for from the end, so that a turn with a thousand commands does not make
+   every look read all of them.
