@@ -6,11 +6,8 @@ import subprocess
 import time
 
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
-<<<<<<< HEAD
-from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
-=======
 from scripts.toolkit.tests.pieces._tied import tied_popen
->>>>>>> origin/main
+from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 
 STAMP = '2026-12-05T10:00:00Z'
 
