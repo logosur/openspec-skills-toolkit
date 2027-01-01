@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -105,12 +106,72 @@ class WithoutTheModule(Base):
         patch = mock.patch.object(notice_client, 'NOTICE', '/nonexistent/notice')
         patch.start()
         self.addCleanup(patch.stop)
+        self.desktop(1)
+
+    def desktop(self, number):
+        self.program('gdbus', f"""echo "(':1.{number}',)" """)
+
+    def tray(self):
+        """A desktop that gives each notice a number, and keeps the ones that nobody replaces."""
+        os.makedirs(f'{self.tmp}/tray')
+        self.program('notify-send', f"""[ "$1" = -p ] || exit 1
+if [ "$2" = -r ]; then id=$3; else id=7; until mkdir {self.tmp}/tray/$id 2>/dev/null; do id=$((id + 1)); done; sleep 0.1; fi
+mkdir -p {self.tmp}/tray/$id; echo "$*" > {self.tmp}/tray/$id/text; echo $id""")
+        return lambda: {n: open(f'{self.tmp}/tray/{n}/text').read().split(' -- ')[1].strip() for n in os.listdir(f'{self.tmp}/tray')}
 
     def test_an_ordinary_notice(self):
         self.assertTrue(notice_client.post('k', 'T', 'x', app='App'))
         self.assertTrue(notice_client.post('k', 'T', 'x', needs='hand:x', severity='high', action={'label': 'Go', 'argv': ['a', 'b c']}))
-        self.assertEqual(self.lines(), ['-a|App|-u|normal|--|T|x|', '-a|Claude|-u|critical|--|T|x', "Go: a 'b c'|"])
+        self.assertEqual(self.lines(), ['-p|-a|App|-u|normal|--|T|x|', '-p|-r|7|-a|Claude|-u|critical|--|T|x', "Go: a 'b c'|"])
         self.assertTrue(notice_client.resolve('k'))
+
+    def test_one_that_repeats_takes_its_own_place(self):
+        tray = self.tray()
+        for broken in ('/nonexistent/notice', self.program('broken', 'exit 1')):
+            with mock.patch.object(notice_client, 'NOTICE', broken):
+                for n in range(3):
+                    self.assertTrue(notice_client.post('k', f'T{n}', 'x'))
+                    self.assertTrue(notice_client.post('other', 'O', 'y'))
+            self.assertEqual(tray(), {'7': 'T2 x', '8': 'O y'})
+
+    def test_it_never_takes_the_place_of_another_one(self):
+        tray = self.tray()
+        notice_client.post('k', 'T', 'x')
+        shutil.rmtree(f'{self.tmp}/tray/7')
+        self.desktop(2)         # he logged in again, and the numbers begin again
+        notice_client.post('other', 'O', 'y')
+        notice_client.post('k', 'T', 'x')
+        self.assertEqual(tray(), {'7': 'O y', '8': 'T x'})
+        self.program('gdbus', 'exit 1')
+        self.program('notify-send', f'echo "$*" >> {self.tmp}/plain')
+        self.assertTrue(notice_client.post('k', 'T', 'x'))
+        with open(f'{self.tmp}/plain', encoding='utf-8') as got:
+            self.assertEqual(got.read().strip(), '-a Claude -u normal -- T x', 'nobody says which desktop it is')
+
+    def test_two_at_once_are_one(self):
+        tray = self.tray()
+        both = [threading.Thread(target=notice_client.post, args=('k', f'T{n}', 'x')) for n in range(4)]
+        for one in both:
+            one.start()
+        for one in both:
+            one.join()
+        self.assertEqual(list(tray()), ['7'])
+
+    def test_a_number_that_cannot_be_is_forgotten(self):
+        tray = self.tray()
+        notice_client.post('k', 'T', 'x')
+        (name,) = os.listdir(f'{self.tmp}/state/claude-plain-notices')
+        with open(f'{self.tmp}/state/claude-plain-notices/{name}', 'w', encoding='ascii') as place:
+            place.write('99999999999')
+        for _ in range(3):
+            notice_client.post('k', 'T', 'x')
+        self.assertEqual(sorted(tray()), ['7', '8'])
+
+    def test_an_old_notify_send_still_tells(self):
+        self.program('notify-send', f'[ "$1" = -p ] && exit 1; echo "$*" >> {self.tmp}/plain')
+        self.assertTrue(notice_client.post('k', 'T', 'x'))
+        with open(f'{self.tmp}/plain', encoding='utf-8') as got:
+            self.assertEqual(got.read().strip(), '-a Claude -u normal -- T x')
 
     def test_nobody_to_send_it(self):
         with mock.patch.dict(os.environ, {'PATH': '/nonexistent'}):
