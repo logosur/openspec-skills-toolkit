@@ -62,14 +62,14 @@ def _say_damaged(name, kept, lost='lo que esperaba tu visto bueno se te volverá
     import resume_batch     # it imports this module
     resume_batch.notify('Claude: un registro de las reanudaciones estaba dañado',
                         f'{name}: ' + ('se sigue con la última copia buena.' if kept else f'no había copia buena; {lost}')
-                        + f' El dañado queda en {_path(name)}{safe_state.DAMAGED}')
+                        + f' El dañado queda en {_path(name)}{safe_state.DAMAGED}', 'resume:damaged', state=name)
 
 
 def _say_spent(title):
     import resume_batch
     resume_batch.notify('Claude: una supervisora no consigue seguir tras el cambio de cuenta',
                         f'«{title}»: el límite de uso la ha cortado {switch_pass.MAX_PASSES} veces. No se reanuda más sin tu '
-                        'visto bueno, que se te pide con las demás reanudaciones.')
+                        'visto bueno, que se te pide con las demás reanudaciones.', f'resume:spent:{title}')
 
 
 def _write_json(name, data):

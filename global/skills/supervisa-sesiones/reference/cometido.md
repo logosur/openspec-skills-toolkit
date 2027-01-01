@@ -55,7 +55,8 @@ escribas esos ficheros a mano para que pase.
   y lo registras con `supervisor-lock review`.
 - **Una espera se anota**: `supervisor-lock mission wait` con qué esperas (una ejecución en la nube, un trabajo en cola, otro
   cometido, un tercero), su identificador y cuándo acaba. Sin anotar, el reloj sigue corriendo. Mientras, haces lo que no
-  dependa de ella. Las suites declaradas van por `cloud-tests` y lo pesado, con `heavy-job`.
+  dependa de ella. Las suites declaradas van por `cloud-tests` y lo pesado, con `heavy-job`. Si contesta
+  `HERE`, corre en tu checkout: no lo cambias hasta que acabe.
 - **Lo que él escribe en tu sesión es una orden:** su primer paso, en ese turno.
 - **Una orden de la raíz** trae una acción, una prueba y una hora. Haz esa acción primero; la respuesta es la prueba en
   disco. Si de verdad no se puede, dile en una línea qué lo impide y qué haces en su lugar. Si no avanzas a esa hora, tu

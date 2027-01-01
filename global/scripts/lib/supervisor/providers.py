@@ -304,17 +304,23 @@ def heavy_job_state():
 
 # ---------------------------------------------------------------- watchdog
 
-def notify(title, text):
-    """Desktop notification through $SUPERVISOR_NOTIFY (default: the optional `routines notify`); True when it was
-    delivered. Without the command nothing is notified."""
-    cmd = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
-    if not cmd.strip():
-        return False
-    argv = [os.path.expanduser(part) for part in shlex.split(cmd)] + [title, text]
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+def _notices():
+    lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import notice_client
+    return notice_client
+
+
+def notify(title, text, key, **fields):
+    """A desktop notice of the matter `key`, or $SUPERVISOR_NOTIFY in its place (empty: none); True when delivered."""
+    return _notices().post(key, title, text, instead='SUPERVISOR_NOTIFY', app='Claude', **fields)
+
+
+def notice_over(*keys):
+    """What those notices said no longer holds."""
+    if os.environ.get('SUPERVISOR_NOTIFY') is None:
+        _notices().resolve(*keys)
 
 
 def run_nudge():

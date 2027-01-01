@@ -146,6 +146,7 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
 import argparse
 import calendar
 import collections
+import contextlib
 import datetime
 import fcntl
 import glob
@@ -280,6 +281,7 @@ RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, w
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import notice_client  # noqa: E402  the desktop notices
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
 import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
 import switch_pass
@@ -301,13 +303,14 @@ def load(path, default):
         event = switch_event.read(path, on_damage=lambda kept: notify(
             "Claude: el registro del cambio de cuenta estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
-            "critical"))
+            "account:damaged", state="event", until=now() + EVENT_TTL,
+            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait"))
         return default if event is None else event
     if path == STATE:      # without it nobody could tell that the account changed
         return safe_state.read(path, default, kind=valid_state, on_damage=lambda kept: notify(
             "Claude: el registro de la cuenta en uso estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: la cuenta anterior se toma del último cambio.",
-            "critical"))
+            "account:damaged", state="account"))
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -383,6 +386,25 @@ class locked:
         self.fh.close()
 
 
+TELLING_MAX = 900
+
+
+@contextlib.contextmanager
+def telling(wait):
+    """One look at a time tells him what a switch left undone, from reading the event to keeping what he was told: of two at
+    once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on, unless it has
+    been on for so long (TELLING_MAX) that it must be frozen: it cannot keep everybody quiet."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, ".telling"), "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield now() - os.fstat(fh.fileno()).st_mtime > TELLING_MAX
+        else:
+            os.utime(fh.fileno(), (now(), now()))
+            yield True
+
+
 def desktop_env():
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
     env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
@@ -391,10 +413,43 @@ def desktop_env():
     return env
 
 
-def notify(title, text, urgency="normal"):
-    if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-u", urgency, "-a", "Claude", title, text],
-                       env=desktop_env(), check=False, timeout=10)
+USAGE, SWITCH, INCOMPLETE, DIFFERENCES = "account:usage", "account:switch", "account:incomplete", "account:differences"
+
+
+def notify(title, text, key, **fields):
+    """One desktop notice about the matter `key`."""
+    notice_client.post(key, title, text, app="Claude", **fields)
+
+
+def notices_over(*keys):
+    """What those notices said no longer holds."""
+    notice_client.resolve(*keys)
+
+
+def incomplete_over(*also):
+    """Nobody has to act on the switch any more. The supervisors that only its last resort told him of count from now: one
+    that is still stopped after a while is told by its name (`told_by_last_resort`)."""
+    notices_over(INCOMPLETE, *also)
+    with locked():
+        event = load(EVENT, None)
+        if event and (event.get("last_resort") or {}).get("over_at", 0) is None:
+            event["last_resort"]["over_at"] = now()
+            save(EVENT, event)
+
+
+def told_by_last_resort(event):
+    """The supervisors, as keys of `audit_told`, that he knows of only by the notice of the last resort: ({those it still
+    speaks for}, {those it no longer does}). It ends with the life of the switch, or is withdrawn when somebody takes the
+    switch, who gets the time of any stop to bring them back. A plain notice is never withdrawn."""
+    resort = event.get("last_resort") or {}
+    keys, over = set(resort.get("keys") or ()), resort.get("over_at")
+    end = notice_end(event) if over is None else over + RESUME_ADMISSION["supervisors_late_min"] * 60
+    return (set(), keys) if notice_client.grouped() and now() >= end else (keys, set())
+
+
+def notice_end(event):
+    """Until when a notice about this switch means anything: then nobody may act on it any more."""
+    return event_start(event) + EVENT_TTL
 
 
 # ------------------------------------------------------------------ sessions the old account left stopped
@@ -823,11 +878,12 @@ def asked_ids(queue, session, scope=ANY_SCOPE):
 
 
 def is_scheduled_run(rec):
-    """True for the record of a run of an app scheduled task (any `scheduledTaskId`, the resume task's own included):
+    """True for the record of a run of an app scheduled task (any `scheduledTaskId`, the resume task's own included), and of
+    the explanation of a notice, which comes back from the notice center while its matter is open. For a scheduled task,
     its timer recreates its work, so resuming the run would only duplicate the fresh one. The three places that build or
     filter the resume list use this one test, so they cannot diverge. 2026-12: while the old account had no usage, every
     15-minute run of another task died on the limit error and entered the list, and a resume re-ran the whole routine."""
-    return bool(rec.get("scheduledTaskId"))
+    return bool(rec.get("scheduledTaskId")) or notice_client.explanation(rec.get("cwd"))
 
 
 def stopped_sessions(folder, own_session=None, only=None):
@@ -1910,10 +1966,12 @@ def row_text(s):
 
 class Approvals:
     """The answers of the resume approval in one admission pass (`resume-approval admit --source account-switch --peek`),
-    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none."""
+    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none. One that may be
+    working is held from the start, whatever the approval, and nobody is asked about it (`maybe_working`)."""
 
     def __init__(self, event):
-        self.held, self.asked, self.in_use = {}, set(), None
+        self.held = {s["sessionId"]: "reciente" for s in event.get("sessions") or [] if maybe_working(s, event.get("at") or 0)}
+        self.asked, self.in_use = set(self.held), None
         self.switch = {"switch": event.get("id")} if supervisors_pass() else {}
 
     def ask(self, rows):
@@ -1951,19 +2009,17 @@ def admit_resume_approval(event, approvals):
     rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
     live = sorted((s for s in rows if not settled(s, event["at"])), key=wake_order())
     approvals.ask([s for s in live if not s.get("resume_deferred")])
-    if not approvals.in_use:
-        if live:
-            adm.pop("approval", None)
-        return
-    adm["approval"] = True
     waiting = []
     for s in live:
         why = approvals.held.get(s["sessionId"])
         if why:
             s["resume_deferred"] = True
             s["resume_why"] = why
-            waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i]
-    adm["approval_deferred"] = waiting
+            waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i and why in APPROVAL_WHY]
+    if approvals.in_use:
+        adm["approval"], adm["approval_deferred"] = True, waiting
+    elif live:
+        adm.pop("approval", None)
 
 
 def admit_resume(event):
@@ -2120,6 +2176,7 @@ def admit_resume_plan(event, approvals=None):
                           "pct_blocked": pct_blocked, "spent": quota.spent, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
                           "wave_admitted": placed, "let_through": through, "wave_size": wave_max, "unread": unread, "probe": probe,
                           "quota_deferred": [i for s in rows if s["sessionId"] not in admitted_set
+                                             and approvals.held.get(s["sessionId"]) != "reciente"
                                              for i in (s["sessionId"], s.get("cliSessionId")) if i], "held_at": adm.get("held_at")}
     return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
 
@@ -2214,12 +2271,14 @@ def follow_limit(event):
     """After an admission that found the account spent, out of the lock: the timers for its reset and one notice to him, unless
     that reset was already followed (`note_limit`, or an earlier pass)."""
     until = (event or {}).get("not_before") or 0
+    if not until and ((event or {}).get("limit_followed") or 0) > now():
+        notices_over(USAGE)      # the use read now lifted it
     if until <= now() or abs(until - (event.get("limit_followed") or 0)) <= 60:
         return
     if note_limit(event["id"], {"until": until, "what": event.get("limit_what")}):
         notify("Claude: la cuenta nueva no tiene uso",
                f"Está sin uso ({limit_text(event.get('limit_what'))}) hasta {until_text(until)}: ninguna sesión puede "
-               "continuar hasta entonces. Si otra cuenta tiene uso, cambiar a ella es el camino.", "critical")
+               "continuar hasta entonces. Si otra cuenta tiene uso, cambiar a ella es el camino.", USAGE, until=until)
 
 
 def revive_admission_cap(now_ts=None):
@@ -2398,6 +2457,8 @@ def recheck_limit(event_id, force=False):
             late["not_before"], late["limit_what"] = limit["until"], limit["what"]
             late.pop("limit_cut_at", None)
         save(EVENT, late)
+    if result == "lifted":
+        notices_over(USAGE)
     return result
 
 
@@ -2422,6 +2483,7 @@ def cmd_on_switch(args):
     if not event:
         return 0
     org = event["to"][1]
+    notices_over(USAGE, SWITCH, INCOMPLETE, DIFFERENCES)      # what was said about an earlier switch
     need = needed_logins(org)
     limit = None if need else account_limit(org, event["at"])
     if limit and not note_limit(event["id"], limit):
@@ -2477,7 +2539,11 @@ def cmd_on_switch(args):
             lines.append(connectors_line(missing))
     lines = [line for line in lines if line]
     if lines:
-        notify("Claude: cambio de cuenta", "\n".join(lines), "critical" if hard or need or limit else "normal")
+        about = {"key": INCOMPLETE, "state": "login", "severity": "high", "until": notice_end(event),
+                 "needs": "hand:the new account has no sign-in on this computer and only its owner can give it",
+                 "detail": "`~/.claude/scripts/account-switch login` opens the sign-in again if its terminal was closed."} if need \
+            else {"key": USAGE, "until": limit["until"]} if limit else {"key": SWITCH, "state": event["id"]}
+        notify("Claude: cambio de cuenta", "\n".join(lines), **about)
     if need and shutil.which("gnome-terminal"):
         subprocess.run(["gnome-terminal", "--geometry=160x40", "--title=Claude: iniciar sesión en la cuenta nueva",
                         "--", sys.executable, SELF, "login", "--org", org], env=desktop_env(), check=False, timeout=30)
@@ -2501,7 +2567,7 @@ def cmd_on_switch(args):
             notify("Claude: la cuenta nueva no tiene uso",
                    f"La tarea que reanuda las sesiones se cortó porque la cuenta nueva está sin uso "
                    f"({limit_text(limit['what'])}) hasta {until_text(limit['until'])}. Te aviso a esa hora; "
-                   "si otra cuenta tiene uso, cambiar a ella es el camino.", "critical")
+                   "si otra cuenta tiene uso, cambiar a ella es el camino.", USAGE, until=limit["until"])
             return 0
         note_resume_task(event["id"])
         if revive_armed(late):
@@ -2520,6 +2586,14 @@ def note_resume_task(event_id):
             save(EVENT, event)
 
 
+def stopped_detail(event):
+    """For the explanation of a notice: the sessions that wait, and how to look further."""
+    rows = [f"- {s.get('title') or s['sessionId']} ({s.get('cwd') or '?'})" for s in event.get("sessions", [])]
+    return "\n".join(["Sessions the account switch left stopped:", *rows[:NOTICE_LINES],
+                      *([f"and {len(rows) - NOTICE_LINES} more"] if len(rows) > NOTICE_LINES else []),
+                      "`~/.claude/scripts/account-switch status` and `doctor` only read."])
+
+
 def last_resort(event, rescuer=True):
     """The only notification that asks him to act on a switch: nothing that runs by itself could claim the event (the
     resume task failed and the revive task is not armed in this account, `rescuer` False, or it did not claim it
@@ -2532,12 +2606,16 @@ def last_resort(event, rescuer=True):
     left = [s for s in event.get("sessions", []) if f"supervisors:{s.get('sessionId')}" not in told]
     if event.get("sessions") and not left:
         return      # he was told of every one of them, with what to do
-    mark_told(event, {f"supervisors:{r['sessionId']}": r["cut"] or 0 for r in supervisors_stopped(event) if not r["denied"]})
+    stopped = {f"supervisors:{r['sessionId']}": r["cut"] or 0 for r in supervisors_stopped(event) if not r["denied"]}
+    alone = {k for k in stopped if k not in told} | set((event.get("last_resort") or {}).get("keys") or ())
+    mark_told(event, stopped, last_resort={"keys": sorted(alone), "over_at": None})
     notify("Claude: el cambio de cuenta no se ha completado solo",
            f"{len(left)} sesiones siguen paradas: {task}, y la tarea que reanima supervisoras "
            f"{reviver}. Abre una sesión nueva en la app (mejor en Bypass permissions) y escribe cualquier cosa: al "
            "arrancar recibe la lista y las reanuda ella sola. Diagnóstico: ~/.claude/scripts/account-switch doctor",
-           "critical")
+           INCOMPLETE, state="stopped", severity="high", until=notice_end(event),
+           needs="hand:the task of the app and the revive task did not resume the sessions",
+           detail=stopped_detail(event))
 
 
 def schedule_rescue_check(event_id, delay):
@@ -2569,6 +2647,7 @@ def cmd_rescue_check(args):
             if late.get("id") == event["id"] and not live_claim(late):
                 late["done"] = True
                 save(EVENT, late)
+        incomplete_over(USAGE)
         return 0
     note_resume_task(event["id"])
     last_resort(load(EVENT, None) or event)
@@ -2606,8 +2685,9 @@ def cmd_after_reset(args):
         if abs(limit["until"] - before) > 60:
             notify("Claude: la cuenta sigue sin uso",
                    f"La cuenta nueva sigue sin uso ({limit_text(limit['what'])}) hasta {until_text(limit['until'])}. "
-                   "Te aviso a esa hora.", "critical")
+                   "Te aviso a esa hora.", USAGE, until=limit["until"])
         return 0
+    notices_over(USAGE)
     left = pending_sessions(event)
     if not left:
         with locked():
@@ -2615,18 +2695,21 @@ def cmd_after_reset(args):
             if late.get("id") == event["id"]:
                 late["done"] = True
                 save(EVENT, late)
+        incomplete_over(USAGE)
         return 0
     if revive_armed(event):
         # the revive task runs on the account with usage now and claims it (rescue_due): nothing for him to do
         notify("Claude: la cuenta ya tiene uso",
                f"{came_back} y {len(left)} sesiones siguen paradas: las reanuda la tarea que reanima supervisoras en su "
-               "próxima pasada. No tienes que hacer nada.")
+               "próxima pasada. No tienes que hacer nada.", SWITCH, state=event["id"] + ":usage")
         schedule_rescue_check(event["id"], RESCUE_DEADLINE)
         return 0
     notify("Claude: la cuenta ya tiene uso",
            f"{came_back} y {len(left)} sesiones siguen paradas. "
            "Abre una sesión nueva en la app (mejor en Bypass permissions) y escribe cualquier cosa: al arrancar "
-           "recibe la lista y las reanuda ella sola.", "critical")
+           "recibe la lista y las reanuda ella sola.", INCOMPLETE, state="stopped", severity="high", until=notice_end(event),
+           needs="hand:the revive task is not active in this account, so nothing resumes them by itself",
+           detail=stopped_detail(event))
     return 0
 
 
@@ -2698,6 +2781,8 @@ def cmd_login(args):
         good = not org or routines_org() == org
         ok = ok and good
         print("\nRutinas: " + ("bien, en la organización nueva." if good else "el token sigue en otra organización."))
+    if ok:
+        incomplete_over()
     print("\nHecho." if ok else "\nAlgo no ha quedado en la cuenta nueva: vuelve a lanzar ~/.claude/scripts/account-switch login")
     warning = plan_warning()
     if warning:
@@ -2854,21 +2939,26 @@ def notice_forms(row):
     return [re.compile(re.escape(text)) for text in ([base + note] if paused else [base + note, base])]
 
 
+MAYBE_WORKING = 120
+
+
 def pending_sessions(event):
     """The sessions of the event still stopped now: a second claimer must not resume twice what the first one did,
-    a session that wrote to its transcript in the last two minutes is working, not cut mid-turn, and one that
-    already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
+    and one that already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
+    Only that, settled(), or a last turn that ended by itself (or no conversation at all) takes a row out. One that wrote a moment ago, or cannot be read,
+    stays: the admission holds it while it may be working (`maybe_working`) and looks at it again in every pass.
     A session of any kind but "questions" that has run a turn since the switch is not stopped any more (the app, or
     a task that wakes supervisors, got to it first): see settled(). A "watcher" or "tasks" session was not cut: it
     stays while it holds no resume and has run no turn since the switch.
     A "questions" session stays while it holds no resume and a question is not known to be answered, whatever turn it
     ran (a turn does not bring the dialog back).
-    A row an earlier claim dropped (`woken`) comes back when the usage limit cut its session again after the switch."""
+    A row an earlier claim dropped (`woken`) comes back when what settled it is over: the usage limit cut its session again
+    after the switch, or he lifted its mark. A questions session only for the first: a later question of its own is no wake."""
     out = []
     queue = None
     listed = {s["sessionId"] for s in event["sessions"]}
     woken = [s for s in event.get("woken") or [] if s["sessionId"] not in listed
-             and cut_again_at(s["cliSessionId"], event["at"]) is not None]
+             and (s.get("kind") != "questions" or cut_again_at(s["cliSessionId"], event["at"]) is not None)]
     for s in event["sessions"] + woken:
         cli = s["cliSessionId"]
         if settled(s, event["at"]):
@@ -2884,10 +2974,32 @@ def pending_sessions(event):
         if s.get("kind") in ("watcher", "tasks"):
             out.append(dict(s))
             continue
-        k = stop_kind(transcript_tail(cli))
-        if k and not (k == "soft" and (transcript_age(cli) or 1e9) < 120):
-            out.append(dict(s, kind=k))
+        tail = transcript_tail(cli)
+        k = stop_kind(tail)
+        if not k and (turn_ended(tail) or not transcript_paths(cli)):
+            if s["sessionId"] not in lock_owners():
+                continue
+            k = "watcher"      # a supervisor is never done: its watcher died with its process
+        out.append(dict(s, kind=k or s["kind"]))
     return out
+
+
+def turn_ended(entries):
+    """True when the last entry is an answer that asks for no tool: the turn ended by itself, and nothing cut it."""
+    last = entries[-1] if entries else {}
+    content = (last.get("message") or {}).get("content")
+    return last.get("type") == "assistant" and not any(
+        isinstance(part, dict) and part.get("type") == "tool_use" for part in (content if isinstance(content, list) else ()))
+
+
+def maybe_working(s, at):
+    """True while it is too early to tell a session cut inside a turn from one that goes on with it: it wrote after the switch
+    (`at`) and less than MAYBE_WORKING ago. What it wrote before proves nothing: the app stops every process at the switch.
+    One that works answers and is settled; one that does not is stopped as soon as this time is over."""
+    if s.get("kind") not in ("hard", "soft"):
+        return False
+    age = transcript_age(s["cliSessionId"])
+    return age is not None and age < min(MAYBE_WORKING, now() - at) and stop_kind(transcript_tail(s["cliSessionId"])) == "soft"
 
 
 def settled(s, since):
@@ -3037,7 +3149,7 @@ def something_can_go(event):
     if not remote_queue(event) and all(settled(s, event["at"]) for s in left) and not rc_overdue(event):
         if rc_view(event)["owed"]:      # only Remote Control is missing, and a run of a task may not use the tool
             return False
-    if not left or not all(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "aprobación", "denegada")
+    if not left or not all(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "aprobación", "denegada", "reciente")
                            for s in left) or remote_queue(event):
         return True
     trial = json.loads(json.dumps(event))
@@ -3116,17 +3228,18 @@ def claim(sid, mode=None, force=False, rescue=False):
                  if x.get("kind") != "remote" and x["sessionId"] not in kept}
         event["woken"] = list(known.values())   # not stopped now; the limit may cut them again before the switch ends
         event["sessions"] = left + remote
-        if not [x for x in event["sessions"] if x.get("kind") != "remote"] and not remote_queue(event):
+        nobody = not [x for x in event["sessions"] if x.get("kind") != "remote"] and not remote_queue(event)
+        if nobody:
             # Remote Control still missing keeps it open until its time is over: the caller gets that errand (`rc_errand`)
             event["done"] = rc_overdue(event) or not rc_view(event)["owed"]
-            save(EVENT, event)
-            return None
-        admit_resume(event)
-        event.update(claimed_by=sid, claimed_at=now())
-        event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
-        event.pop("claim_renewed_at", None)
+        else:
+            admit_resume(event)
+            event.update(claimed_by=sid, claimed_at=now())
+            event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
+            event.pop("claim_renewed_at", None)
         save(EVENT, event)
-    return event
+    incomplete_over()      # a session has it now, or nobody needs one
+    return None if nobody else event
 
 
 def connectors_step(missing, scheduled=False):
@@ -3246,12 +3359,16 @@ def steps(event, scheduled=False):
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
     deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")
-                and s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
+                and s.get("resume_why") not in ("memoria", "reciente", *APPROVAL_WHY)]
     if deferred:
         lines.append("Admisión por cupo: " + str(len(deferred)) + " sesiones quedan en estado «aplazada: cupo» "
                      "(no enviarlas todavía; salen en olas siguientes):")
         for s in deferred:
             lines.append(f"  - {s.get('title') or '?'} ({s['sessionId']}) · aplazada: {s.get('resume_why') or 'cupo'}")
+    recent = sum(s.get("resume_why") == "reciente" for s in event.get("sessions") or [])
+    if recent:
+        lines.append(f"Además, {recent} acaban de escribir y puede que sigan trabajando: `mine` las vuelve a mirar y las lista "
+                     "si siguen paradas.")
     if (event.get("admission") or {}).get("memory"):
         lines.append("Admisión por memoria: la máquina despierta pocas sesiones a la vez, así que `mine` puede dejar "
                      "sesiones «aplazadas: memoria» (no enviarlas todavía). Ninguna se pierde: ejecuta `mine --wait 100` "
@@ -3483,7 +3600,12 @@ def cmd_mine(args):
     later = (f" Después, y antes de `done` (con el cambio terminado, el control de mensajes los rechaza), {queued} que "
              f"solo perdieron el Remote Control: {REMOTE_LOOP}" if queued else "")
     deferred_block = []
-    by_quota = [s for s in deferred_left if s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
+    by_quota = [s for s in deferred_left if s.get("resume_why") not in ("memoria", "reciente", *APPROVAL_WHY)]
+    recent = [s for s in deferred_left if s.get("resume_why") == "reciente"]
+    if recent:
+        deferred_block.append("Acaban de escribir y puede que sigan trabajando (no enviar ahora; en dos minutos se sabe, y salen "
+                              "en `mine` si siguen paradas):")
+        deferred_block += [f"- {s.get('title') or '?'} · aplazada: reciente" for s in recent]
     if by_quota:
         spent = spent_words(event)
         deferred_block.append(f"Aplazadas porque {spent}: no envíes nada, ninguna podría contestar. Salen solas cuando vuelva:"
@@ -3564,6 +3686,7 @@ def cmd_done(args):
             if args.force:
                 event["forced_at"] = now()
             save(EVENT, event)
+    incomplete_over(USAGE)
     return 0
 
 
@@ -3613,7 +3736,7 @@ def _remote_look(caller, own):
                 save(EVENT, event)
                 return "mine", None, event
             owners = lock_owners()
-            held = any(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "memoria")
+            held = any(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "memoria", "reciente")
                        and (s["sessionId"] in owners or s.get("kind") == "watcher") for s in left)
             wave = next_wave(event, left)
             if wave:      # its claimant works until the last wave: nobody else may take the switch meanwhile
@@ -3665,10 +3788,13 @@ def _remote_look(caller, own):
 
 
 def next_wave(event, left):
-    """When the next of `left` can go without anything but time: the next wave, or the next look at the memory budget. None when
-    nothing waits for that: not for the use of the account, which may take hours, nor for his yes. The rescue follows those."""
+    """When the next of `left` can go without anything but time: the next wave, the next look at the memory budget, or at one that
+    may be working. None when nothing waits for that: not for the use of the account, which may take hours, nor for his yes. The
+    rescue follows those."""
     adm, why = event.get("admission") or {}, {s.get("resume_why") for s in left if s.get("resume_deferred")}
     unread = adm.get("unread") or {}
+    if "reciente" in why:
+        return now() + MAYBE_WORKING / 4
     if "cupo" in why and unread.get("mode") == "wait":
         return max(now() + 1, unread["until"])
     if "cupo" in why and unread.get("mode") == "probe":      # its answer may come at any moment
@@ -4167,7 +4293,10 @@ def supervisors_stopped(event):
         return []
     owners, out = lock_owners(), []
     rows = {s["sessionId"]: s for s in (event.get("woken") or []) + event["sessions"] if s.get("kind") != "remote"}
-    lost = {} if event_expired(event) else {sid: why for sid in sorted(owners) for why in [unreachable(event, sid, sid in rows)] if why}
+    # after the life of the switch, only the ones he was told of: another one is lost by something else
+    told = audit_told(event) if event_expired(event) else None
+    lost = {sid: why for sid in sorted(owners) if told is None or f"supervisors:{sid}" in told
+            for why in [unreachable(event, sid, sid in rows)] if why}
     for s in rows.values():
         if s.get("sessionId") not in owners or s["sessionId"] in lost or settled(s, event["at"]):
             continue
@@ -4179,6 +4308,8 @@ def supervisors_stopped(event):
         words = {"aprobación": approval_words(s),
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
+                 "reciente": "acaba de escribir y puede que siga trabajando: se vuelve a mirar en dos minutos"
+                 if why == "reciente" and maybe_working(s, event["at"]) else None,
                  "cupo": unread_words(event) or
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
@@ -4230,8 +4361,13 @@ def audit_supervisors(event):
 def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
-    when its time is over goes the same way, for a switch nobody audited."""
+    when its time is over goes the same way, for a switch nobody audited. With an audit on, the next tick looks."""
     catch_up()
+    with telling(wait=False) as alone:
+        return tell_stopped() if alone else []
+
+
+def tell_stopped():
     with locked():
         event = load(EVENT, None)
     if not event or not event.get("to"):
@@ -4349,6 +4485,11 @@ def audit_summary(stored):
 def cmd_audit(args):
     """Read-only comparison of what the last switch should have kept. Exit 0: equal; 1: differences; 2: could not check.
     It writes only its own result into the event (`audit`), so `status` shows it."""
+    with telling(wait=True):
+        return audit_and_tell(args)
+
+
+def audit_and_tell(args):
     event = load(EVENT, None)
     if getattr(args, "event", None) and (event or {}).get("id") != args.event:
         return 0   # a late timer of an earlier switch
@@ -4359,14 +4500,17 @@ def cmd_audit(args):
             print("Sin comprobar: no hay ningún cambio de cuenta registrado.")
         return 2
     checks, plan = run_audit(event)
-    code, differences, unknown = audit_verdict(checks)
-    result = "diferencias" if differences else "sin comprobar" if unknown else "igual"
-    stored = {"at": now(), "event": event.get("id"), "result": result, "differences": differences, "unknown": unknown,
-              "lines": [f"{c['title']}: {d}" for c in checks if c["status"] == "difference" for d in c["details"]]}
     with locked():
         late = load(EVENT, None)
-        if late and late.get("id") == event.get("id"):
-            late["audit"] = stored
+        same = late and late.get("id") == event.get("id")
+        if same:
+            # one may have stopped or come back while this looked: all that follows is about what is true now
+            event, checks = late, [audit_supervisors(late) if c["check"] == "supervisors" else c for c in checks]
+        code, differences, unknown = audit_verdict(checks)
+        result = "diferencias" if differences else "sin comprobar" if unknown else "igual"
+        if same:
+            late["audit"] = {"at": now(), "event": event.get("id"), "result": result, "differences": differences, "unknown": unknown,
+                             "lines": [f"{c['title']}: {d}" for c in checks if c["status"] == "difference" for d in c["details"]]}
             save(EVENT, late)
     if args.json:
         print(json.dumps({"event": event.get("id"), "exit": code, "result": result, "checks": checks,
@@ -4380,8 +4524,11 @@ def cmd_audit(args):
             print(f"  {words[c['status']]:13} {c['title']}")
             for detail in c["details"]:
                 print(f"                - {detail}")
-    if getattr(args, "notify", False) and code:
-        audit_notify(event, checks)
+    if not same:      # another switch came meanwhile: nothing is told about the one before
+        return code
+    audit_notify(event, checks if getattr(args, "notify", False) else [c for c in checks if c["status"] == "ok"])
+    if not code:
+        notices_over(DIFFERENCES)      # also one that nobody kept a record of: who told him died before writing it
     return code
 
 
@@ -4411,10 +4558,20 @@ def audit_notify(event, checks):
     """Tell him the differences not told yet for this event (`audit_told` keeps them). The supervisors and the Remote Control are
     told session by session: each stop once, and another one of the same session later is told too. A supervisor that is stopped
     gets no notice about its Remote Control, which comes back with its turn. A sidebar difference waits for sidebar_due(): before
-    that, a supervisor may still apply the plan, and a timer audits again."""
-    told, due, hints = audit_told(event), [], []
-    stopped = {r["sessionId"] for r in supervisors_stopped(event)} if any(c["check"] == "remote_control" for c in checks) else set()
-    fresh, gone = {}, []
+    that, a supervisor may still apply the plan, and a timer audits again.
+    One notice has everything that still holds, also what an audit of other checks found (`audit_said`), because each one takes
+    the place of the one before. What is over leaves it without being news, and with the last one the notice goes away."""
+    stopped = {r["sessionId"] for r in supervisors_stopped(event)}
+    with locked():      # the last resort may have spoken, or a claim ended it, since the caller read its copy
+        late = load(EVENT, None)
+    if not late or late.get("id") != event.get("id"):
+        return
+    event = dict(event, **{k: late.get(k) for k in ("audit_notified", "audit_said", "audit_state", "last_resort")})
+    told, due = audit_told(event), []
+    before = event.get("audit_said") or {}
+    said = dict(before)
+    grouped, (covered, alone) = notice_client.grouped(), told_by_last_resort(event)
+    fresh, gone, news = {}, [], {}
     if not event.get("remote_audit") and any(c["check"] == "remote_control" and c["status"] == "unknown" for c in checks):
         # what is still missing when the time to give it back is over is told then, once, by name
         schedule_late_audit(event["id"], max(60, event_start(event) + REMOTE["give_up_min"] * 60 - now()))
@@ -4431,14 +4588,21 @@ def audit_notify(event, checks):
             rows = [r for r in rows if c["check"] == "supervisors" or r["id"] not in stopped]
             still = {f"{c['check']}:{r['id']}" for r in rows} | {f"{c['check']}:{i}" for i in stopped if c["check"] == "supervisors"}
             gone += [k for k in told if k.startswith(c["check"] + ":") and k not in still]
-            new = [r for r in rows if r["stop"] > told.get(f"{c['check']}:{r['id']}", -1)]
+            new = [r for r in rows if f"{c['check']}:{r['id']}" in alone or r["stop"] > told.get(f"{c['check']}:{r['id']}", -1)]
             fresh.update({f"{c['check']}:{r['id']}": r["stop"] for r in new})
-            c = dict(c, rows=new)
+            rows = [r for r in rows if r in new or f"{c['check']}:{r['id']}" not in covered]
+            said[c["check"]], news[c["check"]] = ([f"{c['wrong']}: {line}" for line in named_together(those)] for those in (rows, new))
             if not new:
                 continue
-        elif c["status"] != "difference" or c["check"] in told:
-            continue
+        else:
+            if c["status"] != "unknown":
+                said[c["check"]] = [f"{c['title']}: {d}" for d in c["details"]] if c["status"] == "difference" else []
+            if c["status"] != "difference" or c["check"] in told:
+                continue
+            news[c["check"]] = said[c["check"]]
         if c["check"] == "sidebar" and not sidebar_due(event):
+            said.pop("sidebar")
+            news.pop("sidebar")
             if not (event.get("sidebar") or {}).get("late_audit"):
                 schedule_late_audit(event["id"], max(60, event_start(event) + SIDEBAR["apply_grace_min"] * 60 - now()))
                 with locked():
@@ -4448,20 +4612,39 @@ def audit_notify(event, checks):
                         save(EVENT, late)
             continue
         due.append(c)
-        if c["check"] == "sidebar":
-            hints.append(f"Ninguna supervisora aplicó la barra lateral en {SIDEBAR['apply_grace_min']:g} min: desde una "
-                         "sesión tuya en Bypass permissions, `~/.claude/scripts/account-switch sidebar-plan --claim` y "
-                         "lo que diga, con las herramientas de la barra lateral.")
-        if c["check"] == "remote_control":
-            hints.append("Una sesión recupera el Remote Control en cuanto ejecuta un turno, o con su interruptor en la app.")
+    said = {check: lines for check, lines in said.items() if lines} if due or before else {}
+    # a state of its own for each news, also for two in one second; the same one while nothing is new
+    state = f"{now():.6f}" if due else event.get("audit_state") or ""
+    fields = {"state": state, "detail": "\n".join(line for lines in said.values() for line in lines),
+              "severity": "high" if "supervisors" in said else "normal",      # nothing of its project moves
+              "needs": "hand:the audit after the switch found them and nothing that runs by itself corrects them",
+              # a supervisor may stay stopped after the life of the switch: the watchdog audits it until it is back
+              **({"until_resolved": True} if "supervisors" in said else {"until": notice_end(event)})}
+    title = "Claude: el cambio de cuenta dejó algo sin volver"
     if due:
-        named = [f"{c['wrong']}: {line}" for c in due if c.get("rows") for line in named_together(c["rows"])]
-        lines = [f"{c['title']}: {d}" for c in due if not c.get("rows") for d in c["details"]]
-        notify("Claude: el cambio de cuenta dejó algo sin volver",
-               "\n".join(named + lines[:NOTICE_LINES] + ([f"y {len(lines) - NOTICE_LINES} diferencias más, en el detalle"]
-                                                         if len(lines) > NOTICE_LINES else []) + hints
-                         + ["Detalle: ~/.claude/scripts/account-switch audit"]), "critical")
-    mark_told(event, dict(fresh, **{c["check"]: now() for c in due if not c.get("rows")}), gone)
+        # a plain notice stays where it is: the next one says only what is new
+        notify(title, differences_text(said if grouped else {k: v for k, v in news.items() if v}), DIFFERENCES, **fields)
+    elif said and said != before and grouped:
+        notice_client.post(DIFFERENCES, title, differences_text(said), app="Claude", **fields)
+    elif before and not said:
+        notices_over(DIFFERENCES)
+    mark_told(event, dict(fresh, **{c["check"]: now() for c in due if c.get("rows") is None}), gone,
+              **({"audit_said": said, "audit_state": state} if due or said != before else {}))
+
+
+def differences_text(said):
+    """What the notice says of these differences, {check: its lines}. The sessions are all named; the rest may be many."""
+    named = [line for check in ("supervisors", "remote_control") for line in said.get(check, [])]
+    lines = [line for check, those in said.items() if check not in ("supervisors", "remote_control") for line in those]
+    more = [f"y {len(lines) - NOTICE_LINES} diferencias más, en el detalle"] if len(lines) > NOTICE_LINES else []
+    hints = []
+    if "sidebar" in said:
+        hints.append(f"Ninguna supervisora aplicó la barra lateral en {SIDEBAR['apply_grace_min']:g} min: desde una "
+                     "sesión tuya en Bypass permissions, `~/.claude/scripts/account-switch sidebar-plan --claim` y "
+                     "lo que diga, con las herramientas de la barra lateral.")
+    if "remote_control" in said:
+        hints.append("Una sesión recupera el Remote Control en cuanto ejecuta un turno, o con su interruptor en la app.")
+    return "\n".join(named + lines[:NOTICE_LINES] + more + hints + ["Detalle: ~/.claude/scripts/account-switch audit"])
 
 
 def named_together(rows):
@@ -4478,14 +4661,17 @@ def audit_told(event):
     return dict(told) if isinstance(told, dict) else {k: now() for k in told}      # a list, as it was kept before
 
 
-def mark_told(event, told, gone=()):
-    if not told and not gone:
+def mark_told(event, told, gone=(), **fields):
+    if not told and not gone and not fields:
         return
     with locked():
         late = load(EVENT, None)
         if late and late.get("id") == event.get("id"):
             kept = {k: v for k, v in audit_told(late).items() if k not in gone}
             late.setdefault("audit_notified", {})[str(event["id"])] = dict(kept, **told)
+            if late.get("last_resort"):      # told by name from now on, or over
+                late["last_resort"]["keys"] = [k for k in late["last_resort"].get("keys") or [] if k not in told and k not in gone]
+            late.update(fields)
             save(EVENT, late)
 
 
@@ -4640,7 +4826,8 @@ def cmd_doctor(args):
         check(routines_org() == org, "token de las rutinas en la organización activa")
     else:
         print("  --  sin el motor de rutinas (scripts/routines): no hay token de rutinas que cambiar")
-    check(bool(shutil.which("gnome-terminal")) and bool(shutil.which("notify-send")), "gnome-terminal y notify-send")
+    check(bool(shutil.which("gnome-terminal")) and notice_client.available(),
+          "gnome-terminal y los avisos de escritorio")
     try:
         routines_src = open(ROUTINES).read()
     except OSError:

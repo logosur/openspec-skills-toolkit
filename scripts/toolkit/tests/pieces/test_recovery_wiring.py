@@ -172,7 +172,7 @@ class TimerWiringTest(RunBase):
                     mock.patch.object(watchdog, 'stale_reason', return_value=('turn', NOW, 'hung')), \
                     mock.patch.object(watchdog, 'alert_due', return_value=True), \
                     mock.patch.object(watchdog.reports, 'ensure_for'), \
-                    mock.patch.object(watchdog.providers, 'notify', lambda title, text: said.append(text) or True), \
+                    mock.patch.object(watchdog.providers, 'notify', lambda title, text, *_, **__: said.append(text) or True), \
                     mock.patch.dict(os.environ, {'SUPERVISOR_WATCHDOG_CLOUD': '0'}), \
                     contextlib.redirect_stdout(io.StringIO()):
                 watchdog.cmd_watchdog(args)

@@ -177,7 +177,7 @@ def toolkit_checks(target: Path, ov, installed: dict) -> list[Check]:
                                                        'fallback-mode': ['fallback-mode.timer']}.get(e.name, [])
         for name in names:
             path = services.unit_dir() / name
-            driven_by_timer = name.endswith('.service') and e.kind == 'own'    # a oneshot the timer starts: written is enough
+            driven_by_timer = name.endswith('.service') and e.kind == 'own' and name not in e.resident    # a oneshot: written is enough
             if not path.is_file():
                 out.append(Check('WARN', f'unit {name} is not written', './install.sh services --enable'))
             elif driven_by_timer:

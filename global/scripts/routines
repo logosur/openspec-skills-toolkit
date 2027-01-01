@@ -15,18 +15,21 @@ whichever login the CLI has at that moment.
   routines tick              what the timer runs: start every routine that is due
   routines run <id> [--test] run one routine now (--test: no vault writes, no notifications)
   routines enable|disable <id>
-  routines notify <title> <text>
+  routines notify <title> <text> [--needs hand:<tried>] [--severity S] [--state S] [--ttl S|--until EPOCH]
+                             [--detail TEXT] [--project DIR]   a desktop notice, as `notice post` takes it; it lives
+                             `routine_ttl_s` of the config piece `notices` unless it says otherwise. Exit 1: not delivered
+  routines failing <id>      exit 0 while the last runs of that routine failed, 1 when there is nothing to look at
   routines login [--cli]     give the routines their own one-year token (--cli: sign the CLI in instead), with
                              the browser step in the browser `browser_opener` names, and start what is due now
-  routines auth-alert <title> <text>   an auth alert with its «Iniciar sesión» button (started by tick/run)
+                             (--window: in a terminal of its own, which is what the button of the notice runs)
   routines perms <id>        show the allow/deny list a routine runs with
 
 Layout: registry and state in ~/.claude/routines/, prompts in ~/.claude/scheduled-tasks/<id>/SKILL.md
 (the same files the desktop app uses), reports in ~/.claude/routines/runs/<id>/.
 
 Configuration (toolkit config piece `routines`, ~/.claude/toolkit/config/routines.json; a missing or wrong value
-keeps the default): vault_dir, time_label, browser_opener, import_skip_ids, and the permission tables profiles,
-profile_deny, profile_lift and default_profiles (see the permissions section below). The desktop app's session
+keeps the default): vault_dir, time_label, browser_opener, import_skip_ids, routine_failures, and the permission tables
+profiles, profile_deny, profile_lift and default_profiles (see the permissions section below). The desktop app's session
 folder is `app_sessions_dir` of the `supervision` piece.
 
 A project declares the profiles of the routines that run in it about itself, in `.claude/toolkit-override/routines.json`
@@ -75,6 +78,7 @@ CONFIG = _toolkit_config("routines", {
     "time_label": "hora local",       # how the run prompt names the time zone of the scheduled time
     "browser_opener": "",             # executable that opens a URL in the user's own browser (login steps)
     "import_skip_ids": [],            # a machine's own app task ids `routines import` leaves in the app
+    "routine_failures": 3,            # failed runs in a row after which a routine needs the developer
     "profiles": {}, "profile_deny": {}, "profile_lift": {}, "default_profiles": {},
 })
 try:
@@ -85,6 +89,11 @@ except ImportError:  # copied without the toolkit lib: a project then declares n
 
     def _project_status(cwd=None):
         return []
+try:
+    import notice_client
+except ImportError:  # copied without the toolkit lib: notices are only logged
+    notice_client = None
+NOTIFY_TTL_S = _toolkit_config("notices", {"routine_ttl_s": 43200})["routine_ttl_s"]
 # The app tasks the toolkit itself arms: account-switch-resume (module accounts) and reanimar-supervisoras (module
 # supervision). Each lives in the app on purpose, one per account, so `import` never adopts them, whatever the config
 # says: a machine's own `import_skip_ids` replaces the default as a whole and would otherwise drop them.
@@ -370,17 +379,15 @@ def log_notification(title, text):
         fh.write(f"{iso(now_local())}\t{title}\t{text}\n")
 
 
-def desktop_env():
-    env = dict(os.environ)
-    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
-    return env
-
-
-def notify(title, text, urgency="normal"):
+def notify(title, text, key="", **fields):
+    """Tell the developer (`fields`: those of notice_client.post). True when it was stored or delivered."""
     log_notification(title, text)
-    if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-u", urgency, "-a", "routines", title, text],
-                       env=desktop_env(), check=False, timeout=10)
+    return bool(notice_client) and notice_client.post(key or f"routines:{title}", title, text, app="routines", **fields)
+
+
+def notice_over(*keys):
+    """What these notices said no longer holds: they leave the screen."""
+    return bool(notice_client) and notice_client.resolve(*keys)
 
 
 # ---------------------------------------------------------------- permissions
@@ -606,11 +613,10 @@ def auth_rejected(code, out, err):
     return code != 0 and len((out or "").strip()) < 600 and bool(AUTH_REJECTED.search(f"{out}\n{err}"))
 
 
-# An auth problem gets one alert per occurrence (again every AUTH_REMIND while it lasts), and the alert carries
+# An auth problem gets one notice per occurrence (again every AUTH_REMIND while it lasts), and the notice carries
 # the fix: its button opens a terminal running `routines login`. Each kind ("logout": no credentials at all,
-# "token": the routines' token was refused or is about to expire) has its own stamp and unit, so clearing one
-# never re-arms or closes the other. The alert lives in its own unit so the button can wait for a click without
-# holding up the tick.
+# "token": the routines' token was refused or is about to expire) has its own stamp and key, so clearing one
+# never re-arms or closes the other. Only without any credentials is nothing running.
 AUTH_REMIND = timedelta(hours=12)
 CHROME_OPENER = os.path.expanduser(CONFIG["browser_opener"]) if CONFIG["browser_opener"] else ""
 LOGIN_HINT = "~/.claude/scripts/routines login"
@@ -618,35 +624,31 @@ LOGIN_FIX = (f"Pulsa «Iniciar sesión»: se abre una terminal y tu Chrome para 
              f"rutinas; al terminar se lanzan solas. Sin el botón: {LOGIN_HINT}")
 
 
-def auth_alert_paths(kind):
-    return os.path.join(ROOT, f".auth-alert-{kind}"), f"routines-auth-alert-{kind}"
-
-
-def unit_active(unit):
-    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0
+def auth_alert_stamp(kind):
+    return os.path.join(ROOT, f".auth-alert-{kind}")
 
 
 def alert_auth(kind, title, text):
-    stamp, unit = auth_alert_paths(kind)
-    if unit_active(unit):
-        return
-    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < AUTH_REMIND.total_seconds():
-        return
-    open(stamp, "w").close()
-    cmd = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}",
-           f"--description=Claude routines: auth alert ({kind})", "--property=KillSignal=SIGINT",
-           "--setenv=HOME=" + HOME, "--setenv=PATH=" + CLI_PATH, sys.executable, SELF, "auth-alert", title, text]
-    if subprocess.run(cmd, capture_output=True, text=True).returncode != 0:
-        notify(title, text, "critical")
+    stamp = auth_alert_stamp(kind)
+    try:
+        with open(stamp) as fh:
+            if fh.read() == title and time.time() - os.path.getmtime(stamp) < AUTH_REMIND.total_seconds():
+                return
+    except OSError:
+        pass
+    if notify(title, text, f"routines:auth:{kind}", state=title, until_resolved=True,
+              needs="hand:only the developer can sign in", severity="high" if kind == "logout" else "normal",
+              action={"label": "Iniciar sesión", "argv": [SELF, "login", "--window"]}):
+        with open(stamp, "w") as fh:
+            fh.write(title)
 
 
 def clear_auth_alert(kind):
-    """Back to normal: forget the problem and take an alert still on screen away."""
-    stamp, unit = auth_alert_paths(kind)
-    if not os.path.exists(stamp):
-        return
-    os.remove(stamp)
-    subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, check=False)
+    """Back to normal: forget the problem and take its notice away."""
+    stamp = auth_alert_stamp(kind)
+    if os.path.exists(stamp):
+        os.remove(stamp)
+        notice_over(f"routines:auth:{kind}")
 
 
 def check_token_expiry():
@@ -657,20 +659,14 @@ def check_token_expiry():
                    f"caducar cualquier noche. {LOGIN_FIX}")
 
 
-def cmd_auth_alert(args):
-    log_notification(args.title, args.text)
-    out = subprocess.run(["notify-send", "-u", "critical", "-a", "routines", "-A", "login=Iniciar sesión",
-                          "-A", "default=Iniciar sesión", args.title, args.text],
-                         env=desktop_env(), capture_output=True, text=True)
-    if out.stdout.strip() not in ("login", "default"):
-        return 0
+def login_window():
+    """`login` in a terminal of its own: the button of a notice has none."""
     terminal = shutil.which("gnome-terminal")
     if not terminal:
-        notify(args.title, f"No encuentro gnome-terminal. Abre una terminal y ejecuta: {LOGIN_HINT}", "critical")
+        print(f"routines: gnome-terminal not found; open a terminal and run {LOGIN_HINT}", file=sys.stderr)
         return 1
-    subprocess.run([terminal, "--geometry=160x40", "--title=Claude: iniciar sesión para las rutinas", "--",
-                    sys.executable, SELF, "login", "--pause"], env=desktop_env(), check=False, timeout=30)
-    return 0
+    return subprocess.run([terminal, "--geometry=160x40", "--title=Claude: iniciar sesión para las rutinas", "--",
+                           sys.executable, SELF, "login", "--pause"], check=False, timeout=30).returncode
 
 
 def token_from_screen(path):
@@ -754,6 +750,8 @@ def login_cli():
 def cmd_login(args):
     """Give the routines credentials (by default their own one-year token; --cli: the CLI's regular login), with
     the browser step in the developer's own Chrome, then start what is due right away."""
+    if args.window:
+        return login_window()
     os.environ["PATH"] = CLI_PATH + ":" + os.environ.get("PATH", "")
     try:
         code = login_cli() if args.cli else login_token()
@@ -762,6 +760,8 @@ def cmd_login(args):
         clear_auth_alert("token")
         clear_auth_alert("logout")
         clear_usage_pause()
+        for r in load_registry()["routines"]:
+            forget_failures(r["id"])   # they may have failed for the login that has just changed
         print("Lanzando las rutinas pendientes…")
         cmd_tick(args)
         print("Hecho. Estado: ~/.claude/scripts/routines status")
@@ -888,7 +888,9 @@ Antes de actuar:
 la tarea de abajo nombra los ficheros concretos que además debes leer. Lo que contradiga la tarea y sea más \
 reciente, con evidencia, gana: dilo en el resumen.
 2. En esta modalidad NO existen SendUserFile, PushNotification, AskUserQuestion ni update_scheduled_task. Sustitutos:
-   - Avisar al desarrollador: `{self} notify "<título>" "<texto en una línea>"` (notificación de escritorio).
+   - Avisar al desarrollador: `{self} notify "<título>" "<texto en una línea>"` (notificación de escritorio). Es una \
+novedad que no le pide nada. Solo si él tiene que decidir algo que tú no puedes resolver ni comprobar, añade \
+`--needs "hand:<qué has intentado>"`.
    - Entregar un informe: déjalo en la ruta que indica la tarea y cita la ruta en el resumen final.
    - Si la tarea te manda preguntar: no preguntes. Escribe la pregunta en el resumen bajo «Necesita decisión» y \
 no ejecutes lo que dependa de la respuesta.
@@ -1043,11 +1045,44 @@ def pause_for_usage(resets, line, now):
 def clear_usage_pause():
     if os.path.exists(usage_pause_path()):
         os.remove(usage_pause_path())
+        notice_over("routines:paused")
 
 
-# One critical «falló» alert per run of failures, again every FAILURE_REMIND while they last; the rest are written
-# in the report. A run that ends well, or a precheck with nothing to do, ends the run of failures.
+# One «falló» notice per run of failures, again every FAILURE_REMIND while they last and when the run reaches
+# `routine_failures`: it is then a decision, since no session answers for a routine. The rest are written in the
+# report. A run that ends well, a precheck with nothing to do, disabling the routine or a new login ends the run.
 FAILURE_REMIND = timedelta(hours=12)
+MAX_FAILURES = max(1, CONFIG["routine_failures"])
+
+
+def failure_key(rid):
+    return f"routine:failed:{rid}"
+
+
+def end_failures(st):
+    """Forget the run of failures in `st`; True when there was one (then its notice is over: `notice_over`)."""
+    return any([st.pop(k, None) for k in ("failures", "failure_notified_at")])
+
+
+def forget_failures(rid):
+    with state_lock(rid):
+        st = load_state(rid)
+        had = end_failures(st)
+        if had:
+            save_state(rid, st)
+    if had:
+        notice_over(failure_key(rid))
+
+
+def notify_failure(r, count, code, report, why, output):
+    """True when it was told. `why`: what the person reads; `output`: what the run left, for the explanation."""
+    many = count >= MAX_FAILURES
+    title = f"La rutina {r['id']} falla una y otra vez" if many else f"Rutina {r['id']} falló"
+    return notify(title, f"{f'{count} veces seguidas. ' if many else ''}{why} Informe: {report}", failure_key(r["id"]),
+                  state="streak" if many else "failed", until_resolved=True,
+                  needs=f"hand:it ran {count} times and failed every time; no session looks after a routine" if many else "",
+                  detail=f"Exit code {code}. End of its output:\n{output.strip()[-1500:]}", project=r["cwd"],
+                  check=[SELF, "failing", r["id"]])
 
 
 def failure_notice_due(st, now):
@@ -1139,10 +1174,10 @@ def cmd_run(args):
                     st.pop("waiting_network", None)
                     st.pop("waiting_usage", None)
                     st.pop("waiting_fallback", None)
-                    st.pop("failure_notified_at", None)
                     if r.get("at"):
                         st["done"] = True
                 update_state(r["id"], record_skip)
+                forget_failures(r["id"])
             print(f"routines: {r['id']} {result}")
             return 0
         if verdict == "fail":
@@ -1252,12 +1287,12 @@ def cmd_run(args):
             if r.get("at") and code == 0:
                 st["done"] = True
             now = now_local()
-            remind = failed and failure_notice_due(st, now)
-            if remind:
-                st["failure_notified_at"] = iso(now)
-            elif code == 0:
-                st.pop("failure_notified_at", None)
+            if failed:
+                st["failures"] = st.get("failures", 0) + 1
+            remind = failed and (failure_notice_due(st, now) or st["failures"] == MAX_FAILURES)
             save_state(r["id"], st)
+        if code == 0:
+            forget_failures(r["id"])
         if code == 0 and not use_fallback:
             clear_usage_pause()
         if offline:
@@ -1269,14 +1304,14 @@ def cmd_run(args):
                 notify("Rutinas en pausa por el límite de uso",
                        f"La cuenta de Claude ha llegado a su límite de uso{when}. Las rutinas esperan y se lanzan "
                        "solas después; no tienes que hacer nada. Si cambias de cuenta, vuelven a probar en menos "
-                       "de una hora.")
+                       "de una hora.", "routines:paused", **({"until": resets.timestamp()} if resets else {"until_resolved": True}))
         elif no_credentials:
             alert_auth("logout", "Rutinas paradas: Claude no tiene sesión",
                        f"Claude ha rechazado las credenciales de «{r['id']}». {LOGIN_FIX}")
-        elif remind and precheck_failed is not None:
-            notify(f"Rutina {r['id']} falló", f"El precheck falló. {precheck_failed[-300:]} Informe: {report}", "critical")
         elif remind:
-            notify(f"Rutina {r['id']} falló", f"Salida {code}. Informe: {report}", "critical")
+            why = f"Salida {code}." if precheck_failed is None else f"El precheck falló. {precheck_failed[-300:]}"
+            if notify_failure(r, st["failures"], code, report, why, f"{out}\n{err}"):
+                update_state(r["id"], lambda cur: cur.__setitem__("failure_notified_at", iso(now)))
         elif failed:
             last = parse_iso(st.get("failure_notified_at"))
             with open(report, "a") as fh:
@@ -1388,8 +1423,21 @@ def cmd_set_enabled(args, value):
         st = load_state(r["id"])
         st["last_scheduled_for"] = iso(now_local())
         save_state(r["id"], st)
+    if not value:
+        forget_failures(r["id"])
     print(f"{args.id}: {'enabled' if value else 'disabled'}")
     return 0
+
+
+def cmd_failing(args):
+    on = any(r["id"] == args.id and r.get("enabled") for r in load_registry()["routines"])
+    return 0 if on and load_state(args.id).get("failures") else 1
+
+
+def cmd_notify(args):
+    fields = {k: getattr(args, k) for k in ("needs", "severity", "state", "detail", "project")}
+    life = {"until": args.until} if args.until else {"ttl": args.ttl or NOTIFY_TTL_S}
+    return 0 if notify(args.title, args.text, **fields, **life) else 1
 
 
 def cmd_perms(args):
@@ -1451,15 +1499,20 @@ def main():
     for name in ("enable", "disable"):
         sub.add_parser(name).add_argument("id")
     sub.add_parser("perms").add_argument("id")
+    sub.add_parser("failing").add_argument("id")
     p = sub.add_parser("notify")
     p.add_argument("title")
     p.add_argument("text")
+    for name in ("needs", "state", "detail", "project"):
+        p.add_argument("--" + name, default="")
+    p.add_argument("--severity", choices=("low", "normal", "high"), default="normal")
+    life = p.add_mutually_exclusive_group()
+    life.add_argument("--ttl", type=float)
+    life.add_argument("--until", type=float)
     p = sub.add_parser("login")
     p.add_argument("--cli", action="store_true")
     p.add_argument("--pause", action="store_true")
-    p = sub.add_parser("auth-alert")
-    p.add_argument("title")
-    p.add_argument("text")
+    p.add_argument("--window", action="store_true")
     p = add_parser = sub.add_parser("add")
     p.add_argument("--id", required=True)
     p.add_argument("--cron")
@@ -1487,8 +1540,7 @@ def main():
     handlers = {
         "import": cmd_import, "list": cmd_list, "status": cmd_list, "tick": cmd_tick, "run": cmd_run,
         "enable": lambda a: cmd_set_enabled(a, True), "disable": lambda a: cmd_set_enabled(a, False),
-        "notify": lambda a: (notify(a.title, a.text), 0)[1], "add": cmd_add, "perms": cmd_perms,
-        "login": cmd_login, "auth-alert": cmd_auth_alert,
+        "notify": cmd_notify, "add": cmd_add, "perms": cmd_perms, "failing": cmd_failing, "login": cmd_login,
     }
     return handlers[args.cmd](args)
 

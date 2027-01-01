@@ -707,7 +707,7 @@ def stop_block(owner, local, now=None):
     if notice:
         providers.notify(f'Supervisión sin atender: {owner.get("project")}',
                          f'La sesión raíz lleva tres rondas sin hacer lo que le toca: '
-                         f'{"; ".join(_undone(key, one) for one in lasting)}.')
+                         f'{"; ".join(_undone(key, one) for one in lasting)}.', f'supervision:unattended:{key}')
     lines = []
     for one in pending:
         goal = f' «{_of_mission_text(key, one)[1]}»' if one.kind in ('MISSION', 'ORDER') else ''

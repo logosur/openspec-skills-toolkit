@@ -114,3 +114,24 @@ waivers:
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_no_remote_wake_at_all_on_a_small_plan_or_an_account_without_usage
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference
+- id: SUITE-TEST-ad29ef22-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_routines.py::FailureAlertOnceTest::test_first_failure_alerts_critical
+  reason: 'The first failure of a routine still tells the developer at once, but it no longer stays on the screen as urgent:
+    it informs, leaves when the routine works again, and becomes a decision at the third failure in a row. Two new tests cover
+    each part.'
+  order: Show only notices that are still useful, and ask for a decision only when there is one.
+- id: SUITE-TEST-de408626-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_fallback_mode.py::NoticeTests::test_notice_goes_through_routines_when_it_exists
+  reason: 'The reserve mode no longer sends its notices through the routines script, with notify-send behind it: it posts
+    them to the notice center, like every other piece. That a notice is never lost is now proved once, in the tests of the
+    client.'
+  order: Put one layer in front of every notice, so that they are grouped and the old ones go away.
+- id: SUITE-TEST-54ca3610-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_fallback_mode.py::NoticeTests::test_notice_a_failing_routines_falls_back_to_notify_send
+  reason: 'The reserve mode no longer sends its notices through the routines script, with notify-send behind it: it posts
+    them to the notice center, like every other piece. That a notice is never lost is now proved once, in the tests of the
+    client.'
+  order: Put one layer in front of every notice, so that they are grouped and the old ones go away.

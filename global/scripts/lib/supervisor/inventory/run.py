@@ -210,7 +210,7 @@ def _tell_owner(data, now):
     due = [r for r in data['rows'].values() if memory.due(r, 'owner', now, settled)]
     if not due:
         return
-    told = providers.notify('Supervision: something is not advancing', _line(due))
+    told = providers.notify('Supervision: something is not advancing', _line(due), 'supervision:inventory')
     for row in due:
         if told:
             memory.mark_told(row, 'owner', now)

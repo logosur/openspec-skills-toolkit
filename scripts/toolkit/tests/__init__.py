@@ -82,3 +82,10 @@ os.environ.setdefault('HEAVY_JOB_JOURNALCTL', os.path.join(os.sep, 'nonexistent'
 # Nor does `heavy-job session-scope` ask the machine's user manager to adopt a process: the busctl it runs does not exist
 # unless a test brings a fake one (`HEAVY_JOB_BUSCTL`), so no session of the real app can be moved by a test.
 os.environ.setdefault('HEAVY_JOB_BUSCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'busctl'))
+# Nor does any piece reach the developer's desktop: without its service `notice` sends a decision with the real
+# `notify-send`, by absolute path, so a fake one in PATH would not stop it. It does not exist unless a test brings one.
+os.environ.setdefault('NOTICES_NOTIFY_SEND', os.path.join(os.sep, 'nonexistent', 'notice-tests', 'notify-send'))
+# What a piece posts or resolves in a test goes to a throw-away store, never to the one the developer's desktop shows.
+_NOTICES_DIR = tempfile.mkdtemp(prefix='notices-')
+atexit.register(shutil.rmtree, _NOTICES_DIR, True)
+os.environ.setdefault('NOTICES_HOME', os.path.join(_NOTICES_DIR, 'notices'))

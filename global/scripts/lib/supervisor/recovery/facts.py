@@ -387,4 +387,4 @@ class Machine:
                 'movable_order': None, 'saved_open': None}
 
     def notify(self, title, text):
-        providers.notify(title, text)
+        providers.notify(title, text, f'supervision:recovery:{title}')

@@ -111,15 +111,48 @@ def app_storage_lib():
         return None
 
 
+def notice_lib():
+    """lib/notice_client.py, next to this script too; None without it: then nobody is told."""
+    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        import notice_client
+        return notice_client
+    except ImportError:
+        return None
+
+
 def log(msg):
     print(f"{dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
 
 
-def notify(summary, body):
-    try:
-        subprocess.run(["notify-send", "-a", "Claude", summary, body], timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        pass
+def notify(summary, body, key="sessions:new", **fields):
+    client = notice_lib()
+    return bool(client) and client.post(key, summary, body, app="Claude", **fields)
+
+
+class PassHealth:
+    """Tells once that the passes keep failing, and takes it back at the next good one."""
+    KEY, TOLD_AT = "sessions:failing", 5
+
+    def __init__(self):
+        self.failures = 0
+        self.maybe_told = True         # by an earlier run of the service, until a good pass
+
+    def good(self):
+        self.failures = 0
+        if self.maybe_told and (client := notice_lib()):
+            client.resolve(self.KEY)
+        self.maybe_told = False
+
+    def bad(self, exc):
+        self.failures += 1
+        log(f"pass failed: {exc!r}")
+        if self.failures == self.TOLD_AT:
+            self.maybe_told = True
+            notify("Claude: sync de sesiones con fallos", f"{exc!r}; mira journalctl --user -u claude-sessions-sync",
+                   self.KEY, until_resolved=True)
 
 
 class KernelWatch:
@@ -1124,17 +1157,14 @@ def main():
         waiter = Waiter(syncer.root, args.interval, use_inotify=not args.no_inotify)
         log(f"syncing {syncer.root}: inotify events, else a scan every {args.interval:g}s; "
             "SIGHUP or SIGUSR1 scans at once")
-        failures = 0
+        health = PassHealth()
         try:
             while True:
                 try:
                     syncer.one_pass()
-                    failures = 0
+                    health.good()
                 except Exception as exc:  # keep the service alive across a bad pass
-                    failures += 1
-                    log(f"pass failed: {exc!r}")
-                    if failures == 5:
-                        notify("Claude: sync de sesiones con fallos", f"{exc!r}; mira journalctl --user -u claude-sessions-sync")
+                    health.bad(exc)
                 while waiter.wait() == "closed":
                     syncer.after_app_closed()
         finally:

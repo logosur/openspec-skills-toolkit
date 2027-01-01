@@ -36,6 +36,8 @@ PROBES = {
     'heavy-job': (HELP, 0, 'usage: heavy-job'),
     'machine-role': (HELP, 0, 'usage: machine-role'),
     'mailbox': (HELP, 0, 'usage: mailbox'),
+    'notice': (HELP, 0, 'usage: notice'),
+    'notify-send-gate': (HELP, 127, 'there is no notify-send'),   # see NOTICES_NOTIFY_SEND below
     'port-lease': (HELP, 0, 'usage: port-lease'),
     'project-override': (HELP, 0, 'usage: project-override'),
     'project-pause': (HELP, 0, 'usage: project-pause'),
@@ -107,7 +109,8 @@ class UnderAShell(unittest.TestCase):
         marker = Path(home, 'executed')
         marker.unlink(missing_ok=True)
         env = {'HOME': home, 'PATH': str(bin_dir), 'HEAVY_JOB_DIR': f'{home}/slots', 'XDG_RUNTIME_DIR': home,
-               'LC_ALL': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'DDEV_NAME_GUARD_REAL': f'{home}/no-ddev'}
+               'LC_ALL': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'DDEV_NAME_GUARD_REAL': f'{home}/no-ddev',
+               'NOTICES_NOTIFY_SEND': f'{home}/no-notify-send'}
         done = subprocess.run([shutil.which(program), str(script), *PROBES[script.name][0]], env=env, cwd=home,
                               text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         return done, marker.read_text() if marker.exists() else ''

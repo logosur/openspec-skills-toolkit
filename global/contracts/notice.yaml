@@ -1,0 +1,32 @@
+piece: notice
+dest: scripts/notice
+kind: cli
+config: notices
+probes:
+  - name: help names the two kinds of matter
+    args: [--help]
+    exit: [0]
+    contains: "it needs the developer: a decision"
+  - name: a fresh home has no matter
+    args: [list, --json]
+    exit: [0]
+    contains: "[]"
+  - name: news is stored
+    args: [post, probe, Title, Text]
+    exit: [0]
+    stdout: empty
+  - name: a matter without a text is wrong usage
+    args: [post, probe, Title]
+    exit: [2]
+    stdout: empty
+  - name: resolving what is not there is fine
+    args: [resolve, nothing]
+    exit: [0]
+    stdout: empty
+  - name: nothing is run for a matter that is not open
+    args: [choose, nothing, "1"]
+    exit: [3]
+  - name: a corrupt config does not lose a notice
+    args: [post, probe, Title, Text]
+    corrupt_config: true
+    exit: [0]
