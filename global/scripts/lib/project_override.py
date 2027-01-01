@@ -104,6 +104,15 @@ KEYS = {
         'wait_max_canonical_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project '
                                                      'through `heavy-job wait` or `cloud-tests wait` may have '
                                                      '(longer than the machine allows)'),
+        'hierarchy': (str, GRANT, '`off` gives back the controls of before the hierarchy (`on` or `off`)'),
+        'root_executes': (str, RESTRICT, '`deny`: the root session executes nothing; `count`, which records what would '
+                                         'be denied, counts only once the file is approved'),
+        'root_write_dirs': (list, GRANT, 'folders the root session may write besides the ones of the supervision'),
+        'deploy_commands': (list, RESTRICT, 'commands that deploy here under a name the built-in list does not know: '
+                                            '["make ship"]'),
+        'progress_min': (dict, GRANT, 'minutes a mission may go without progress: {"feature": 60, "support": 30}'),
+        'order_max_min': (int, GRANT, 'the longest an order of the root may give a mission, in minutes'),
+        'round_min': (int, GRANT, 'the minutes of one round of the root'),
     },
     'test-account': {
         'forbidden': (bool, RESTRICT, 'no test-account file is ever written inside this project'),
@@ -112,6 +121,11 @@ KEYS = {
         'no_worktrees': (bool, RESTRICT, 'no worktree is ever created for this repository'),
     },
 }
+
+# (piece, key) -> the only words the key takes.
+CHOICES = {('supervision', 'hierarchy'): ('on', 'off'), ('supervision', 'root_executes'): ('count', 'deny')}
+# (piece, key, value) of a `restrict` key that asks for MORE than a machine may allow: it needs the approval.
+RELAXING = (('supervision', 'root_executes', 'count'),)
 
 # piece -> machine config key whose entries select single projects -> the project key that replaces an entry.
 # Read by `project-override machine`, which says where each such entry belongs; the pieces keep honouring them.
@@ -304,6 +318,17 @@ def _entries(key: str, value):
     return good, bad
 
 
+def _value_problem(piece: str, key: str, value) -> str:
+    """'' when a value of the right shape also says something its key understands."""
+    words = CHOICES.get((piece, key))
+    if words and value not in words:
+        return 'must be ' + ' or '.join(f'"{word}"' for word in words)
+    if key == 'progress_min' and not all(name in ('feature', 'support') and _shape_ok(n, int) and n > 0
+                                         for name, n in value.items()):
+        return 'takes "feature" and "support", each a whole number of minutes above zero'
+    return ''
+
+
 def parse(piece: str, raw: bytes):
     """(known keys with a value of the right shape, problems) of a file's bytes; never raises."""
     known = KEYS.get(piece)
@@ -320,8 +345,11 @@ def parse(piece: str, raw: bytes):
         if key not in known:
             problems.append(f'unknown key {key!r}')
         elif not _shape_ok(value, known[key][0]):
-            kind = {bool: 'true or false', list: 'a list', int: 'a whole number'}.get(known[key][0], 'an object')
+            kind = {bool: 'true or false', list: 'a list', int: 'a whole number',
+                    str: 'a text'}.get(known[key][0], 'an object')
             problems.append(f'{key!r} must be {kind}')
+        elif _value_problem(piece, key, value):
+            problems.append(f'{key!r} {_value_problem(piece, key, value)}')
         elif key == 'reports_sections':
             if _section_problem(value):
                 problems.append(f'{key!r}: {_section_problem(value)}')
@@ -754,7 +782,8 @@ def status(cwd=None) -> list[dict]:
             keys, pending = {}, 0
             for key, value in values.items():
                 kind = KEYS[piece][key][1]
-                keys[key] = {'class': kind, 'value': value, 'effective': kind != GRANT or ok}
+                gated = kind == GRANT or (piece, key, value) in RELAXING
+                keys[key] = {'class': kind, 'value': value, 'effective': ok or not gated}
                 if kind == GRANT_EACH:
                     split = entry_split(main, piece, key, path, raw, value)
                     keys[key]['effective'] = bool(split['in_force'])
@@ -762,7 +791,8 @@ def status(cwd=None) -> list[dict]:
                         [dict(item, in_force=True, source=source) for item, source in split['in_force']]
                         + [dict(item, in_force=False, source=None) for item in split['pending']])
                     pending += len(split['pending'])
-            needs = any(info['class'] in (GRANT, GRANT_EACH) for info in keys.values())
+            needs = any(info['class'] in (GRANT, GRANT_EACH) or (piece, key, info['value']) in RELAXING
+                        for key, info in keys.items())
             rows.append({'piece': piece, 'path': path, 'main': main, 'approved': ok, 'needs_approval': needs,
                          'pending_entries': pending, 'keys': keys, 'problems': problems, 'raw': raw})
     return rows

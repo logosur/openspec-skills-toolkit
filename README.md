@@ -261,6 +261,13 @@ Every key belongs to one of five classes:
 | `supervision.json` | `session_role_free_paths` | grant | globs, from the root of the checkout, of the files a session may change without a role or its steps: `["docs/notes/*"]` |
 | `supervision.json` | `wait_max_bound_min` | grant | the longest bound, in minutes, a background poll loop or hand-made wait of its sessions may have (a whole number, longer than the machine's) |
 | `supervision.json` | `wait_max_canonical_bound_min` | grant | the longest bound, in minutes, a background `heavy-job wait` or `cloud-tests wait` of its sessions may have (a whole number, longer than the machine's) |
+| `supervision.json` | `hierarchy` | grant | `off` gives back the controls of before the supervision hierarchy (`on` or `off`) |
+| `supervision.json` | `root_executes` | restrict | `deny`: the root session of its supervision executes nothing; `count`, which only records what would be denied, counts once the file is approved |
+| `supervision.json` | `root_write_dirs` | grant | folders the root session may write besides the ones of the supervision |
+| `supervision.json` | `deploy_commands` | restrict | commands that deploy it under a name the built-in list does not know: `["make ship"]` |
+| `supervision.json` | `progress_min` | grant | minutes a mission may go without progress: `{"feature": 60, "support": 30}` |
+| `supervision.json` | `order_max_min` | grant | the longest an order of the root may give a mission, in minutes |
+| `supervision.json` | `round_min` | grant | the minutes of one round of the root |
 | `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |
 | `worktree-location.json` | `no_worktrees` | restrict | no worktree is ever created for it |
 

@@ -215,3 +215,33 @@ to a paused project, SHALL be refused. An approval SHALL NOT be spent by a wake 
 - **GIVEN** a resume he approved whose sending failed
 - **WHEN** it is tried again
 - **THEN** he is not asked again
+
+### Requirement: I16 A question whose session is gone is open again
+An item `asked` in a session that was archived, no longer exists, or was replaced as questions session SHALL be `open`
+again, with its reason, its order and the session it was asked in kept. Every read of the queue SHALL do it, so that no
+session has to remember it. That lost showing SHALL NOT count for the window of the partial batch. When the state of the
+session cannot be read, the item SHALL stay `asked`. An answer that still comes from the former session SHALL be accepted.
+
+#### Scenario: Five questions in a replaced session
+- **GIVEN** a questions session with five items `asked` two hours ago, replaced by another and still open
+- **WHEN** the queue is listed
+- **THEN** the five are `open`, and the due ones can be shown at once in the new session
+
+#### Scenario: Its session was archived
+- **GIVEN** an item `asked` in a work session that is archived afterwards
+- **WHEN** the queue is listed
+- **THEN** it is `open`, and it says where it was asked
+
+#### Scenario: Its session is alive
+- **GIVEN** an item `asked` in the registered questions session, idle for an hour
+- **WHEN** the queue is listed
+- **THEN** it is still `asked`
+
+#### Scenario: The state cannot be read
+- **WHEN** the record of that session cannot be read
+- **THEN** the item stays `asked`, and nothing is shown twice because of it
+
+#### Scenario: He answers in the former one
+- **GIVEN** an item that is open again, and its dialog still on the screen of the replaced session
+- **WHEN** he answers there
+- **THEN** the item is `answered`, and the new session does not show it
