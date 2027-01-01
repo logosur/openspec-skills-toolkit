@@ -318,6 +318,27 @@ def session_line(r, with_scope=False):
            if r.get('rc') else []) + [r['cwd'], r['title'] or '-'])
 
 
+def model_findings(project, rows):
+    """{row id: (role, accepted models)} of the sessions on a model that is not the one configured for their role
+    (`role_models` of the supervision config: a role of `role` to one model id or a list). Empty when nothing is
+    configured; a session whose model is not known is not one."""
+    wanted = settings._RAW_CONFIG.get('role_models')   # pylint: disable=protected-access
+    if not isinstance(wanted, dict) or not wanted:
+        return {}
+    from . import kinds   # lazily: kinds imports this module
+    found = {}
+    for r in rows:
+        model = str(r.get('model') or '').split('[')[0]
+        if not model:
+            continue
+        role = kinds.role(r, project.get('base_key', project['key'])).name
+        accepted = wanted.get(role)
+        accepted = [accepted] if isinstance(accepted, str) else accepted
+        if isinstance(accepted, list) and accepted and model not in [str(one).split('[')[0] for one in accepted]:
+            found[r['id']] = (role, [str(one) for one in accepted])
+    return found
+
+
 def cmd_sessions(args):
     everything = bool(getattr(args, 'all_subprojects', False))
     if everything and getattr(args, 'subproject', None) is not None:
@@ -327,8 +348,9 @@ def cmd_sessions(args):
     named = everything or isinstance(rows, ProjectRows)
     if everything:
         rows = one_row_per_session(rows)
+    off = model_findings(project, rows)
     if args.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps([dict(r, model_off=off[r['id']][1]) if r['id'] in off else r for r in rows], indent=2))
         return 0
     from . import child_skills, work_role_cmd   # lazily: only this listing needs them
     unloaded, roles = child_skills.unloaded(project, rows), work_role_cmd.columns(rows)
@@ -336,6 +358,10 @@ def cmd_sessions(args):
         print(session_line(r, with_scope=named and 'subproject' in r)
               + (f' | {roles[r["id"]]}' if r['id'] in roles else '')
               + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
+    for r in rows:
+        if r['id'] in off:
+            role, accepted = off[r['id']]
+            print(f'MODEL {r["id"]} {role}: on {r["model"]}, its role says {" or ".join(accepted)}')
     child_skills.warn_unloadable(project)
     return 0
 
