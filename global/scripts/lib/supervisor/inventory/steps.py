@@ -54,6 +54,7 @@ class Turn:
     steps: list = field(default_factory=list)
     products: list = field(default_factory=list)
     pending: list = field(default_factory=list)
+    last_order: Order = None       # the newest order, with or without a result
     repeats: int = 0               # orders since the last step that the turn had already given
     api_error: tuple = None        # (at, error, text) when it ended on one
 
@@ -64,13 +65,13 @@ class Turn:
 
 def read(path, now, whole_closed=True):
     """The last turn of a transcript, open or closed. With `whole_closed` False a closed turn is not read back: only
-    its end. None when the file cannot be read or holds no conversation."""
+    its end. A transcript without conversation is a closed turn without dates; None when the file cannot be read."""
     try:
         records, is_open, complete = _last_turn(path, whole_closed)
     except OSError:
         return None
     if records is None:
-        return None
+        return Turn(open=False)
     turn = Turn(open=is_open)
     turn.last_at = records[-1]['_ts']
     if complete:
@@ -89,8 +90,9 @@ def read(path, now, whole_closed=True):
 
 def _last_turn(path, whole_closed):
     """(records oldest first, whether the turn is open, whether its start was reached); (None, ..) without any."""
-    if not os.path.isfile(path):
+    if not os.path.isfile(path) or not os.access(path, os.R_OK):
         raise OSError(path)
+    helper = os.path.basename(os.path.dirname(path)) == 'subagents'     # all its records are a side chain
     out, is_open, seen, complete = [], None, 0, True
     for line in human_turns.iter_lines_reverse(path, CHUNK):
         seen += len(line)
@@ -98,7 +100,7 @@ def _last_turn(path, whole_closed):
             complete = False
             break
         rec = _record(line)
-        if rec is None:
+        if rec is None or (rec.get('isSidechain') and not helper):
             continue
         newer = out[-1] if out else None
         if is_open is None:
@@ -190,8 +192,9 @@ def _walk(turn, records, now):
         kind, command = stalls.kind_of(name, args, (end or now) - at)
         shell = args.get('command') if name == 'Bash' else ''
         shell = shell if isinstance(shell, str) else ''
+        turn.last_order = Order(at, name, shell, str(use), kind == 'wait')
         if end is None:
-            turn.pending.append(Order(at, name, shell, str(use), kind == 'wait'))
+            turn.pending.append(turn.last_order)
         if kind != 'wait':
             digest = _digest(name, args)
             if digest in given:

@@ -3,6 +3,7 @@
 A source has `NAME`, `find(ctx)`, which lists cheaply what exists, and `measure(ref, ctx)`, which looks at one thing and
 returns a `Thing`. It reports facts and no judgement, and knows neither another source nor the rules. A new type is one
 file and one line in `sources()`."""
+import time
 from dataclasses import dataclass, field
 
 
@@ -32,6 +33,17 @@ class Context:
     now: float
     snap: object = None
     machine: object = None          # the processes and the queue of heavy work, read once and only when needed
+    commons: dict = field(default_factory=dict)  # folder -> main checkout, asked of git once
+
+
+def context(now=None):
+    """The context of one pass. A list of processes that comes empty is a system that could not be read, not a machine
+    where everything ended: it raises OSError."""
+    from ... import stalls, waits
+    snap = waits.snapshot()
+    if not snap.procs:
+        raise OSError('the list of processes could not be read')
+    return Context(now=time.time() if now is None else now, snap=snap, machine=stalls.Machine(snap=snap))
 
 
 def sources():
