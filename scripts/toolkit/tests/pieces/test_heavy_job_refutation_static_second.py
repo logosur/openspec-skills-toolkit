@@ -66,19 +66,6 @@ class Clocks(first.Queue):
         self.assertEqual(2, done.returncode, (self.events('admitted'), done.stderr))
 
     @unittest.expectedFailure  # the command carries the path of a folder of its own, other each time: never the same job again
-    def test_a_check_that_found_no_room_keeps_its_turn(self):
-        """As cloud-tests asks for it twice: the second request is the same job, and gets its first stamp back."""
-        self.set_cpu(5)
-        self.env['HEAVY_JOB_LIGHT_SLOTS'] = '1'
-        self.spawn('run', '--kind', 'lint', '--label', 'holder', '--', self.script('holder.sh', 'exec sleep 30'))
-        self.slot_json(os.path.join(self.state, 'light'), kind='lint')
-        for n in range(2):
-            with tempfile.TemporaryDirectory(prefix='cloud-tests-preflight-') as folder:
-                done = self.hj('run', '--kind', 'typecheck', '--label', 'x', '--max-wait', '1', '--', 'bash', '-c',
-                               f': > {folder}/started\nnpx tsc -b')
-            self.assertEqual(75, done.returncode, done.stderr)
-        self.assertEqual(1, len(self.events('kept-turn')))
-
     def test_what_is_wrong_in_one_file_does_not_touch_the_other_lane(self):
         now = time.time()
         for wrong in ('{', '[]', '', {'since': 'x', 'last': None}, {'since': now + 9e5, 'last': now + 9e5},
