@@ -806,7 +806,7 @@ class TestRunnerTitles(Base):
                 'runner': {'session': runner, 'created': time.time() - 600, 'runs': 1, 'brief_version': 99,
                            'kit_sha': KIT_SHA},
                 'retired': [{'session': 'session_RET'}], 'results_seen': None,
-                'runs': {'a': {'state': 'sent', 'session': 'session_BUSY'}, 'b': {'state': 'done', 'session': 'session_DONE'},
+                'runs': {'a': {'state': 'sent', 'session': 'session_BUSY'}, 'b': {'state': 'expired', 'session': 'session_MUTE'},
                          'c': {'state': 'done', 'session': 'session_OTHER'}}}
         if name:
             data['name'] = name
@@ -823,7 +823,7 @@ class TestRunnerTitles(Base):
         return [self.session('cse_CUR', last_event_at=self.iso(60)),                       # usable runner: kept, renamed
                 self.session('cse_BUSY', worker_status='running'),                        # working: kept, renamed
                 self.session('cse_RET'),                                                  # retired, quiet: archived only
-                self.session('cse_DONE', title=want, last_event_at=self.iso(60)),         # right title already
+                self.session('cse_MUTE', title=want, last_event_at=self.iso(60)),         # may still publish, right title already
                 self.session('cse_OTHER', config={'sources': [{'url': 'https://github.com/acme/elsewhere'}]}),
                 self.session('cse_STRANGER'),                                             # not in the ledger
                 self.session('cse_BRIDGE', environment_kind='bridge')]

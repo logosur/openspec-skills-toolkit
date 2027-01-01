@@ -141,3 +141,23 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_what_stays
   - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_one_that_is_being_tried_here_is_left_alone
   - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::OutdatedTest::test_sweep_removes_the_marks_of_waits_that_were_killed
+- id: CR-FINISHED-RUNNER-ARCHIVED
+  statement: A cloud session whose results are all read is archived at once, except the last used one until the next sweep and
+    any that a queued run can use; one with a run in flight is never archived, and one with a run that gave no result waits 3 h.
+  since: 2027-01-01 archive-finished-runners
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::RunnersTest::test_nobody_needs_the_second_one_any_more
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_the_sweep_leaves_none
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_one_that_the_list_does_not_have_is_asked_for_once
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_one_with_a_run_stays
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_one_that_a_queued_run_can_use_stays
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_one_that_is_ending_its_turn_waits
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_one_that_may_still_publish_waits_three_hours
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_once_another_one_finishes_its_run_the_silent_one_goes
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_no_run_is_sent_to_one_that_is_being_archived
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_the_pump_does_it_and_without_the_sessions_api_it_ends_as_before
+- id: CR-ARCHIVE-REFUSED
+  statement: An archive that the cloud refuses is tried again at every sweep, and `status` names the session after three refusals.
+  since: 2027-01-01 archive-finished-runners
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests_runners.py::ArchiveTest::test_a_refused_archive_is_tried_again_and_said_after_three_times
