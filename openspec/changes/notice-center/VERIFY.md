@@ -1,7 +1,7 @@
 # VERIFY — notice-center
 
-State: `proved` by an automatic test that ran green on the machine; `cloud` and `desktop` wait for the run on the final tip and for the
-installed service.
+State: `proved` by an automatic test that ran green on the machine and in the cloud; `desktop`, seen too with the installed service on
+the real desktop (7.2).
 
 | Requirement | Request | Proof | State |
 |---|---|---|---|
@@ -29,7 +29,7 @@ installed service.
 
 - `claude --resume <id> --desktop`, from a terminal of its own (`script`), opened in the app a session made with `claude -p`: exit 0
   and "Imported CLI session … as Desktop session local_…". The explanation already written was on screen, with its two options, the model
-  Sonnet and the permission mode "Don't ask".
+  Sonnet. The app opens it in its mode "Accept edits": a command that is not allowed beforehand is asked for there.
 - `claude://code/new?q=…&folder=…` opened a new session with the text written and not sent, under a note of the app asking for caution
   with a prompt that comes from outside. Its model and mode were the ones of the app.
 - The first time, the app asked whether the folder is trusted; the second, it did not. Only the developer answers that.
@@ -55,6 +55,31 @@ Real pointer events on the real shell, so nothing appeared on the developer's de
 | Ten minutes, one matter repeated every minute, somebody there | 0.02 s of processor after 0.10 s to start; one matter, "x10" |
 
 Not proved here: a press that ends in the explanation open in the app. Its second half is 1.1; the whole is part of 7.2.
+
+### 7.2 The installed service on the real desktop (2027-01-01, GNOME 46 under X11)
+
+| What | Result |
+|---|---|
+| The same matter told twice | one notice, "x2" |
+| Two matters | one notice with both |
+| One of them resolved | it leaves the notice, the other stays |
+| The service restarted with a notice on screen | one notice, not two |
+| `notice open`, the command behind a press | the app opens one session with the explanation written and its options |
+| Time of a press | 37 s at first, all but 0.4 of it reading the records of the app (G-75); after the correction, 0.4 s plus the model |
+| Processor, 11 quiet minutes | 0.014 s |
+
+Not proved: the press and the close with the hand of the developer, which nobody imitated on their desktop (on a desktop of its own,
+in 1.2), and a real return after an absence. A notice of before this change covered the new one until somebody closes it.
+
+### 7.4 Compared with the order, by someone who did not write it
+
+First reading: not yet. Most decisions offered nothing to choose, the resumes of a project came back as another matter, and what the
+machine was still mending took the screen. G-77 to G-84 are the answer.
+
+Second reading: not yet. A stop told by the earlier version was never shown again, one that waited for an answer spent an hour in the
+list, and a good check of a backup could take away a true notice. G-85 to G-89 are the answer; the last one was in the units of the
+machine, outside this repository. G-85 came from a rehearsal of another session that put a false notice on the real desktop:
+`test_no_desktop.RehearsalTests` fails with the code of 53d02a9f.
 
 ### 7.3 The real log, replayed
 

@@ -7,7 +7,7 @@ __doc__ = """notice: one gate between the pieces and the desktop, so that only w
 
   notice post KEY TITLE TEXT [options]      store a matter, or update the open one of that key
       --needs resume:BATCH|hand:TRIED       it needs the developer: a decision. Without it, informative
-      --severity low|normal|high            high: something ordered is stopped, or something is being lost
+      --severity low|normal|high            high: something ordered is stopped, or something is being lost; low: only in the list
       --state S                             what tells this situation from another; a new one brings the notice back
       --ttl S | --until EPOCH | --until-resolved   life (informative: 600 s; decision: until resolved)
       --detail TEXT|-                       context for the explanation (-: standard input)
@@ -48,6 +48,7 @@ import time
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
+import notice_client  # noqa: E402
 from notices import commands, direct, explain, policy, settings  # noqa: E402
 from notices.store import SEVERITIES, Store, clean, is_decision  # noqa: E402
 
@@ -165,7 +166,7 @@ def cmd_open(args, store):
     if not opened:
         warn('neither the session nor a draft could be opened')
         return 1
-    store.mark({i['key']: i['changed_at'] for i in items}, seen_at=store.clock())
+    store.mark({i['key']: i['changed_at'] for i in items}, **store.opened())
     store.wake()
     return 0
 
@@ -175,14 +176,19 @@ def cmd_choose(args, store):
     if not item or not policy.is_open(item, store.clock()):
         print('That matter is no longer open: nothing was run.')
         return 3
-    options = item.get('options') or []
+    options = explain.choices(item, store.cfg)
     if args.version not in (None, explain.version(item)):
         print('That matter has changed since it was explained: nothing was run. This is what it says now:')
-        print(json.dumps(explain.facts([item])[0], ensure_ascii=False, indent=1))
+        print(json.dumps(explain.facts([item], store.cfg)[0], ensure_ascii=False, indent=1))
         return 3
     if not 1 <= args.number <= len(options):
         fail(f'{args.key} has {len(options)} options')
     option = options[args.number - 1]
+    if option.get('leaves'):
+        store.mark({args.key: item['changed_at']}, seen_at=item['seen_at'] or store.clock(), back_at=None, left_at=store.clock())
+        store.wake()
+        print(f"Option {args.number} applied: {option['label']}. Nothing was touched, and the notice stays quiet until something in it changes.")
+        return 0
     argv = commands.allowed(option['argv'], store.cfg['commands']) if option.get('argv') else None
     if not argv:
         print(f"Option {args.number} ({option['label']}) has no command: it is done by hand.")
@@ -328,6 +334,7 @@ def seconds(text):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    os.environ.update(notice_client.desktop_env())      # before anything looks for the desktop
     return globals()['cmd_' + args.cmd](args, Store())
 
 

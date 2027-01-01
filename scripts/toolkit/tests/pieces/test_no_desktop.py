@@ -4,6 +4,7 @@ Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_no_desktop -v   (fro
 """
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,61 @@ class NoDesktopTests(unittest.TestCase):
         os.chmod(program, 0o755)
         self.assertEqual(dict.fromkeys(package.NO_DESKTOP), seen([program], env={}))
         self.assertEqual(package.NO_DESKTOP, seen([program]), 'without an environment of its own it inherits the protection')
+
+
+SCRIPTS = os.path.join(package.__path__[0], '..', '..', '..', 'global', 'scripts')
+SESSION = f'unix:path=/run/user/{os.getuid()}/bus'      # the desktop of whoever runs this
+
+
+class RehearsalTests(unittest.TestCase):
+    """A program with another home, another store or inside a test reaches no desktop, whoever starts it and however it tells."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='rehearsal-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.sender = os.path.join(self.tmp, 'notify-send')
+        with open(self.sender, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$DBUS_SESSION_BUS_ADDRESS|$DISPLAY" >> {self.tmp}/reached\necho 7\n')
+        os.chmod(self.sender, 0o755)
+
+    def reached(self, command, *given, **env):
+        """The desktop that the sender of notices was given by this command, started with what a session has."""
+        home = tempfile.mkdtemp(dir=self.tmp)
+        env = {'PATH': f'{self.tmp}:/usr/bin:/bin', 'HOME': home, 'NOTICES_NOTIFY_SEND': self.sender, 'CLAUDE_TOOLKIT_CONFIG_DIR': self.tmp, **env}
+        subprocess.run(['/usr/bin/env', '-i', *(f'{k}={v}' for k, v in env.items()), *given, sys.executable, *command],
+                       capture_output=True, text=True, timeout=60)
+        with open(os.path.join(self.tmp, 'reached')) as fh:
+            seen = fh.read().splitlines()
+        os.unlink(os.path.join(self.tmp, 'reached'))
+        return set(seen)
+
+    def test_no_way_of_telling_something_reaches_it(self):
+        client = f'import sys; sys.path.insert(0, {os.path.join(SCRIPTS, "lib")!r}); import notice_client; notice_client.post("k", "T", "x")'
+        ways = {'the center without its service': ([os.path.join(SCRIPTS, 'notice'), 'post', '--needs=hand:x', 'k', 'T', 'x'], {}),
+                'the client without the center': (['-c', client], {'NOTICE_BIN': '/nonexistent'}),
+                'the program of the system': ([os.path.join(SCRIPTS, 'notify-send-gate'), '-p', 'T', 'x'], {})}
+        for name, (command, env) in ways.items():
+            for given in ((), (f'DBUS_SESSION_BUS_ADDRESS={SESSION}', 'DISPLAY=:0')):
+                with self.subTest(name, given=given):
+                    (bus, _, display), = (line.partition('|') for line in self.reached(command, *given, **env))
+                    self.assertTrue(bus.startswith('unix:path=/nonexistent/'), bus or 'no address: the library finds the real one')
+                    self.assertEqual(display, '')
+
+    def test_one_with_a_bus_of_its_own_reaches_that_one(self):
+        command = [os.path.join(SCRIPTS, 'notify-send-gate'), '-p', 'T', 'x']
+        self.assertEqual(self.reached(command, NOTICES_BUS='unix:path=/own/bus'), {'unix:path=/own/bus|'})
+
+    def test_what_is_a_rehearsal(self):
+        home = pwd.getpwuid(os.getuid()).pw_dir
+        code = ('import sys; sys.path.insert(0, sys.argv[1]); {}import notice_client, json; '
+                'print(json.dumps([notice_client.rehearsal(), notice_client.desktop_env({{}}).get("DBUS_SESSION_BUS_ADDRESS")]))')
+        for name, first, env, expected in (('the machine at work', '', {}, False), ('another home', '', {'HOME': self.tmp}, True),
+                                           ('another store', '', {'NOTICES_HOME': self.tmp}, True), ('a test', 'import unittest; ', {}, True)):
+            with self.subTest(name):
+                out = subprocess.run([sys.executable, '-c', code.format(first), os.path.join(SCRIPTS, 'lib')], capture_output=True, text=True,
+                                     env={'PATH': '/usr/bin:/bin', 'HOME': home, **env}).stdout
+                found, bus = json.loads(out)
+                self.assertEqual((found, bus == SESSION), (expected, not expected))
 
 
 if __name__ == '__main__':
