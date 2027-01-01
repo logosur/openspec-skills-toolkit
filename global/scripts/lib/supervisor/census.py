@@ -1,7 +1,9 @@
 """The census of sessions: app records and CLI registry, joined and cached."""
+import fnmatch
 import glob
 import json
 import os
+import re
 from datetime import datetime
 
 from . import appindex, projects, settings, subprojects, transcripts, usage_role, util
@@ -69,21 +71,23 @@ def children_map():
 # dropped before caching so the memo stays small. Callers only read the records: never mutate one.
 _JSON_FILES = {}
 _ARCHIVED = {}
+_TITLES = {}
 JSON_UNREAD_KEYS = frozenset({'remoteMcpServersConfig', 'promptAppendSnapshot', 'toolSurfaceSnapshot',
                               'sideSessionNotes', 'peerReceipts', 'pendingSystemReminder', 'lastTurnReport',
                               'postTurnSummary'})
-HEAD_BYTES = 4096  # `isArchived` sits among the first keys of an app record, inside its first 2 KB
+HEAD_BYTES = 4096  # `isArchived` and `title` sit among the first keys of an app record, inside its first 2 KB
+NOT_IN_HEAD = object()
 
 
-def archived_in_head(path):
-    """True or False when the first bytes of the record file say whether `isArchived` is set, None when they do not
+def head_value(path, want):
+    """The value of the top-level key `want` of the record file as its first bytes say it; `NOT_IN_HEAD` when they do not
     (the key is not among the first top-level keys, a value is cut by the end of the head, bad JSON). Walks the
-    top-level keys of the object one by one, so a nested `isArchived` never counts."""
+    top-level keys of the object one by one, so a nested key of that name never counts."""
     try:
         with open(path, 'rb') as fh:
             head = fh.read(HEAD_BYTES).decode('utf-8', 'ignore')
     except OSError:
-        return None
+        return NOT_IN_HEAD
     decoder = json.JSONDecoder()
     n = len(head)
 
@@ -94,36 +98,104 @@ def archived_in_head(path):
     try:
         i = skip(0)
         if i >= n or head[i] != '{':
-            return None
+            return NOT_IN_HEAD
         i += 1
         while True:
             i = skip(i)
             key, i = decoder.raw_decode(head, i)
             i = skip(i)
             if i >= n or head[i] != ':':
-                return None
+                return NOT_IN_HEAD
             value, i = decoder.raw_decode(head, skip(i + 1))
-            if key == 'isArchived':
-                return bool(value)
+            if key == want:
+                return value
             i = skip(i)
             if i >= n or head[i] != ',':
-                return None
+                return NOT_IN_HEAD
             i += 1
     except ValueError:
-        return None
+        return NOT_IN_HEAD
 
 
-def read_json_files(pattern, live_only=False):
-    """The records (dicts) of every file matching `pattern`, in path order. With `live_only` a record whose
-    `isArchived` is set is not yielded, and it is not parsed: its first bytes are enough to know."""
-    # in a hook, a scan of every app record for the open ones asks the index which files it may leave unopened
-    paths = appindex.scan_paths(pattern) if live_only and pattern == app_glob() else None
-    for path in sorted(glob.glob(pattern)) if paths is None else paths:
+def archived_in_head(path):
+    """True or False when the first bytes of the record file say whether `isArchived` is set, None when they do not."""
+    value = head_value(path, 'isArchived')
+    return None if value is NOT_IN_HEAD else bool(value)
+
+
+def title_in_head(path, sig):
+    """The title as the head of the record says it, read once per version of the file (`sig`, as `listing` gives it)."""
+    hit = _TITLES.get(path)
+    if not hit or hit[0] != sig:
+        hit = _TITLES[path] = (sig, head_value(path, 'title'))
+    return hit[1]
+
+
+# The app keeps tens of thousands of records (one per session and account folder), so one listing of them is a good part
+# of what a watcher at rest costs: one `scandir` per folder, and inside a pass of the watcher (`begin_pass`) one listing
+# for every reader of that pass.
+_PASS = None
+
+
+def begin_pass():
+    """One pass of a process that waits: every reader of it sees the same listing. Never outlives the pass."""
+    global _PASS
+    _PASS = {}
+
+
+def end_pass():
+    global _PASS
+    _PASS = None
+
+
+def _signature(st):
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _scan_folders(pattern):
+    """[(path, signature)] in path order of the files matching `pattern`, whose last part is a wildcard."""
+    folders, name = os.path.split(pattern)
+    match = re.compile(fnmatch.translate(name)).match
+    found = []
+    for folder in glob.glob(folders or '.'):
         try:
-            st = os.stat(path)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if match(entry.name) and (name.startswith('.') or not entry.name.startswith('.')):
+                        try:
+                            found.append((entry.path, _signature(entry.stat())))
+                        except OSError:
+                            continue
         except OSError:
             continue
-        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    found.sort()
+    return found
+
+
+def listing(pattern, paths=None):
+    """(path, signature) of the files matching `pattern` (or of `paths`), in path order."""
+    if paths is None and glob.has_magic(os.path.basename(pattern)):
+        if _PASS is None:
+            return _scan_folders(pattern)
+        if pattern not in _PASS:
+            _PASS[pattern] = _scan_folders(pattern)
+        return _PASS[pattern]
+    found = []
+    for path in sorted(glob.glob(pattern)) if paths is None else paths:
+        try:
+            found.append((path, _signature(os.stat(path))))
+        except OSError:
+            continue
+    return found
+
+
+def read_json_files(pattern, live_only=False, wanted=None):
+    """The records (dicts) of every file matching `pattern`, in path order. With `live_only` a record whose
+    `isArchived` is set is not yielded, and it is not parsed: its first bytes are enough to know. `wanted(path, sig)` false
+    leaves a file out that is not parsed yet."""
+    # in a hook, a scan of every app record for the open ones asks the index which files it may leave unopened
+    paths = appindex.scan_paths(pattern) if live_only and pattern == app_glob() else None
+    for path, sig in listing(pattern, paths):
         hit = _JSON_FILES.get(path)
         if hit and hit[0] == sig:
             data = hit[1]
@@ -134,6 +206,8 @@ def read_json_files(pattern, live_only=False):
                 if archived_in_head(path):
                     _ARCHIVED[path] = sig
                     continue
+            if wanted and not wanted(path, sig):
+                continue
             try:
                 with open(path) as fh:
                     data = json.load(fh)

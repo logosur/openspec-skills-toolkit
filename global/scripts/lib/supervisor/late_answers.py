@@ -76,8 +76,10 @@ def chosen(item, text, since, sessions, folder):
 
 
 def _conversations(session):
-    clis = [one for one in dict.fromkeys([*census.session_aliases(session), evidence.cli_id(session)])
-            if one and not one.startswith('local_')]
+    # only an app id has to be translated, and its own record files say how: a lookup by content would read every app
+    # record, and a watcher asks this for each question of the queue in every pass
+    ids = census.session_aliases(session) if str(session).startswith('local_') else [session]
+    clis = [one for one in ids if one and not str(one).startswith('local_')]
     return list(filter(None, (transcripts.session_files(one, None)[0] for one in clis)))
 
 
