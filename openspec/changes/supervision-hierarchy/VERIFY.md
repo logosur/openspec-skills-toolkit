@@ -41,7 +41,7 @@ the author of the code does not prove 8.4 nor 8.6.
 | H42 A launch is a carrier only once it started | A launch refused by another hook, a first call before the promotion, two in a row, with a fixed clock | 2.1, 3.3, 4.2 | pending |
 | H43 A command is judged by what it runs | Shell files, installed commands, wrappers, `cloud-tests status`, `routines list`, every way to move a branch | 3.1, 3.2 | pending |
 | H44 Not knowing whether a carrier lives | Silent, another host process, and a moment ago, with a fixed clock | 3.3, 4.2 | pending |
-| H45 A root opens sessions only in its own project | The real hook: own folder, worktree, link, group of repositories, cloud, quoted order, order before a compaction | 3.7 | pending |
+| H51 A root opens sessions only in its own project | The real hook: own folder, worktree, link, group of repositories, cloud, quoted order, order before a compaction | 3.7 | pending |
 | H13 A mission ends by proof and hands over | `done` with each part missing, with a rest and with an excuse; a hand-over with questions, holds and sessions | 2.1, 2.2, 2.3, 7.2 | pending |
 | H14 The root closes and archives what ended | Each reason that stops archiving | 2.3, 6.3 | pending |
 | H15 A supervisor of a scope needs a mission | `acquire --subproject` with and without a mission | 5.2, 7.2 | pending |

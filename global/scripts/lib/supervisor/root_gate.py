@@ -837,7 +837,7 @@ def _denied(call, verdict, caller):
 
 
 def _opens_elsewhere(call, caller, key):
-    """(Verdict, text) of a session the root, or a subagent of it, opens in another project, or None (H45)."""
+    """(Verdict, text) of a session the root, or a subagent of it, opens in another project, or None (H51)."""
     if caller != carriers.ROOT and not (call.event.get('agent_id') and call.session.owns(*call.session.ids)):
         return None
     from . import root_launch

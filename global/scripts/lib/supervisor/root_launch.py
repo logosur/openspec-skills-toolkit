@@ -1,4 +1,4 @@
-"""Where the root of a project opens sessions: in its own project (supervision-hierarchy, H45).
+"""Where the root of a project opens sessions: in its own project (supervision-hierarchy, H51).
 
   judge(call, key)   (action, text) of a `start_session`, or None when its folder is of the project `key`. `deny`: it is of
                      another one and the developer did not order it in that session. `count`: nothing here says whose it is

@@ -1,4 +1,4 @@
-"""A root opens sessions only in its own project (H45 of supervision-hierarchy)."""
+"""A root opens sessions only in its own project (H51 of supervision-hierarchy)."""
 import json
 import os
 import time
