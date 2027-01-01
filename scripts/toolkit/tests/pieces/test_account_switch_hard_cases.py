@@ -351,7 +351,7 @@ class StaleAccountTests(AccountWorld):
         self.assertEqual([], [s for s in self.claim() if 'sup' in s])
         self.arrive_at = NOW + 34
         sent = self.mine()
-        self.assertEqual(3, len([s for s in sent if 'sup' in s]), sent)
+        self.assertEqual(2, len([s for s in sent if 'sup' in s]), sent)
         self.assertLess(self.now, NOW + 60)
         self.assertEqual('claude_max', self.event()['admission']['plan'])
         self.wake([s for s in sent if 'sup' in s])
@@ -396,15 +396,15 @@ class StaleAccountTests(AccountWorld):
                 self.mod.save(self.mod.EVENT, event)
                 self.login('new')
                 if step == 'mine':
-                    self.assertEqual(3, len([s for s in self.mine() if 'sup' in s]))
+                    self.assertEqual(2, len([s for s in self.mine() if 'sup' in s]))
                 elif step == 'remote':
                     self.assertEqual('mine', self.next_remote()['status'])
-                    self.assertEqual(3, len([s for s in self.sendable() if 'sup' in s]))
-                    self.assertEqual('send', self.next_remote()['status'], 'said once')
+                    self.assertEqual(2, len([s for s in self.sendable() if 'sup' in s]))
+                    self.assertEqual('wait', self.next_remote()['status'], 'said once, and one still waits for its wave')
                 else:
                     self.clock(NOW + 1900)
                     self.assertTrue(self.mod.rescue_due())
-                    self.assertEqual(3, len([s for s in self.claim('scheduled-task:other') if 'sup' in s]))
+                    self.assertEqual(2, len([s for s in self.claim('scheduled-task:other') if 'sup' in s]))
 
     def test_a_remote_notice_never_goes_before_a_supervisor_that_waits_for_its_wave(self):
         self.start(supervisors=2)
@@ -425,12 +425,14 @@ class StaleAccountTests(AccountWorld):
         self.login('new')
         self.start(supervisors=3, workers=2)
         sent = self.claim()
-        self.assertEqual(['local_sup0', 'local_sup1', 'local_sup2'], sent)
+        self.assertEqual(['local_sup0', 'local_sup1'], sent)
         why = {s['sessionId']: s.get('resume_why') for s in self.event()['sessions']}
         self.assertEqual({'aprobación'}, {why['local_work0'], why['local_work1']}, 'no wave for them: only what they cost')
+        self.assertEqual('cupo', why['local_sup2'], 'two supervisors in each wave, on every plan')
         self.wake([s for s in sent if 'sup' in s])
         self.assertEqual((None, None), self.mod.revive_admission_cap(NOW))
-        self.assertEqual([], self.mod.supervisors_stopped(self.event()))
+        self.clock(NOW + 601)
+        self.assertEqual(['local_sup2'], self.mine())
 
     def test_only_an_answer_that_can_be_read_says_that_there_is_no_window(self):
         self.login('new')

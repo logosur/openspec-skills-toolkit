@@ -101,7 +101,9 @@ stay used. The sender gate SHALL judge a repeated resume from that error on.
 ### Requirement: An optional pass for the supervisors of a switch
 With `after_switch_supervisors` on (off by default), a session that owns a supervisor lock and is listed in the live switch
 SHALL be resumed without the cost approval, in its own conversation, two per wave and with no new wave from the configured
-stop on, on every plan. Every use SHALL be bound to the switch and logged with its cost.
+stop on, on every plan, whatever list of small plans the machine keeps. Where the only window is the weekly one there is nothing
+for that stop to measure: the waves are still of two, and what stops them is that window at 100 %. One claimant SHALL open every
+wave until none is left. Every use SHALL be bound to the switch and logged with its cost.
 The pass SHALL last until the supervisor is back: one the limit cuts again SHALL go in a later wave without a question. A wake
 that never reached the session SHALL use nothing. Three wakes that reached it SHALL be the most in one switch; after them it
 SHALL be asked about as any other, and the owner SHALL be told once, by name. The stop and the place in the wave SHALL be checked
@@ -117,6 +119,13 @@ without opening a question.
 - **GIVEN** the key on and a supervisor of 300000 tokens in the open wave
 - **WHEN** the claimant sends it the resume
 - **THEN** it goes without a question, and once it has worked a second resume asks
+
+#### Scenario: Only a weekly window, and it fills between two waves
+- **GIVEN** four supervisors, a large plan without a 5-hour window and the first wave sent
+- **WHEN** the weekly window is at 99 % ten minutes later
+- **THEN** the second wave of two goes
+- **WHEN** it is at 100 % instead
+- **THEN** nothing is sent, the two are named with that reason, and they go after the reset
 
 #### Scenario: Cut again inside the switch
 - **GIVEN** three supervisors, two of them woken and cut by the limit twenty minutes later

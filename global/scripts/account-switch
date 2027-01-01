@@ -1855,8 +1855,7 @@ def admit_resume_plan(event, approvals=None):
     wave = int(adm.get("wave") or 0)
     wave_at = float(adm.get("wave_at") or 0)
     stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
-    # without a 5-hour window to spare they all go at once, and only the memory of the machine spaces them
-    wave_max = len(waved) if quota.no_five_hour else int(RESUME_ADMISSION["first_wave_max"])
+    wave_max = int(RESUME_ADMISSION["first_wave_max"])   # with or without a 5-hour window: without it only a spent week stops them
     wave_every = float(RESUME_ADMISSION["wave_every_min"]) * 60
     t = now()
     admitted = [i for i in adm.get("admitted") or [] if i not in (adm.get("let_through") or [])]

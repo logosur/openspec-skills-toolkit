@@ -73,6 +73,13 @@ class Followed(AccountWorld):
 
 
 class WholeWavesTests(Followed):
+    def assertWavesOfTwo(self, count):
+        at = sorted(self.woken.values())
+        self.assertEqual(count, len(at))
+        self.assertLess(at[-1], (count / 2 - 1) * 10 * MIN + 4 * MIN)
+        for first, third in zip(at, at[2:]):
+            self.assertGreaterEqual(third - first, 10 * MIN, 'two in each wave')
+
     def test_a_plan_without_a_five_hour_window_wakes_them_whatever_the_list_of_small_plans_says(self):
         for plans in self.LISTS:
             with self.subTest(low_cap_plans=plans), self.lists(plans):
@@ -81,7 +88,26 @@ class WholeWavesTests(Followed):
                 self.start(supervisors=8)
                 self.assertEqual('none', self.follow())
                 self.assertEqual([], self.supervisors_left())
-                self.assertEqual({0}, {int(at // MIN) for at in self.woken.values()}, 'all of them at once')
+                self.assertWavesOfTwo(8)
+
+    def test_with_only_a_weekly_window_the_waves_stop_when_it_is_spent_and_go_on_after_its_reset(self):
+        for week, woken in ((99, 4), (100, 2)):
+            with self.subTest(week=week), self.lists(['pro', 'max']):
+                self.again()
+                self.use()
+                self.start(supervisors=4)
+                self.mod.claim('scheduled-task:task', 'bypassPermissions', force=True)
+                self.send_all('task')
+                self.assertEqual(2, len(self.woken))
+                self.use(week=week)   # it fills between two waves
+                self.clock(NOW + 11 * MIN)
+                self.send_all('task')
+                self.assertEqual(woken, len(self.woken), 'below 100 % the weekly window stops nothing')
+        self.assertEqual(2, len(self.supervisors_left()), 'named while they wait')
+        self.use(week=0)
+        self.clock(NOW + 50 * MIN)
+        self.follow(claim='later', sid='later')
+        self.assertEqual(4, len(self.woken))
 
     def test_a_full_week_still_stops_it_on_that_list(self):
         with self.lists(['pro', 'max']):
@@ -99,11 +125,7 @@ class WholeWavesTests(Followed):
                 self.remote('r1')
                 self.assertEqual('none', self.follow())
                 self.assertEqual([], self.supervisors_left())
-                at = sorted(self.woken.values())
-                self.assertEqual(8, len(at))
-                self.assertLess(at[-1], 34 * MIN)
-                for first, third in zip(at, at[2:]):
-                    self.assertGreaterEqual(third - first, 10 * MIN, 'two in each wave')
+                self.assertWavesOfTwo(8)
 
     def test_the_task_does_not_wait_for_what_only_time_or_he_can_settle(self):
         for five, workers in ((80, 0), (10, 2)):
