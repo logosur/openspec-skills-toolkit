@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, meanwhile, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
+    lock as lock_mod, meanwhile, mission_watch, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
     subprojects, supervised, titles, unshown, util, waits, work_gate,
 )
 
@@ -27,6 +27,15 @@ def first_block(blocks):
         if reason:
             return reason
     return ''
+
+
+def _finished(owner, local):
+    """`mission_watch.ended`; an error of it leaves the session with the controls of before (H24)."""
+    try:
+        return mission_watch.ended(owner, local)
+    except Exception:
+        util.hook_log('hook-errors.log', 'mission ended\n' + traceback.format_exc().rstrip())
+        return False
 
 
 def in_selftest_sandbox(pid, sandbox):
@@ -211,6 +220,12 @@ def _hook_decide(raw):
                            f'`supervisor-lock beat --session {local} --skill-seen`); ese aviso no es una reanudación.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
+    if event in ('Stop', 'SessionStart') and _finished(owner, local):
+        # H17: whoever ended its mission can rest; neither its start nor the end of its turn asks it to watch or report
+        if event == 'SessionStart':
+            return recycle_hook.additional_context(mission_watch.release_text(owner, local))
+        reason = '' if payload.get('stop_hook_active') else mission_watch.release_notice(owner, local)
+        return json.dumps({'decision': 'block', 'reason': reason}) if reason else ''
     if event == 'Stop' and recycle_hook.exempt_stop(owner, local, payload):
         return ''   # the applying turn of a recycle: exactly one Stop passes with no block of any kind
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
@@ -301,6 +316,7 @@ def _hook_decide(raw):
                 ('recycle-unseen', lambda: recycle_unseen.stop_block(owner, local)),
                 ('paused-limit', lambda: paused_limit_block(owner, local)),
                 ('cut', lambda: interrupted.cut_block(owner, local)),
+                ('missions', lambda: mission_watch.stop_block(owner, local)),
                 ('waits', lambda: waits.stop_block(owner, local)),
                 ('queue', lambda: fairness.queue_block(owner, local)),
                 ('slots', lambda: fairness.slot_block(owner, local)),

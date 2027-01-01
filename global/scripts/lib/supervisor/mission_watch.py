@@ -7,6 +7,8 @@ The root is the session that holds the lock of the whole project.
   mark(key, found)     record them as told, once their lines were printed
   settle(key, found)   the root has had its say about commits and callers: they are not brought again
   left_out(key)        the one line about what is left out by order
+  stop_block(…)        what holds the end of a turn of the root (H16)
+  ended(…)             a supervisor of a scope whose own mission is over, which may rest (H17)
 
 `key` is the key of the repository. Nothing here changes a mission beyond what the watcher keeps: the print of its progress
 and a pending launch that started.
@@ -25,6 +27,10 @@ from . import (backlog, carriers, census, closing, human_turns, mission_cmd, mis
 POLL_S = 60
 KEEP_S = 30 * 86400             # how long what was told about a subject that says nothing any more is remembered
 MAX_COMMITS = 200
+ROUNDS_BEFORE_NOTICE = 3
+HELD_ONCE = ('commits', 'callers', 'callers unreadable')     # nothing closes them: they are held once and settled
+UNDONE = {'due:order': 'no ordenó avanzar en', 'due:replace': 'no cambió a quien lleva', 'done': 'no cerró',
+          'rest': 'no atendió lo que quedó de'}
 
 # `subject` is what the finding is about, `facts` what makes it another one to tell
 Finding = namedtuple('Finding', 'kind subject facts text')
@@ -439,3 +445,104 @@ def settle(key, found, now=None):
             elif one.subject == 'callers':
                 state['callers_since'] = now
         _save(key, state)
+
+
+# ------------------------------------------------------------------------------------------------- the end of a turn
+
+def _of_mission_text(key, finding):
+    """(state word, goal) of a MISSION finding."""
+    mission_id = finding.subject.split()[0]
+    goal = (missions.get(key, mission_id) or {}).get('goal') or mission_id
+    return finding.text.split()[2], goal
+
+
+def _undone(key, finding):
+    if finding.kind != 'MISSION':
+        return f'no resolvió «{finding.text}»'
+    state, goal = _of_mission_text(key, finding)
+    return f'{UNDONE[state]} «{goal}»'
+
+
+def _sets(found):
+    return hashlib.sha1(repr(sorted((_subject(one), _signature(one)) for one in found)).encode()).hexdigest()[:16]
+
+
+def stop_block(owner, local, now=None):
+    """The reason that holds the end of a turn of the root, or ''. Lines printed to it that it did nothing about hold it
+    once for each set, again after `round_min`, and after three rounds of the same set the developer is told in one line.
+    A state that cannot be written holds nothing: it would hold every turn."""
+    if owner.get('subproject') or owner.get('session_id') != local or not settings.hierarchy_on(owner.get('checkout')):
+        return ''
+    now = time.time() if now is None else now
+    key, checkout = owner.get('key'), owner.get('checkout')
+    pending = told(key, findings(key, now))
+    once = [one for one in pending if one.subject in HELD_ONCE]
+    lasting = [one for one in pending if one.subject not in HELD_ONCE]
+    rounds, notice = 0, False
+    try:
+        with lock_mod.Store():
+            state = _load(key)
+            held = state.get('held') or {}
+            same = bool(lasting) and held.get('sig') == _sets(lasting)
+            again = bool(lasting) and (not same or now - held.get('at', 0) >= settings.round_min(checkout) * 60)
+            if again:
+                rounds = held.get('rounds', 0) + 1 if same else 1
+                noticed = bool(same and held.get('noticed'))
+                notice = rounds >= ROUNDS_BEFORE_NOTICE and not noticed
+                state['held'] = {'sig': _sets(lasting), 'at': now, 'rounds': rounds, 'noticed': noticed or notice}
+            elif not lasting:
+                state.pop('held', None)
+            _save(key, state)
+    except OSError:
+        _log('what was held cannot be written: the turn ends')
+        return ''
+    if not once and not again:
+        return ''
+    if notice:
+        providers.notify(f'Supervisión sin atender: {owner.get("project")}',
+                         f'La sesión raíz lleva tres rondas sin hacer lo que le toca: '
+                         f'{"; ".join(_undone(key, one) for one in lasting)}.')
+    lines = []
+    for one in pending:
+        goal = f' «{_of_mission_text(key, one)[1]}»' if one.kind == 'MISSION' else ''
+        lines.append(f'- {one.text}{goal}')
+    lines += filter(None, [left_out(key)])
+    settle(key, once, now)
+    listed = '\n'.join(lines)
+    return (f'Antes de terminar el turno: esto te toca como sesión raíz y sigue sin hacer.\n{listed}\n'
+            f'Da el paso de cada línea (`supervisor-lock mission show <id>` da el detalle; `mission step <id> order` o '
+            f'`replace`, `mission done` o `close`, o abre la misión que falta). Si terminas otra vez sin cambiar nada, el '
+            f'turno pasa; se repetirá dentro de {settings.round_min(checkout)} min.')
+
+
+def ended(owner, local):
+    """True when the supervisor of a scope has finished its own mission: it may rest (H17)."""
+    if not owner.get('subproject') or not settings.hierarchy_on(owner.get('checkout')):
+        return False
+    ids = set(census.session_aliases(local))
+    mine = [rec for rec in missions.all(lock_mod.base_key_of(owner))
+            if (rec.get('carrier') or {}).get('kind') == 'session' and rec['carrier'].get('id') in ids]
+    return bool(mine) and all(rec['state'] in (missions.DONE, missions.CLOSED) for rec in mine)
+
+
+def release_text(owner, local):
+    return (f'Tu misión está terminada y todavía tienes el cerrojo de {subprojects.lock_project_name(owner)}. Suéltalo con '
+            f'`~/.claude/scripts/supervisor-lock release --session {local} --handover` y descansa: no armes ningún '
+            f'vigilante ni mandes más partes.')
+
+
+def release_notice(owner, local):
+    """`release_text` the one time the end of a turn says it; '' afterwards, or when that cannot be recorded."""
+    key = lock_mod.base_key_of(owner)
+    try:
+        with lock_mod.Store():
+            state = _load(key)
+            said = state.get('released') or []
+            if local in said:
+                return ''
+            state['released'] = [*said[-20:], local]
+            _save(key, state)
+    except OSError:
+        _log('what was told cannot be written: the turn ends')
+        return ''
+    return release_text(owner, local)
