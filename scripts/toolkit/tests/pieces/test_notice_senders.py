@@ -443,6 +443,15 @@ class SwitchNotice(hard.World):
         self.assertEqual(self.told_at(0.55, 0.6, 0.75, 0.9, 1.5), [], 'the last resort named both')
         self.assertEqual(self.told_at(6.1, 7), [6.1])
 
+    def test_one_dropped_from_the_list_of_the_switch_is_not_back_for_that(self):
+        self.start(supervisors=1)
+        event = self.event()
+        self.mod.save(self.mod.EVENT, dict(event, sessions=[], woken=event['sessions']))
+        self.assertIn('local_sup0', self.tick(0.6)['text'])
+        self.assertIn('local_sup0', self.tick(2)['text'])
+        self.say('sup0', self.now + 5)
+        self.assertIsNone(self.tick(2.1), 'only its own work says that it is back')
+
     def test_the_last_resort_ends_when_who_takes_the_switch_finds_everybody_back(self):
         self.start(supervisors=1)
         self.last_resort()

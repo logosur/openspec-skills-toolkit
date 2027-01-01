@@ -147,6 +147,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_that_nobody_wakes_after_somebody_took_the_switch_is_told_soon
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_held_by_the_quota_past_the_end_of_that_notice_is_told_too
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_cut_later_than_the_others_is_not_told_twice
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_dropped_from_the_list_of_the_switch_is_not_back_for_that
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_the_last_resort_ends_when_who_takes_the_switch_finds_everybody_back
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_told_while_an_audit_looks_stays_told
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_an_audit_that_finds_all_well_forgets_what_it_said

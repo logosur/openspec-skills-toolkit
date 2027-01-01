@@ -61,6 +61,20 @@ Not proved here: a press that ends in the explanation open in the app. Its secon
 2,621 notices in ten weeks are 206 matters and would have come out 1,064 times at most. That is the ceiling: a log does not say when a
 matter was over nor when nobody was there, so nothing is taken off for either.
 
+### An assertion of another change that this one touches
+
+`test_refute_switch_reporting.SupervisorsTold.test_18_what_the_watchdog_says_of_an_archived_owner`:
+
+| | Before | Now |
+|---|---|---|
+| What it counts | the notices of the two looks of the watchdog | those, and the notice of the look before them (`self.told()`), which the test did not count |
+| What it demands | exactly 1 | exactly 1 |
+| With the code of 5c183d04 | passes | fails: 2 notices for the same stop, one of the switch and one of the watchdog |
+| With the code of this change | fails: 0, the first look had told him already | passes |
+
+Its `setUp`, and with it `test_17`, reads the store of the notice center in place of a stand-in for `notify-send`, because
+`account-switch` no longer calls that program. What they demand is the same.
+
 ## Verdict
 
 **IMPLEMENTED**. What is left: 1.2, the cloud run on the final tip (6.4) and the installed service (7.1, 7.2, 7.4, 7.5).
