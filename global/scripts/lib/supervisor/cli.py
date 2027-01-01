@@ -7,6 +7,7 @@ from . import (
     lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
+from .bounded import check as bounded_check
 
 
 # ---------------------------------------------------------------- cli
@@ -188,6 +189,9 @@ def build_parser():
     p.add_argument('--decide', choices=('justified', 'relieved', 'stopped'), help='the supervisor answers about work at its limit')
     p.add_argument('--watch', action='store_true', help='wait until a review is due and print it (run it in background)')
     p.add_argument('--hook', choices=('watch', 'gate'), help='for hooks/task-review: the payload comes on stdin')
+    p = add('limits-check', bounded_check.cmd_limits_check, json_out=True)
+    p.add_argument('--provoked', action='append', metavar='TASK', help='a hang provoked on purpose, which has to have its notice')
+    p.add_argument('--replay', action='store_true', help='rebuild the records from the transcripts, the queue and the cloud ledger')
     p = add('mode', workmode.cmd_mode)
     p.add_argument('--set', choices=workmode.WORK_MODES, help="switch the project work mode (only on the developer's order)")
     p.add_argument('--order', help="the developer's words, quoted, that ask for the mode (required with --set)")

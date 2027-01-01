@@ -3,8 +3,8 @@ supervisor is told of it are facts, never that it hangs. It is kept in `acc`, in
 import time
 
 from .. import settings, util
-from . import exits
-from .limits import cap
+from . import exits, overdue
+from .limits import cap, longest
 
 DECISIONS = ('justified', 'relieved', 'stopped')
 
@@ -33,7 +33,9 @@ def limit(view, now):
     if view['aside'] or view['counted'] < first and not view.get('third'):
         return None
     grace = cap(settings.SERVICE_MAX_MIN - settings.TASK_MAX_MIN) if view['mode'] == 'service' else 0
-    last = now - view['counted'] + cap(settings.TASK_MAX_MIN + settings.TASK_REVIEW_GRACE_MIN) + grace
+    last = now - view['counted'] + cap(settings.TASK_MAX_MIN) + grace
+    if not view['queued']:                      # queued work is told of its age without the grace (R8b)
+        last += cap(settings.TASK_REVIEW_GRACE_MIN)
     if view['mode'] != 'service':
         last = min(last, now + cap(settings.TASK_HARD_LIMIT_MIN))
     return {'at': now - max(0, view['counted'] - first), 'last': last}
@@ -113,19 +115,24 @@ def facts(acc, view, now, missing=True):
         later = [h for h in acc['hours'] if h['at'] > now]
         out.append(f'dijo que acababa a las {" y a las ".join(clock_time(h["at"]) for h in acc["hours"] if h["at"] <= now)} '
                    'y sigue' + (f'; ahora dice las {clock_time(later[-1]["at"])}' if later else ''))
-    if missing and not out:
+    if missing and view['old']:
+        # the rule of the supervisor says when: here only since when it is owed, and the notices of it that were given
+        most = now - view['counted'] + longest(view['mode'])
+        if overdue.due({'due': most, 'ruled': acc.get('ruled')}, view, now):
+            acc['ruled'] = now
+            out.append(f'lleva {util.span(view["counted"])} ' + ('en cola' if view['queued'] else 'y es lo más que se admite'))
+    elif missing and not out:
         silent = acc.get('empty', 0) >= 2 and view['mode'] == 'other' and not (view['queued'] and view['moving'])
         if silent and acc.get('silent') != acc.get('until', 0) and not acc.get('bare'):
             acc['silent'] = acc.get('until', 0)
             out.append('dos revisiones seguidas sin que el programa haya medido nada')
         since = owed(acc, view, now)
-        due = since is not None and now - since >= cap(settings.TASK_REVIEW_GRACE_MIN)
+        # with an accepted hour that has not come, its session is asked again and the supervisor hears nothing
+        kept = not acc.get('bare') and (acc.get('until') or 0) > now
         again = told is None or now - told >= every
-        if view['queued'] and told is not None and not view['old']:
+        if view['queued'] and told is not None:
             again = again and not view['moving'] and now >= view['still'] + cap(settings.TASK_HARD_LIMIT_MIN)
-        if view['queued'] and view['old'] and again:
-            out.append(f'lleva {util.span(view["counted"])} en cola')
-        elif due and again:
+        if since is not None and not kept and now - since >= cap(settings.TASK_REVIEW_GRACE_MIN) and again:
             out.append('nadie ha dicho qué ha producido, en qué se le va el tiempo ni a qué hora acaba')
     if out:
         acc['told'] = now
