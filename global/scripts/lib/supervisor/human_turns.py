@@ -67,8 +67,49 @@ NOT_HUMAN_PREFIXES = ('This session is being continued from a previous conversat
                       settings.REPORTS_MARKER)
 
 
+# Who wrote a record without `origin`. The desktop app marks every prompt of his (`origin.kind` human) at least since this
+# version, so there a record without the mark is a program's. No other entry point is known to mark them, and what an
+# interactive terminal writes is not documented: there `promptSource`, the program's own word, decides when it says
+# something, and otherwise nobody can tell. Earlier versions are not known to mark anything: the text is all there is.
+MARKS_SINCE = (2, 1, 309)
+MARKED_ENTRYPOINT = 'claude-desktop'
+SOURCES_HIS = ('typed', 'suggestion_accepted')
+SOURCES_OF_A_PROGRAM = ('sdk', 'system')
+INTERRUPTED = '[Request interrupted by user'   # his Esc, or another session that stopped this one
+
+
+def _unmarked(rec, text):
+    """True (him), False (a program) or None (nobody can tell) for a record without `origin`."""
+    entry, source, version = (str(rec.get(key) or '') for key in ('entrypoint', 'promptSource', 'version'))
+    if entry.startswith('sdk') or entry == 'cli' and source in SOURCES_OF_A_PROGRAM:
+        return False
+    if text.startswith(INTERRUPTED):
+        return None
+    if entry != MARKED_ENTRYPOINT and source in SOURCES_HIS:
+        return True
+    number = re.match(r'(\d+)\.(\d+)\.(\d+)', version)
+    if not number:
+        return None
+    if tuple(map(int, number.groups())) < MARKS_SINCE:
+        return True
+    return False if entry == MARKED_ENTRYPOINT else None
+
+
 def human_input(rec):
-    """True when a transcript record is genuine developer input (user prompt, or a mid-turn message they typed)."""
+    """True when a transcript record MAY be the developer's input (user prompt, or a mid-turn message they typed): for what
+    protects him or keeps his words, where doubt is «it may be him». Before granting anything on his word, ask
+    `proven_human_input`."""
+    return _whose(rec) is not False
+
+
+def proven_human_input(rec):
+    """True only when the record is the developer's for certain: for what is granted on his word (an approval, a resume, a
+    message to another project), where doubt is «not him»."""
+    return _whose(rec) is True
+
+
+def _whose(rec):
+    """True (him), False (not him) or None (nobody can tell)."""
     kind = rec.get('type')
     if kind == 'user':
         if rec.get('isMeta') or rec.get('isCompactSummary'):
@@ -90,7 +131,7 @@ def human_input(rec):
         return False
     if isinstance(origin, dict) and origin.get('kind'):
         return origin['kind'] == 'human' and bool(text or image)
-    return bool(text or image)  # old records without `origin`: the text heuristics above are all there is
+    return _unmarked(rec, text) if text or image else False
 
 
 def human_text(rec):
@@ -187,8 +228,13 @@ class Horizon:
         return 'stop' if self.run >= STALE_RUN_STOP or self.run_bytes >= STALE_RUN_MAX_BYTES else 'skip'
 
 
-def last_human_input(path, cutoff, with_text=False):
-    """Epoch seconds of the newest genuine developer input at or after `cutoff`, else None.
+def last_proven_human_input(path, cutoff, with_text=False):
+    """`last_human_input` counting only what is the developer's for certain: for what is granted on his word."""
+    return last_human_input(path, cutoff, with_text, proven_human_input)
+
+
+def last_human_input(path, cutoff, with_text=False, counts=human_input):
+    """Epoch seconds of the newest record at or after `cutoff` that may be the developer's (see `human_input`), else None.
 
     With `with_text` it returns (epoch, text) instead: the text of that newest message ('' for an answered dialog).
 
@@ -232,7 +278,7 @@ def last_human_input(path, cutoff, with_text=False):
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and human_input(rec):
+        if isinstance(rec, dict) and counts(rec):
             return (ts, human_text(rec)) if with_text else ts
     return None
 

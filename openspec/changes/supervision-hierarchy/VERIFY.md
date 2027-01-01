@@ -145,6 +145,54 @@ taken out. Not measured on a free processor, nor the first call of a session, wh
 of 19 370, F28) are shell commands; edits and launches add little; the plain reads among the shell commands, which leave early, have
 not been counted.
 
+## Who reads a message of his, and with what doubt
+
+What grants something on his word reads only what is his for certain (`proven_human_input`, `last_proven_human_input`,
+`developer_presence.ordered_here`): the message control, the approval of a resume, `work-role`, `helper-switch`, `order-add`, the
+order to open work in another project, the words behind an admitted reason, and his words that let a question in prose pass.
+
+These stay on the reader for which doubt is «it may be him», because what they do with the doubt protects him or keeps his words:
+
+| Caller | What the doubt does |
+|---|---|
+| `ask_gate.presence`, without `proven` | shows an admitted question where he may be; it grants nothing |
+| `ask_gate.ask_gate_backstop` | the same in a session without a supervisor: the reason was judged before |
+| `ask_gate` on a plan (`permissionMode`) | takes the plan mode as chosen by him, so his plan card is not denied |
+| `recycle.developer_fresh` | does not clear a session in which he may be writing |
+| `recycle_hook` | takes the clear as not done, so every control goes on applying |
+| `recycle_unseen` | keeps an answer that he may not have seen |
+| `questions_wake.answer_since` | takes his answer as given, so he is not asked again |
+| `mission_progress._conversation` | takes the work as not answered yet, so a mission is not called finished |
+| `handoff_context` | carries his last message to the new session |
+| `reports_stop` (two calls) | treats the turn as his, so no report takes its place |
+| `developer` | keeps the message in the list of his requests |
+| `human_seen_since` in `watch`, `waits`, `mission_watch`, `closable` | does not write to, cut or close a session in which he may be |
+
+## Present tests whose starting data or expectation changed
+
+One line each, for the refuter; the assertions not named here are as they were.
+
+| Test | Change | Why |
+|---|---|---|
+| `test_supervisor_waits_gates.GateBase` | its session carries a mission that is set aside | H7: with none, it would add its own line |
+| `selftest.py`, configuration of the lock's self-test | `hierarchy: off` | it tests the controls of before |
+| `test_hierarchy_findings.FindingsBase` | takes an exported git author out | the machine's one replaced the one of the test |
+| `test_project_pause`, `test_resume_approval_callers` | their false reader offers `last_proven_human_input` | the callers grant |
+| `test_resume_desk.test_one_question_with_the_total…` | his message carries `origin: human` | the approval grants |
+| `test_ask_queue`: eight tests that run `asked` | `admit()` gives the items a reason first | I2: one that no dialog may show is not marked |
+| `test_ask_queue.test_an_unreadable_scoped_queue…` | exit 3 and not 0 | I11: a damaged queue is told |
+| `test_ask_queue`, classes of the prompt | the items are admitted | I6 |
+| `test_question_wrapper.test_a_gate_whose_code_is_broken_denies` | breaks `question_hook.py` | the code that answers moved there |
+| `selftest.py`, `verdict` | reads the whole denial from its file | I11: short denials |
+| `selftest.py`, end of a turn in prose, without a supervisor | held once | I8 |
+| `test_question_queue_order.test_the_rest_passes`, `test_interruptions.test_the_card_names_its_item_in_its_text` | one item, one question | I3 |
+| `test_supervisor_archive.test_open_and_not_yet_asked` | its item is admitted | H19 |
+| `test_supervised_roles_e2e`, scenario 1 | the session carries a mission | H4 |
+| `SubprojectBase.scope_mission` in `test_supervisor_lock` and `selftest.py` | the scope has a mission | H15 |
+| `test_a_scope_is_refused_guard_whatever_its_backlog_says` (was `test_guard_refusal_lists_only_the_own_scope`) | refused always | H1 |
+| `test_supervisor_kinds` | the expected failure is a pass | H1 |
+| `test_mission_cmd`, texts of the commands still to come, and `test_the_module_alone_runs_nothing` (was `test_run_as_a_module`) | the commands exist; the module refuses | H18, gap R1 |
+
 ## Not proved by any test
 
 - That a doubt is real, that the sources were read well, or that a datum is nowhere. I3 checks the trace; 8.7 measures it.

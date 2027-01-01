@@ -108,12 +108,13 @@ class OpenTest(CommandBase):
         missions.update(self.key, top['id'], lambda rec: missions.set_carrier(rec, 'session', 'local_sup'))
         self.assertEqual(self.open('--finish', 'commit', slug=None)['owner'], top['id'])
 
-    def test_run_as_a_module(self):
+    def test_the_module_alone_runs_nothing(self):
         done = subprocess.run([sys.executable, '-m', 'supervisor.mission_cmd', 'open', '--goal', 'g', '--source', 'spec:s',
                                '--finish', 'commit', '--dir', self.repo], capture_output=True, text=True, timeout=60,
                               env=dict(os.environ, PYTHONPATH=LIB))
-        self.assertEqual((done.returncode, done.stderr), (0, ''))
-        self.assertIn('OPENED m-', done.stdout)
+        self.assertEqual((done.returncode, done.stdout), (2, ''))
+        self.assertIn('supervisor-lock mission', done.stderr)
+        self.assertEqual(missions.all(self.key), [])
 
 
 class ListTest(CommandBase):

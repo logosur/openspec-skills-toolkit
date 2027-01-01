@@ -270,7 +270,8 @@ def cmd_self_test(args):
     # The watchdog and `beat` keep session titles in line by default (`titles_sync`); the checks below that read lock
     # titles and "nothing written" run with it off, and the titles section at the end calls `titles` directly.
     with open(os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json'), 'w') as fh:
-        json.dump({'titles_sync': False}, fh)
+        # the controls of before: a session that no mission carries would add its own line to many of them
+        json.dump({'titles_sync': False, 'hierarchy': 'off'}, fh)
     failures = []
 
     def check(name, ok):
@@ -471,7 +472,7 @@ def cmd_self_test(args):
         os.makedirs(os.path.join(sub_repo, relative))
     try:
         with open(config_path, 'w') as fh:
-            json.dump({'titles_sync': False, 'subprojects': {'demo-repo': {
+            json.dump({'titles_sync': False, 'hierarchy': 'off', 'subprojects': {'demo-repo': {
                 'app-web': {'paths': ['app', 'web'], 'branch_prefixes': ['app-web/']},
                 'marketing': {'paths': ['marketing'], 'branch_prefixes': ['marketing/']},
             }}}, fh)
@@ -860,7 +861,7 @@ def cmd_self_test(args):
     # set nowake_min to 0.2 (12 s) so they do not wait twenty minutes, and restore the sandbox config afterwards
     config_path = os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json')
     with open(config_path, 'w') as fh:
-        json.dump({'titles_sync': False, 'nowake_min': 0.2}, fh)
+        json.dump({'titles_sync': False, 'hierarchy': 'off', 'nowake_min': 0.2}, fh)
     reset()
     cli('local_n1', sessionId='cli-n1', status='idle')            # silent for 15 min, no hand-back: NOWAKE
     write_jsonl(tpath('cli-n1'), [typed(1000), said(900, 'Lanzado el trabajo; espero.')], age=900)
@@ -887,7 +888,7 @@ def cmd_self_test(args):
     check('wait: NOWAKE is announced once, not at every re-arm (also with the last activity at the edge of a minute)',
           not any(ln.startswith('NOWAKE local_n1 ') for lines in rearms for ln in lines))
     with open(config_path, 'w') as fh:
-        json.dump({'titles_sync': False}, fh)
+        json.dump({'titles_sync': False, 'hierarchy': 'off'}, fh)
     reset()
 
     check('closing_text: trailing assistant text only; a tool call or a user record last -> None',
@@ -1879,7 +1880,7 @@ def cmd_self_test(args):
     authorised_cfg = os.path.join(tmp, 'config-archive-authorised')
     os.makedirs(authorised_cfg)
     with open(os.path.join(authorised_cfg, 'supervision.json'), 'w') as fh:
-        json.dump({'archive_preauthorised': True}, fh)
+        json.dump({'archive_preauthorised': True, 'hierarchy': 'off'}, fh)
     default_cfg = env.get('CLAUDE_TOOLKIT_CONFIG_DIR')
     env['CLAUDE_TOOLKIT_CONFIG_DIR'] = authorised_cfg
     # the config is part of what a reload covers: the owner reads the skill again under the config of this section
@@ -2767,10 +2768,16 @@ def cmd_self_test(args):
         return {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'tool_input': asked_input(tool, tool_input)}
 
     def verdict(r):
+        """The decision, with the whole text of a denial that came shortened in place of its short one."""
         try:
-            return json.loads(r.stdout).get('hookSpecificOutput', {})
+            said = json.loads(r.stdout).get('hookSpecificOutput', {})
         except ValueError:
             return {}
+        short, _, path = said.get('permissionDecisionReason', '').rstrip('`').partition(' Detalle: `cat ')
+        if path:
+            with open(path, encoding='utf-8') as fh:
+                said['permissionDecisionReason'] = fh.read().strip()
+        return said
 
     r = hook(pre('AskUserQuestion'))
     out = verdict(r)
@@ -3538,8 +3545,9 @@ def cmd_self_test(args):
           and sv_stop('cli-ssv', ending_q, last_assistant_message='Fin.').stdout == '')
     check('Stop supervised: no readable transcript -> fails open', sv_stop('cli-ssv').stdout == ''
           and hook({'hook_event_name': 'Stop', 'session_id': 'cli-ssv', 'cwd': repo, 'transcript_path': '/nonexistent/t.jsonl'}).stdout == '')
-    check('Stop free session (project without a live lock) ending in `?` -> nothing',
-          sv_stop('cli-sfree', ending_q, cwd=other).stdout == '')
+    check('Stop free session (project without a live lock) ending in `?` -> held once, like the supervised ones',
+          sv_blocked(sv_stop('cli-sfree', ending_q, cwd=other))
+          and sv_stop('cli-sfree', ending_q, cwd=other, stop_hook_active=True).stdout == '')
     check('Stop question mailbox ending in `?` -> nothing', sv_stop('cli-smb', ending_q).stdout == '')
     r = sv_stop('cli-sown', ending_q, background_tasks=[])
     out = json.loads(r.stdout or '{}')
@@ -4485,7 +4493,7 @@ def cmd_self_test(args):
 
     def reccfg(**recycle):
         with open(reccfg_path, 'w') as fh:
-            json.dump({'titles_sync': False, 'recycle': recycle} if recycle else {'titles_sync': False}, fh)
+            json.dump({'titles_sync': False, 'hierarchy': 'off', **({'recycle': recycle} if recycle else {})}, fh)
 
     def recrun(*a, stdin=None):
         return subprocess.run([sys.executable, runtime.ENTRY, *a], capture_output=True, text=True, env=env, input=stdin)

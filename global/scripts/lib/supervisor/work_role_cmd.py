@@ -11,7 +11,8 @@ from . import census, child_skills, human_turns, kinds, lock as lock_mod, projec
 from developer_presence import ordered_here   # scripts/lib: settings puts it on the path
 
 EXIT_REFUSED = 3
-READERS = types.SimpleNamespace(session_files=transcripts.session_files, last_human_input=human_turns.last_human_input)
+READERS = types.SimpleNamespace(session_files=transcripts.session_files,
+                                last_proven_human_input=human_turns.last_proven_human_input)
 MIN_QUOTE = 3           # words: a shorter quote counts only when it is all he wrote
 SAYS_SUPPORT = {'apoyo', 'soporte', 'support'}      # words of his that name the role
 NAMES = {work_role.FEATURE: 'feature', work_role.SUPPORT: 'apoyo'}

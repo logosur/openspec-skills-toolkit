@@ -21,7 +21,7 @@ PACKAGE = '_supervisor_lock_' + hashlib.sha1(PACKAGE_DIR.encode()).hexdigest()[:
 
 EXPORTS = {
     'census': ('app_glob', 'cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files'),
-    'human_turns': ('NOT_HUMAN_PREFIXES', 'last_human_input'),
+    'human_turns': ('NOT_HUMAN_PREFIXES', 'last_human_input', 'last_proven_human_input'),
     'lock': ('read_locks',),
     'projects': ('git', 'resolve', 'resolve_supervision'),
     'session_roles': ('ASK_GATE_MAILBOX_TITLES', 'session_role', 'title_names_project'),
@@ -46,7 +46,9 @@ def _module(name):
     return importlib.import_module(f'{PACKAGE}.{name}')
 
 
-_cli = _module('cli')   # loaded with the entry, so that a broken installation fails here and not at a caller's use
+_HOOK = __name__ == '__main__' and sys.argv[1:] == ['hook']     # a question has four seconds: it loads only what judges it
+# loaded with the entry, so that a broken installation fails here and not at a caller's use
+_cli = None if _HOOK else _module('cli')
 
 
 def __getattr__(name):
@@ -57,6 +59,8 @@ def __getattr__(name):
 
 
 def main():
+    if _HOOK:
+        sys.exit(_module('question_hook').main())
     _cli.main()
 
 

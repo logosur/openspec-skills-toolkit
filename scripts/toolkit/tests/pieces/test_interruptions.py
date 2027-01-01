@@ -187,8 +187,9 @@ class JudgeTest(unittest.TestCase):
 
         def queue(ids):
             return {'q20270101-ab12cd': self.item('authorization')}
-        self.assertIsNone(interruptions.judge_dialog(card('Have you signed in? [q20270101-ab12cd]'), queue))
-        for text in ('Have you signed in?', 'Have you signed in? q20270101-ab12cd', '[q20270101-other1] signed in?'):
+        self.assertIsNone(interruptions.judge_dialog(card('Which phone is it? [q20270101-ab12cd]'), queue))
+        for text in ('Which phone is it?', 'Which phone is it? q20270101-ab12cd', '[q20270101-other1] which phone?',
+                     'Have you signed in? [q20270101-ab12cd]'):
             self.assertIsNotNone(interruptions.judge_dialog(card(text), queue), text)
 
     def test_buttons_alone_are_a_question(self):

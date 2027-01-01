@@ -3,12 +3,29 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import time
 
+from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_supervisor_waits import LOOP
 from scripts.toolkit.tests.pieces.test_supervisor_waits_signal import SignalBase
 
 WATCHER = '~/.claude/scripts/supervisor-lock wait --owner local_sup --timeout 600'
+
+
+LIB = str(REPO_ROOT / 'global/scripts/lib')
+CARRIED = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+from supervisor import missions
+key = sys.argv[2]
+for sid in sys.argv[3:]:
+    rec = missions.open_(key, goal='the work of the test', source={'kind': 'backlog', 'ref': 'r'},
+                         finish=['integration'], kind='support', owner='root')
+    missions.update(key, rec['id'], lambda one: missions.set_carrier(one, 'session', sid))
+    missions.update(key, rec['id'], lambda one: one.update(state='parked'))
+'''
 
 
 class GateBase(SignalBase):
@@ -19,6 +36,12 @@ class GateBase(SignalBase):
         # the supervisor's own CLI process: a synthetic entry under the test runner's real pid
         self.owner_pid = os.getpid()
         self.add_session(self.owner_pid, session='cli-sup', host='local_sup', cwd=self.repo_dir)
+        self.carried_by_a_mission('local_a')
+
+    def carried_by_a_mission(self, *ids):
+        """The hierarchy is on and each of these sessions carries a mission that is set aside, so only the controls under
+        test speak: a session with no mission would add its own line (H7)."""
+        subprocess.run([sys.executable, '-c', CARRIED, LIB, self.key, *ids], env=self.env, check=True, timeout=30)
 
     def stop(self, session, tasks=True):
         payload = {'hook_event_name': 'Stop', 'session_id': session, 'cwd': self.repo_dir, 'stop_hook_active': False,

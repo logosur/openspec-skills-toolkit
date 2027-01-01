@@ -1,18 +1,35 @@
 """The evidence behind a question to the developer: what `interruptions.missing` asks for and only the machine knows.
 
 It reads the rule a question quotes, the conversation of the session that registers it (what he typed, what a control denied,
-how many members of a panel were launched) and the store of `resume-approval`. It never writes."""
+which members of a panel were launched and what they answered) and the store of `resume-approval`. It never writes.
+
+A rule counts when it was there before: committed, or outside every repository (an installed one), and not written by this
+session. A file outside the repositories that the session wrote with a shell command is not told from an installed one."""
 import glob
 import json
 import os
 import re
+import subprocess
 import time
 
-from . import ask_gate, human_turns, interruptions, providers, transcripts, util
+from . import answered, ask_gate, human_turns, interruptions, providers, transcripts, util
 
 SCAN_S = 20                     # a conversation longer than this is read from its end as far as it goes
 MAX_FILE = 4 << 20
 CONTROL = re.compile(r'^(?:PreToolUse:|Permission to use |[\w-]+-(?:gate|guard)\b)')
+# «Panel 2: which one», «Panel de decisión: …»; an agent about a panel of a screen is no member
+MEMBER = re.compile(r'^panel(?: de decisi[oó]n| miembro| member)?\s*(?:\d|[:·—–(-]|$)', re.I)
+WRITTEN = re.compile(rb'"name"\s*:\s*"(?:Write|Edit|MultiEdit|NotebookEdit)"')
+WRITTEN_PATH = re.compile(rb'"(?:file|notebook)_path"\s*:\s*("(?:[^"\\]|\\.)*")')
+LAUNCHED = re.compile(r'async agent launched|agent launched successfully', re.I)
+AGENT_ID = re.compile(r'agentId: *(\w+)')
+NOTICE = re.compile(rb'<(?:tool-use-id|task-id)>(\w+)</')
+# what the answer of a member says, over its words
+UNDETERMINED = re.compile(r'\b(?:undetermin\w+|indetermin\w+|sin determinar|no se puede \w*(?:saber|determinar|decidir)'
+                          r'|no (?:puedo|podemos|sabemos|se sabe) ?(?:saber|determinar|decidir)?'
+                          r'|(?:cannot|can not|can t|could not|couldn t) (?:be )?(?:tell|know|determin\w+|decid\w+))\b')
+NOT_RADICAL = re.compile(r'\b(?:no|not|isn t|ni)(?: \w+){0,4}? radical\w*|\bradical\w* (?:no|false)\b')
+GIT_S = 10
 QUESTION_TOOLS = (ask_gate.ASK_TOOL, ask_gate.WRAP_UP_TOOL, ask_gate.PLAN_TOOL, ask_gate.OFFER_TOOL)
 
 
@@ -26,12 +43,20 @@ class Evidence:
         return getattr(self, '_' + kind)(*args)
 
     def _file(self, path):
-        path = os.path.expanduser(str(path))
-        try:
-            with open(path if os.path.isabs(path) else os.path.join(self.cwd or '', path), encoding='utf-8', errors='replace') as fh:
-                return fh.read(MAX_FILE)
-        except OSError:
-            return ''
+        """The text of a rule that was there before; '' for a file that is not, that this session wrote or that nobody committed;
+        None when the folder it was in is gone (a worktree that was retired) and the project has no copy of it."""
+        path = os.path.join(self.cwd or '', os.path.expanduser(str(path)))
+        if not os.path.exists(path) and not os.path.isdir(os.path.dirname(path)):
+            path = self._copy(path)
+            if path is None:
+                return None
+        return '' if os.path.realpath(path) in self._conversation()['written'] else standing_text(path)
+
+    def _copy(self, path):
+        """The same file in the project: the longest end of its path that is there."""
+        parts = path.split(os.sep)
+        ends = (os.path.join(self.cwd or '', *parts[n:]) for n in range(1, len(parts)))
+        return next((one for one in ends if os.path.isfile(one)), None)
 
     def _words(self):
         return self._conversation()['words']
@@ -39,8 +64,42 @@ class Evidence:
     def _denials(self):
         return self._conversation()['denials']
 
-    def _panel(self):
-        return self._conversation()['panel']
+    def _panel(self, votes=None):
+        """How many members of a panel were launched here; with the votes declared, how many of those «undetermined» and «radical»
+        can be theirs: a member whose answer is not known may have given any."""
+        members = self._conversation()['panel']
+        if votes is None:
+            return len(members)
+        said = [' '.join(interruptions.words(text)) for text in self._answers(members).values()]
+        unknown, wrong = len(members) - len(said), 0
+        for declared, giving in (
+                (sum(bool(interruptions.UNDETERMINED_VOTE.match(v)) for v in votes), sum(bool(UNDETERMINED.search(t)) for t in said)),
+                (sum(v.startswith('radical') for v in votes), sum('radical' in NOT_RADICAL.sub(' ', t) for t in said))):
+            wrong += max(0, declared - giving - unknown)
+        return len(votes) - wrong
+
+    def _answers(self, members):
+        """{member: its last answer}, of those that are known."""
+        texts, launched = [], {}
+        for path in self._files():
+            found = []
+            for line in human_turns.iter_lines_reverse(path):
+                if b'<task-notification>' in line:
+                    found.append(({i.decode() for i in NOTICE.findall(line)}, line.decode('utf-8', 'replace').replace('\\n', ' ')))
+                elif b'"tool_result"' in line and any(m.encode() in line for m in members):
+                    for item in transcripts.content_items(json.loads(line)):
+                        if item.get('type') == 'tool_result' and item.get('tool_use_id') in members and not item.get('is_error'):
+                            text = _text(item.get('content'))
+                            if LAUNCHED.search(text[:400]):
+                                launched.update({i: item['tool_use_id'] for i in AGENT_ID.findall(text)})
+                            else:
+                                found.append(({item['tool_use_id']}, text))
+            texts += found
+        answers = {}
+        for ids, text in texts:
+            for member in {launched.get(i, i) for i in ids} & members:
+                answers.setdefault(member, text)
+        return answers
 
     def _batch(self, batch_id):
         return live_batch(batch_id)
@@ -50,13 +109,43 @@ class Evidence:
 
     def _conversation(self):
         if self.read is None:
-            self.read = {'words': [], 'denials': [], 'panel': 0}
+            self.read = {'words': [], 'denials': [], 'panel': set(), 'written': set()}
             deadline = time.monotonic() + SCAN_S
-            for session in self.sessions:
-                main, subagents = transcripts.session_files(cli_id(session), self.cwd)
-                for path in [main, *subagents] if main else subagents:
-                    scan(path, self.read, deadline)
+            for path in self._files():
+                scan(path, self.read, deadline)
         return self.read
+
+    def _files(self):
+        files = []
+        for session in self.sessions:
+            main, subagents = transcripts.session_files(cli_id(session), self.cwd)
+            files += [main, *subagents] if main else subagents
+        return list(dict.fromkeys(files))
+
+
+def standing_text(path):
+    """The text of a file as it is committed; as it is on disk outside every repository, or among what is installed in
+    `~/.claude`; '' when it is in a repository and nobody committed it, or cannot be read."""
+    path = os.path.realpath(path)
+
+    def git(*args):
+        try:
+            return subprocess.run(['git', '-C', os.path.dirname(path), *args], capture_output=True, text=True, errors='replace',
+                                  timeout=GIT_S)
+        except (OSError, subprocess.SubprocessError):
+            return None
+    committed = git('show', f'HEAD:./{os.path.basename(path)}')
+    if committed and committed.returncode == 0:
+        return committed.stdout[:MAX_FILE]
+    inside = git('rev-parse', '--is-inside-work-tree')
+    if inside and inside.stdout.strip() == 'true' \
+            and not path.startswith(os.path.realpath(os.path.expanduser('~/.claude')) + os.sep):
+        return ''
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return fh.read(MAX_FILE)
+    except OSError:
+        return ''
 
 
 def cli_id(session):
@@ -85,7 +174,10 @@ def scan(path, found, deadline):
         typed = b'human' in line and (b'"user"' in line or b'queued_command' in line)
         error = b'is_error' in line and b'true' in line
         call = b'"tool_use"' in line and (b'Panel' in line or b'panel' in line or any(t.encode() in line for t in QUESTION_TOOLS))
-        if not (typed or error or call):
+        dialog = b'"answers"' in line and b'"toolUseResult"' in line
+        if b'"tool_use"' in line and WRITTEN.search(line):
+            found['written'].update(os.path.realpath(json.loads(one)) for one in WRITTEN_PATH.findall(line))
+        if not (typed or error or call or dialog):
             continue
         try:
             rec = json.loads(line)
@@ -93,8 +185,10 @@ def scan(path, found, deadline):
             continue
         if not isinstance(rec, dict):
             continue
-        if typed and human_turns._typed(rec) and human_turns.human_input(rec):
+        if typed and human_turns._typed(rec) and human_turns.proven_human_input(rec):
             found['words'].append(human_turns.human_text(rec))
+        if dialog:      # what he wrote in a dialog instead of choosing an option
+            found['words'] += [text for _question, text, by_hand in answered.dialog_answers(rec) if by_hand]
         for item in transcripts.content_items(rec):
             tid, args = item.get('id'), item.get('input')
             if item.get('type') == 'tool_result' and item.get('is_error'):
@@ -106,8 +200,8 @@ def scan(path, found, deadline):
                 if ask_gate.asks_developer({'tool_name': item.get('name'), 'tool_input': args}):
                     asking.add(tid)     # the denial of a question never admits it
                 elif item.get('name') in ('Agent', 'Task') and tid not in errors \
-                        and str(args.get('description') or '').strip().lower().startswith('panel'):
-                    found['panel'] += 1
+                        and MEMBER.match(str(args.get('description') or '').strip()):
+                    found['panel'].add(tid)
     found['denials'] += [text for tid, text in denied.items() if tid not in asking]
 
 

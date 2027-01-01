@@ -3,15 +3,16 @@
   judge(call, key)   (action, text) of a `start_session`, or None when its folder is of the project `key`. `deny`: it is of
                      another one and the developer did not order it in that session. `count`: nothing here says whose it is
 
-His order is a line of the brief, «Order: <his words>», and it counts when he typed those words in that session, whenever it was,
-in a message that names the other project. What a summary, a brief or another session says that he said is not his.
+His order is a line of the brief, «Order: <his words>», and it counts when he typed those words in that session, whenever
+it was, in a message that names the other project, or answered a dialog with them, when the question or the answer names it.
+What a summary, a brief or another session says that he said is not his.
 """
 import json
 import os
 import re
 import time
 
-from . import human_turns, lock as lock_mod, subprojects, transcripts, util, work_role, work_steps
+from . import answered, human_turns, lock as lock_mod, subprojects, transcripts, util, work_role, work_steps
 
 ORDER = re.compile(r'^[\s>*_-]*(?:Order|Orden)\s*:[\s*_]*(.+?)\s*$', re.M | re.I)
 SCAN_S = 1.5
@@ -48,20 +49,27 @@ def _groups(path, call, key):
 
 
 def _typed(call):
-    """What he typed in this session, the newest first, as far as the time allows."""
+    """(his words, the text they belong to) of what he typed or answered in this session, the newest first, as far as the time
+    allows. The question belongs to an answer."""
     path = transcripts.session_files(call.session.cli, call.cwd)[0]
     until = time.monotonic() + SCAN_S
     for line in human_turns.iter_lines_reverse(path) if path else ():
         if time.monotonic() > until:
             raise TimeoutError
-        if b'"human"' not in line and b'"humanTurn"' not in line:
+        answers = b'"answers"' in line
+        if not answers and b'"human"' not in line and b'"humanTurn"' not in line:
             continue
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and human_turns.human_input(rec) and human_turns._typed(rec):
-            yield human_turns.human_text(rec)
+        if not isinstance(rec, dict):
+            continue
+        for question, answer, _written in answered.dialog_answers(rec) if answers else ():
+            yield answer, f'{question} {answer}'
+        if human_turns.proven_human_input(rec) and human_turns._typed(rec):
+            text = human_turns.human_text(rec)
+            yield text, text
 
 
 def _ordered(call, text, name):
@@ -74,11 +82,11 @@ def _ordered(call, text, name):
     parts = {one for one in _words(name) if len(one) > 3}
     seen = False
     try:
-        for said in map(_words, _typed(call)):
+        for said, around in ((_words(one), _words(where)) for one, where in _typed(call)):
             for quote in quotes:
                 if quote == said or len(quote) >= MIN_QUOTE and f' {" ".join(quote)} ' in f' {" ".join(said)} ':
                     seen = True
-                    if whole in ''.join(said) or parts & set(said):
+                    if whole in ''.join(around) or parts & set(around):
                         return ''
     except TimeoutError:
         return 'no ha dado tiempo a leer la conversación entera y en lo leído no está su orden'

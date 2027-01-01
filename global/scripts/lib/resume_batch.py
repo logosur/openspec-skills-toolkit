@@ -675,7 +675,7 @@ def _may_approve(batch_id, batch, targets, now, cfg):
         from developer_presence import ordered_here
         readers = cost.supervisor_module('transcripts'), cost.supervisor_module('human_turns')
         reader = type('Reader', (), {'session_files': staticmethod(readers[0].session_files),
-                                     'last_human_input': staticmethod(readers[1].last_human_input)})
+                                     'last_proven_human_input': staticmethod(readers[1].last_proven_human_input)})
         cli = next((i for i in ids if not i.startswith('local_')), '')
         ok, why = ordered_here(reader, cfg.get('presence_min') or 20, session_id=cli, now=now)
         if not ok:

@@ -221,15 +221,50 @@ def queue_path(root):
 
 
 def read_items(path):
-    """The items of a queue file as they stand now: what was asked in a session that is gone is open again."""
+    """The items of a queue file as they stand now: what was asked in a session that is gone is open again. Raises OSError when
+    the file is there and cannot be read: that is not an empty queue."""
     return [reopened(item) for item in stored_items(path)]
 
 
 def stored_items(path):
-    """The items of a queue file as they are written."""
+    """The items of a queue file as they are written. Raises OSError when it is there and cannot be read."""
     try:
-        return parse_items(path)[0]
-    except OSError:
+        items, broken = parse_items(path)
+    except FileNotFoundError:
+        return []
+    if broken:
+        tell_damage(path, f'{broken} of its lines cannot be read and are kept as they are')
+    return items
+
+
+_damaged = None     # while a command runs: {queue file: what is wrong with it}, told once each
+
+
+def tell_damage(path, what):
+    """Say on stderr, in a command, that a queue file is not whole. Who uses this file as a library asks `damage`."""
+    if _damaged is not None and path not in _damaged:
+        _damaged[path] = what
+        print(f'ask-queue: {path}: {what}. There may be questions that are not listed', file=sys.stderr)
+
+
+def damage(path):
+    """What is wrong with a queue file, '' when it is whole or there is none."""
+    try:
+        broken = parse_items(path)[1]
+    except FileNotFoundError:
+        return ''
+    except OSError as err:
+        return f'it cannot be read ({err.strerror or err})'
+    return f'{broken} of its lines cannot be read' if broken else ''
+
+
+def readable_items(read, path):
+    """What `read` finds in one file, for the commands that look in several: one that cannot be read is told, and the command
+    ends with an error, but the others are still listed."""
+    try:
+        return read(path)
+    except OSError as err:
+        tell_damage(path, f'it cannot be read ({err.strerror or err})')
         return []
 
 
@@ -255,12 +290,59 @@ def session_gone(session, project):
 
 
 def reopened(item):
-    """`item`, or a copy that is open again when it was asked in a session that is gone."""
+    """`item`, or a copy that is open again when it was asked in a session that is gone, or its dialog never opened."""
+    if item.get('status') == 'asked' and item.get(NOT_OPENED) is not None \
+            and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h')):
+        return not_asked(item)
     if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
         return item
     item = dict(item, status='open', asked_lost_ts=item.get('asked_ts') or '')
     item.pop('asked_ts', None)
     return item
+
+
+# what an item was before `asked`, kept until its dialog opens: the mark counts from then on
+NOT_OPENED = 'asked_not_opened'
+ASKED_FIELDS = ('status', 'asked_ts', 'asked_to', 'asked_n', 'asked_lost_ts')
+
+
+def not_asked(item):
+    """A copy of an item whose dialog did not open, as it was before `asked`."""
+    former = item.get(NOT_OPENED) or {}
+    return {**{k: v for k, v in item.items() if k not in ASKED_FIELDS and k != NOT_OPENED}, 'status': 'open', **former}
+
+
+def dialog_result(ids, opened):
+    """The gate tells what became of a dialog about these items: with `opened` their mark as asked counts; without it he has
+    seen nothing, and they are as they were. Never holds a question up: what it cannot write in a moment is left, and a mark
+    that nobody confirmed ends by itself (see `reopened`)."""
+    for path in all_queue_files():
+        if not any(i['id'] in ids and i.get('status') == 'asked' and i.get(NOT_OPENED) is not None for i in parse_items(path)[0]):
+            continue
+        with Locked(path, 0.5):
+            items = parse_items(path)[0]
+            for n, item in enumerate(items):
+                if item['id'] in ids and item.get('status') == 'asked' and item.get(NOT_OPENED) is not None:
+                    items[n] = {k: v for k, v in item.items() if k != NOT_OPENED} if opened else not_asked(item)
+            write_items(path, items)
+
+
+def unreadable_lines(path):
+    """The lines of a queue file that hold no item, as they are: a rewrite keeps them, for somebody to repair."""
+    kept = []
+    try:
+        with open(path, encoding='utf-8', errors='surrogateescape') as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return kept
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            item = None
+        if line.strip() and not (isinstance(item, dict) and item.get('id')):
+            kept.append(line)
+    return kept
 
 
 def parse_items(path):
@@ -278,17 +360,34 @@ def parse_items(path):
     return items, broken
 
 
-class Locked:
-    """flock on <file>.lock around a read-modify-write of a queue file."""
+def lock_seconds():
+    try:
+        return max(0.0, float(os.environ.get('ASK_QUEUE_LOCK_S', '')))
+    except ValueError:
+        return 10.0
 
-    def __init__(self, path):
-        self.path = path
+
+class Locked:
+    """flock on <file>.lock around a read-modify-write of a queue file. Raises TimeoutError when somebody else keeps it longer
+    than `seconds`: a session never hangs on it."""
+
+    def __init__(self, path, seconds=None):
+        self.path, self.seconds = path, lock_seconds() if seconds is None else seconds
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self.fh = open(self.path + '.lock', 'w')
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
-        return self
+        deadline = time.monotonic() + self.seconds
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    self.fh.close()
+                    raise TimeoutError(f'another command has held {self.path} for {self.seconds:g} s: nothing was written, '
+                                       'repeat it') from None
+                time.sleep(0.05)
 
     def __exit__(self, *exc):
         fcntl.flock(self.fh, fcntl.LOCK_UN)
@@ -296,10 +395,13 @@ class Locked:
 
 
 def write_items(path, items):
+    """Rewrite a queue file, whose lock the caller holds. A line that could not be read stays in it."""
+    kept = unreadable_lines(path)
     tmp = f'{path}.tmp{os.getpid()}'
-    with open(tmp, 'w') as fh:
+    with open(tmp, 'w', encoding='utf-8', errors='surrogateescape') as fh:
         for item in items:
             fh.write(json.dumps(item, ensure_ascii=False) + '\n')
+        fh.writelines(line + '\n' for line in kept)
     os.replace(tmp, path)
 
 
@@ -584,6 +686,8 @@ def admit(item, args):
         return ['confirmation'] if interruptions.confirms_what_is_done(item.get('default')) else []
     if not lacks:
         item['admitted'] = item['reason']
+        if item.get('rule'):
+            item['rule_proved'] = dict(item['rule'])    # it was read now: the folder it is in may be a worktree that is retired
     return lacks
 
 
@@ -615,7 +719,7 @@ def resume_targets(item):
 def open_item_for(batch, targets):
     """The open item, in any queue, of this batch or that already offers to wake one of these sessions."""
     for path in all_queue_files():
-        for item in stored_items(path):
+        for item in readable_items(stored_items, path):
             if item.get('resume') and item.get('status') in UNANSWERED and is_admitted(item) \
                     and (batch and batch in (item['id'], item.get('batch')) or set(targets) & resume_targets(item)):
                 return item
@@ -732,7 +836,7 @@ def cmd_list(args):
     paths = [queue_path(project_root(args.project))] if args.project else all_queue_files()
     if args.due:
         return list_due(paths, args.json, args.subproject)
-    items = [i for p in paths for i in read_items(p) if in_scope(i, args.subproject)]
+    items = [i for p in paths for i in readable_items(read_items, p) if in_scope(i, args.subproject)]
     if args.radical:
         items = [i for i in items if i.get('radical')]
     if getattr(args, 'resume', False):
@@ -767,7 +871,7 @@ def list_due(paths, as_json, subproject=None):
     whether its partial batch may be sent now. With a `subproject` only that scope's items count, window included."""
     states = []
     for path in paths:
-        items = [i for i in read_items(path) if in_scope(i, subproject)]
+        items = [i for i in readable_items(read_items, path) if in_scope(i, subproject)]
         state = batch_state(items)
         if state['due'] or state['again']:
             root = next((i.get('project') for i in items if i.get('project')), None) or path
@@ -808,7 +912,7 @@ def modify_item(item_id, change):
     or None when no file holds the id.
     """
     for path in all_queue_files():
-        if not any(i.get('id') == item_id for i in stored_items(path)):
+        if not any(i.get('id') == item_id for i in readable_items(stored_items, path)):
             continue
         with Locked(path):
             items = stored_items(path)
@@ -824,7 +928,7 @@ def modify_item(item_id, change):
 def find_items(ids):
     found = {}
     for path in all_queue_files():
-        for item in stored_items(path):
+        for item in readable_items(stored_items, path):
             if item['id'] in ids:
                 found[item['id']] = reopened(item)
     return found
@@ -853,6 +957,12 @@ def items_for_gate(ids):
     return found
 
 
+def admitted_open():
+    """The items of every project that wait for his answer with an admitted reason."""
+    return [item for path in all_queue_files() for item in parse_items(path)[0]
+            if item.get('status') in UNANSWERED and item.get('admitted')]
+
+
 def other_scope(item, subproject):
     """True when a scoped command (`--subproject`) meets an item of another scope: it is refused, never changed."""
     return not in_scope(item, subproject)
@@ -872,6 +982,8 @@ def cmd_recheck(args):
             told = f'is {item.get("status")}'
         elif not item.get('reason'):
             told = 'has no reason to check: add the same question again with --reason and its proof'
+        elif norm_text(args.tried) == norm_text(item.get('tried')):
+            told = 'already says that: check it now, and say in --tried what you looked at and what you found'
         if told:
             return False
         item['tried'] = args.tried.strip()
@@ -897,8 +1009,11 @@ def cmd_asked(args):
     code, here = 0, origin_from_env()
     for item_id in args.ids:
         def change(item):
-            if other_scope(item, args.subproject) or item.get('status') not in UNANSWERED or proof_to_check(item):
+            if other_scope(item, args.subproject) or item.get('status') not in UNANSWERED or not is_admitted(item) \
+                    or proof_to_check(item):
                 return False
+            if item.get(NOT_OPENED) is None:        # it counts once the dialog opens (see dialog_result)
+                item[NOT_OPENED] = {k: item[k] for k in ASKED_FIELDS if k in item}
             former = '' if item.pop('asked_lost_ts', None) is not None else item.get('asked_to')
             item.update(status='asked', asked_ts=now_iso(), asked_to=args.to or former or here[1] or here[0],
                         asked_n=int(item.get('asked_n') or 0) + 1)
@@ -911,6 +1026,10 @@ def cmd_asked(args):
         elif other_scope(item, args.subproject):
             print(f'ask-queue: {item_id} belongs to another subproject than {args.subproject}: left unchanged',
                   file=sys.stderr)
+            code = 2
+        elif item['status'] in UNANSWERED and not is_admitted(item):
+            print(f'ask-queue: {item_id} has no admitted reason: no dialog may show it. Decide it and close it, or add the same '
+                  'question again with --reason and its proof; left unchanged', file=sys.stderr)
             code = 2
         elif item['status'] in UNANSWERED and proof_to_check(item):
             print(f'ask-queue: the proof of {item_id} is too old to ask about it: check it and run ask-queue recheck {item_id} '
@@ -947,6 +1066,7 @@ def finish(item_id, status, subproject=None, **changes):
     def change(item):
         if other_scope(item, subproject) or item.get('status') not in UNANSWERED:
             return False
+        item.pop(NOT_OPENED, None)
         item.update(status=status, **changes)
         moved.append(item_id)
         return True
@@ -1164,8 +1284,17 @@ def build_parser():
 
 
 def main(argv=None):
+    """Exit code: that of the command; 3 when a queue file is damaged or cannot be read, or its lock is held: what was printed
+    may not be everything, or nothing was written."""
+    global _damaged
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    _damaged = {}
+    try:
+        code = args.func(args)
+    except OSError as err:
+        print(f'ask-queue: {err}', file=sys.stderr)
+        return 3
+    return code or (3 if any('it cannot be read' in what for what in _damaged.values()) else 0)
 
 
 if __name__ == '__main__':

@@ -50,7 +50,7 @@ class OrderTest(unittest.TestCase):
     def test_the_rest_passes(self):
         for text in OTHER + tuple(c['text'] for c in CASES if c['want'] == 'allow'):
             self.assertEqual(self.lacks(text), [], text)
-            self.assertIsNone(self.judged(text), text)
+            self.assertIsNone(self.judged(text, item_text=text), text)
 
     def test_what_he_asked_to_choose_passes(self):
         self.assertEqual(self.lacks(ORDER[0], reason='asked', words='quiero elegir yo cada regla'), [])

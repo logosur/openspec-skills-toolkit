@@ -34,8 +34,8 @@ def parked_tool_kind(payload):
 
 
 def asks_developer(payload):
-    """True when a PreToolUse payload is a question for the developer: AskUserQuestion, wrap_up with ask/actions, or
-    a tool that waits for the developer's approval (ExitPlanMode outside the plan mode he chose, start_session with
+    """True when a PreToolUse payload is a question for the developer: AskUserQuestion, wrap_up with ask/actions or
+    a question in its recap, or a tool that waits for the developer's approval (ExitPlanMode outside the plan mode he chose, start_session with
     initiation "offer")."""
     tool = payload.get('tool_name')
     if tool == ASK_TOOL:
@@ -51,8 +51,14 @@ def asks_developer(payload):
         if not isinstance(tool_input, dict):
             return False
         ask, actions = tool_input.get('ask'), tool_input.get('actions')
-        return bool(isinstance(ask, str) and ask.strip()) or bool(actions)
+        return (bool(isinstance(ask, str) and ask.strip()) or bool(actions)
+                or bool(interruptions.recap_questions(tool_input.get('recap'))))     # he reads the summary too
     return False
+
+
+def question_tool(payload):
+    """True for the tools that can ask him something: the hook also fires for the ones that archive or clear a session."""
+    return payload.get('tool_name') in (ASK_TOOL, WRAP_UP_TOOL, PLAN_TOOL, OFFER_TOOL)
 
 
 def chose_plan_mode(payload):
@@ -297,7 +303,7 @@ def denied_questions(since):
 
 
 REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'card-repeated', 'recommended', 'queue-order',
-                                                       'error'))
+                                                       'go-on', 'error'))
 
 
 def card_marker(item_id):
@@ -329,6 +335,19 @@ def mark_card(payload, session):
                 fh.write(f'{payload.get("tool_use_id") or "-"} {session}\n')
     except OSError:
         ask_gate_error(f'{session[:8]} card marker\n' + traceback.format_exc().rstrip())
+
+
+def dialog_result(payload, session, opened):
+    """Tell the queue whether the dialog of this question opens, so that an item marked as asked counts only when he sees it.
+    Never raises: the verdict does not depend on it."""
+    if payload.get('tool_name') != ASK_TOOL:
+        return
+    try:
+        ids = interruptions.named_ids(payload)
+        if ids:
+            providers.ask_queue_module().dialog_result(set(ids), opened)
+    except Exception:
+        ask_gate_error(f'{session[:8]} {ASK_TOOL} its mark as asked was not settled\n' + traceback.format_exc().rstrip())
 
 
 def ask_gate_backstop(payload, session):
@@ -383,14 +402,15 @@ def belongs_here(items, session):
     return all(i.get('admitted') == 'asked' or his_yes([i], session) for i in items)
 
 
-def present_verdict(payload, session, now, minutes):
+def present_verdict(payload, session, now, minutes, proven=False):
     """(what, why) when the developer is driving this session in person, else None: the place of an admitted question in a
     supervised session and in the supervisor. For a tool that asks nothing (the message control) it is only his presence.
+    A caller that grants something on it passes `proven`: then a record that only may be his does not count.
 
     A question that has no admitted reason answers too: the caller's next check, `ask_gate_backstop`, denies it by name."""
     if payload.get('tool_name') not in QUESTION_TOOLS:
         try:
-            return presence(payload, session, now, minutes)
+            return presence(payload, session, now, minutes, proven=proven)
         except TimeoutError:
             ask_gate_error(f'{str(session)[:8]} presence scan over budget: counted as away')
             return None
@@ -400,13 +420,13 @@ def present_verdict(payload, session, now, minutes):
     if not belongs_here(items, session):
         return None
     try:
-        here = presence(payload, session, now, minutes, his_yes(items, session))
+        here = presence(payload, session, now, minutes, his_yes(items, session), proven)
     except TimeoutError:
         here = 'presence-unknown', 'presence not known: the search of his last message ran out of time'
     return here and (here[0], f'{admitted_for(payload)}: {here[1]}')
 
 
-def presence(payload, session, now, minutes, ordered=False):
+def presence(payload, session, now, minutes, ordered=False, proven=False):
     """('dialog' | 'present', reason) when the developer is driving this session in person, else None. That is
     when their genuine message here is less than ASK_GATE_FRESH_MIN old, or inside the presence window and asks to be
     asked, or inside the presence window while another gate (cross-project) sent this session to a dialog for an order
@@ -415,7 +435,8 @@ def presence(payload, session, now, minutes, ordered=False):
     enough. Raises TimeoutError when the transcript is too big to scan in budget: not known."""
     path = session_transcript(payload, session)
     answered_age = None
-    seen = human_turns.last_human_input(path, now - minutes * 60, True) if path else None
+    last = human_turns.last_proven_human_input if proven else human_turns.last_human_input
+    seen = last(path, now - minutes * 60, True) if path else None
     if ask_gate_dialog_minutes() > 0 and not (seen and now - seen[0] < ask_gate_fresh_minutes() * 60):
         answered_age = dialog_answer_age(path, now)  # a stale typed message newer than the dialog must not hide it
     if seen is None and answered_age is None:
@@ -505,6 +526,7 @@ def ask_gate_decide(payload, locks):
         stopped = _decide(payload, locks, session, tool)
         if not stopped:
             mark_card(payload, session)
+        dialog_result(payload, session, not stopped)
         return stopped
     except Exception as exc:
         ask_gate_error(f'{session[:8]} {tool} {asked(payload)}\n' + traceback.format_exc().rstrip())
