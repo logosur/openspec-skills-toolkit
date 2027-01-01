@@ -171,3 +171,12 @@ waivers:
     them to the notice center, like every other piece. That a notice is never lost is now proved once, in the tests of the
     client.'
   order: Put one layer in front of every notice, so that they are grouped and the old ones go away.
+- id: SUITE-TEST-4e0e96e8-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_an_end_nobody_saw_waits_for_its_reader
+  reason: For one afternoon an end that nobody saw was only recorded and woke nobody, because the ends that were written were
+    not all read and every such notice was false. They are read now, so a command that dies unseen is told to its session
+    and to its supervisor again, and the silence that this test asked for is over. What is told is checked by test_r16_8_an_end_nobody_saw,
+    which was there before and passes again.
+  order: Work in the background that hangs or dies has to be told, as the change bound-background-work says; this removal
+    itself has not been ordered and waits for his yes.

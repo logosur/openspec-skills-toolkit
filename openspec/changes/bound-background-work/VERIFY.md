@@ -23,7 +23,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R0e | R0.2, R0.9, R0.12 | passed |
 | R1 | R1.2, R1.3 | passed |
 | R1b | R1.1, R1.5 | passed |
-| R1c | R1.6, R1.8, R1.9, R1.14, R1.15, R1.16 | passed; the last three in `test_background_written_ends` |
+| R1c | R1.6, R1.8, R1.9, R1.14, R1.15, R1.16, R1.17 | passed; the last four in `test_background_written_ends`, and R1.17 also in `test_refute_written_ends` |
 | R1d | R1.7, R1.10, R1.11, R1.13 | passed |
 | R1e | R1.12 | passed |
 | R2 | R2.6, R2.7 | passed |
@@ -371,3 +371,8 @@ threads cut at the minute of the notice, and with it every other command of that
 
 None of the 29 was real. Of the 13 tests, 10 fail with the library as it was, one of them in the other direction: a command that printed a lot, was moved to the
 background and died was taken for a good end. The other three are of ends that were told and still are.
+
+Another agent then attacked that reading and found four faults: an end taken from an equal order, in three forms, and a live process told as ended when the clock
+went back. Ends are now matched by the name of the task (R1.17). Replayed again on the same day, longer by then: of 36 ends recorded as unseen, 31 have their end in
+their thread and the same 5 are told by the processes; of 312 others, 7 have no answer in the replay, for the same two reasons. Of the 8 tests of R1.17 and of the
+clock, 5 fail with the library as it was before this correction; the other three are cases that the attack had asked for and that already held.

@@ -145,7 +145,12 @@ An end that was written SHALL be read wherever the CLI writes it: the notice, by
 thread of whoever launched it, also when the call was written after the command began or waited for its turn; and the answer to the order of stopping
 it. Only what was asked and answered is the conversation: a line of any other kind, known or not, SHALL NOT hide an end. A turn that went on without a
 result that can be read saw the end. A command whose process is there has not ended, whatever it turned into, and the copy of itself that a shell makes
-is not another command.
+is not another command: the clock of the machine going back does not change that.
+
+An end SHALL count for a command only when it is that of its own call. The result of a call in the background names its task: it is its call when
+both names are the same, and no other is. A command of a turn has no such name: of several equal calls, one whose result was written while the
+command was still there is not its own. When more than one end may still be its own, or a thread cannot be read, it ended and it is not known how,
+and that SHALL never be a good end; while one of those calls is in the background and its name cannot be read, it is an end nobody saw.
 
 #### Scenario: R1.6 Killed inside a pipe
 
@@ -184,6 +189,13 @@ is not another command.
   background by its time limit that dies
 - **WHEN** 40 minutes pass
 - **THEN** its session and its supervisor are told, also while the change only records
+
+#### Scenario: R1.17 Equal orders
+
+- **GIVEN** two equal background orders of one answer, or of two helpers, or of a helper while the main thread runs the same one in its turn
+- **WHEN** one of them ends well and the other dies unseen
+- **THEN** the one that died is an end nobody saw, and so when its process number is used again, when its turn goes on with other calls, and when it had
+  become a wait for a job
 
 ### Requirement: R1d It ended and said nothing
 

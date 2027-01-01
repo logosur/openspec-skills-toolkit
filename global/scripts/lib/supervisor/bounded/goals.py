@@ -167,7 +167,7 @@ def take_over(table, goal, rec, program, clock):
 
 def notice(paths, task_id, call=''):
     """(exit code, status, time) of what the CLI wrote when a background task ended, or None: its notice, by the name of the task
-    or of the call that launched it, or the answer to the order of stopping it, which comes without a notice."""
+    or of the call that launched it, or the answer to the order of stopping it, which comes without a notice. One that names another task is not its own."""
     wanted = [f'<task-id>{task_id}</task-id>'.encode()] + ([f'<tool-use-id>{call}</tool-use-id>'.encode()] if call else [])
     halted = f'Successfully stopped task: {task_id} '
     answer = re.compile(r'\{"message":\s*"' + re.escape(halted))
@@ -177,7 +177,8 @@ def notice(paths, task_id, call=''):
             read += len(line)
             if read > NOTICE_BYTES:
                 break
-            if any(w in line for w in wanted) and transcripts._line_ts(line) is not None:      # a copy has no time
+            if any(w in line for w in wanted) and transcripts._line_ts(line) is not None \
+                    and (wanted[0] in line or ':' in task_id or b'<task-id>' not in line):     # a copy has no time
                 code, status = re.search(rb'exit code (\d+)', line), re.search(rb'<status>(\w+)</status>', line)
                 how = status[1].decode() if status else ''
                 if re.search(rb'(?:stopped|killed|cancell?ed) by (?:the )?user', line):

@@ -215,3 +215,148 @@ class UnseenEndTest(ShareBase):
         """The words of the order of stopping it, in what another command printed, are not its end."""
         self.dies(after=lambda w, work: w.call('cli-a', 'Bash', {'command': 'cat notes'},
                                                'notes: {"message":"Successfully stopped task: one (x)","task_id":"one"}'))
+
+
+def told_ends(case, scenario):
+    """[(name, how it ended)] of a scenario, with the limits speaking."""
+    def body(w):
+        scenario(w)
+        return sorted((i, how) for i, how, _ in ends(w))
+    return simulate(case, body)
+
+
+class WhoseEndTest(ShareBase):
+    """R1.17: the end of an order is never taken for that of another that is equal to it."""
+
+    def both_helpers(self, script, minutes=14):
+        def scenario(w):
+            w.left, w.right = w.helper('left', 'capturar a la izquierda'), w.helper('right', 'capturar a la derecha')
+
+            def at(minute):
+                if minute == 3:
+                    w.one = w.command('one', NEW, thread=w.left).run()
+                    w.now += 0.25
+                    w.two = w.command('two', NEW, thread=w.right).run()
+                    w.now -= 0.25
+                script(w, minute)
+            w.run(minutes, at)
+        return told_ends(self, scenario)
+
+    def test_r1_17_two_helpers_wait_for_equal_orders(self):
+        """Neither result names a task. The one that ends first is found because the other goes on, and its result is not that of the
+        second, which was seen alive after it."""
+        def script(w, minute):
+            if minute == 5:
+                w.one.end()
+            if minute == 9:
+                w.two.end(code=3)
+        self.assertEqual(self.both_helpers(script), [('one', 'result'), ('two', 'result')])
+
+        def second_dies(w, minute):
+            if minute == 5:
+                w.one.end()
+            if minute == 9:
+                w.two.thread = w.two.session            # its process goes, and nothing is written of it
+                w.two.end()
+        self.assertEqual(self.both_helpers(second_dies), [('one', 'result'), ('two', 'lost')])
+
+    def test_r1_17_equal_orders_that_end_between_two_looks(self):
+        """Both ends are written and nothing says which is whose: they ended, and neither counts as a good end."""
+        def script(w, minute):
+            if minute == 5:
+                w.one.end()
+                w.two.end(code=3)
+        self.assertEqual(self.both_helpers(script), [('one', 'neither'), ('two', 'neither')])
+
+    def test_r1_17_the_name_of_the_task_cannot_be_read(self):
+        """The result of its call in the background says it in other words: the end of the equal order of the main thread, written in
+        the minute in which this one died, is not its end."""
+        def scenario(w):
+            helper = w.helper('deep', 'comparar las capturas')
+
+            def script(minute):
+                if minute == 3:
+                    w.main = w.command('main', NEW, thread='cli-a').run()
+                    w.one = w.command('one', NEW, thread='spare').run()
+                    w.one.call = w.call(helper, 'Bash', {'command': NEW, 'run_in_background': True}, 'it goes on by itself')
+                    w.one.thread = w.one.session
+                if minute == 7:
+                    w.main.end()
+                    w.one.end()
+                if minute in (8, 12, 16):
+                    w.call(helper, 'Read', {'file_path': f'/{minute}'})
+            w.run(20, script)
+        found = dict(told_ends(self, scenario))
+        self.assertEqual(found['one'], 'lost')
+
+    def test_r1_17_its_process_number_is_used_again(self):
+        """Another process takes the number of one that died: that is not the command, alive."""
+        def scenario(w):
+            work = w.command('one', NEW).run()
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 5:
+                    work.end()
+                    w.case.add_proc(work.shell, 1, ['python3', 'another.py'], age=0)
+            w.run(20, script)
+        self.assertEqual(told_ends(self, scenario), [('one', 'lost')])
+
+    def test_r1_17_a_second_order_with_the_same_text_below_the_first(self):
+        """It is part of the first: its end is not one, and the first that dies afterwards is told once."""
+        def scenario(w):
+            work, below = w.command('one', NEW).run(), w.pid()
+            w.case.add_wait(below, work.leaf, NEW, age=0, cwd=work.cwd)
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 4:
+                    w.remove(below)
+                if minute == 8:
+                    work.end()
+            w.run(20, script)
+        self.assertEqual(told_ends(self, scenario), [('one', 'lost')])
+
+    def test_r1_17_it_dies_while_the_turn_goes_on(self):
+        """A turn that goes on with other calls has not seen the end of a command in the background."""
+        def scenario(w):
+            work = w.command('one', NEW).run()
+
+            def script(minute):
+                if minute == 5:
+                    work.end()
+                w.call('cli-a', 'Read', {'file_path': f'/{minute}'})
+            w.run(20, script)
+        self.assertEqual(told_ends(self, scenario), [('one', 'lost')])
+
+    def test_r1_15_the_clock_goes_back_a_little(self):
+        """Each time less than a minute, and it is out of the list: a process that is there has not ended."""
+        for seconds in (5, 50, 200):
+            def scenario(w):
+                work = w.command('one', NEW).run()
+
+                def script(minute):
+                    if minute == 3:
+                        w.remove(work.leaf)
+                        w.remove(work.inner)
+                        w.reparent(work.shell, 1)
+                    if minute == 5:
+                        w.back(seconds)
+                w.run(14, script)
+            with self.subTest(seconds=seconds):
+                self.assertEqual(told_ends(self, scenario), [])
+
+    def test_r1_17_a_wait_that_had_nothing_to_wait_for_and_then_dies(self):
+        """It was listed, then its job came, and it left the list as the wait for it. Nothing else would tell of its death."""
+        def scenario(w):
+            job = '20270101-101010-7'
+            work = w.command('one', f'~/.claude/scripts/heavy-job wait {job}').run()
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 3:
+                    w.detached(job, ['python3', 'crawl.py'])
+                if minute == 8:
+                    work.end()
+            w.run(14, script)
+        self.assertEqual(told_ends(self, scenario), [('one', 'lost')])

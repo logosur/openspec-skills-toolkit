@@ -254,27 +254,35 @@ def turns(path, since):
             yield record, util.parse_ts(record.get('timestamp'))
 
 
-def order_in(path, command, start, back):
-    """{path, id, ask, at, answer} of the call of this thread that launched a process begun at `start`, or None. One that had its
-    result before that moment launched another, and one asked much earlier waited for the calls before it. Of equal calls in one
-    answer, which take turns, it is the first to end after that moment."""
-    ends, fits, wanted = {}, [], command.strip()
+def calls_of(path, name, command, start, back):
+    """([call], whether the task `name` was launched by one that is not among them): the calls of this thread that may have launched a
+    process begun at `start`. Each one is {path, id, ask, at, answer, name, end}: the task that its result names, and when that result
+    was written. What names the task launched it, whatever the clock says; what names another, or was refused, did not. One that
+    had its result before that moment launched another, and one asked much earlier waited for the calls before it."""
+    results, found, named = {}, [], False
     for record, at in turns(path, start - back):
         for item in transcripts.content_items(record):
             args = item.get('input') if isinstance(item.get('input'), dict) else {}
             if item.get('type') == 'tool_result':
-                ends.setdefault(item.get('tool_use_id'), at)
-            elif item.get('type') == 'tool_use' and str(args.get('command', '')).strip() == wanted:
-                ended, asks = ends.get(item.get('id'), math.inf), bool(args.get('run_in_background')) or item.get('name') != 'Bash'
-                if at is not None and start - back <= at <= start + START_S and ended is not None and ended >= start - START_S:
-                    before = not asks and ended < start + START_S       # the one that left its turn to this one
-                    fits.append(((before, ended, at), {'path': path, 'id': item.get('id') or '', 'at': at, 'ask': asks,
-                                                       'answer': record['message'].get('id')}))
-    return min(fits, key=lambda f: f[0])[1] if fits else None
+                names = MOVED.findall(said(item))
+                named = named or name in names
+                results.setdefault(item.get('tool_use_id'), (at, names, bool(item.get('is_error'))))
+            elif item.get('type') == 'tool_use' and str(args.get('command', '')).strip() == command.strip() and at is not None:
+                ended, names, failed = results.get(item.get('id'), (None, [], False))
+                ask = bool(args.get('run_in_background')) or item.get('name') != 'Bash'
+                call = {'path': path, 'id': item.get('id') or '', 'at': at, 'ask': ask, 'end': ended,
+                        'answer': record['message'].get('id'), 'name': name if name in names else ''}
+                if call['name']:
+                    return [call], False
+                if not (ask and (failed or names and ':' not in name)) and start - back <= at <= start + START_S \
+                        and (ended is None or ended >= start - START_S):
+                    found.append(call)
+    later = [c for c in found if c['ask'] or c['end'] is None or c['end'] >= start + START_S]
+    return later or found, named                # without the one that left its turn to this one
 
 
-def order_of(command, start, main, paths):
-    """(the call that launched a command, whether a thread could not be read)."""
+def launchers(name, command, start, main, paths):
+    """(the calls that may have launched a command, whether a thread could not be read). Only one when its result names the task."""
     unread, threads = False, []
     for path in filter(None, [main] + sorted(paths, key=util.file_mtime, reverse=True)):
         try:
@@ -283,23 +291,33 @@ def order_of(command, start, main, paths):
         except OSError:
             unread = True
     for back in (60, QUEUED_S):
+        found, elsewhere = [], False
         for path in threads:
-            found = util.file_mtime(path) >= start - back and order_in(path, command, start, back)
-            if found:
-                return found, unread
-    return None, unread
+            if util.file_mtime(path) >= start - back:
+                mine, named = calls_of(path, name, command, start, back)
+                if mine and mine[0]['name']:
+                    return mine, unread
+                found, elsewhere = found + mine, elsewhere or named
+        if found and not (elsewhere and back < QUEUED_S):
+            return found, unread
+    return [], unread
 
 
-def known_order(command, start, main, paths, cache, mark):
-    """The call that launched a live command, or {}. The CLI writes the call after it starts the command: until it is there, or
-    while a thread cannot be read, each look asks again."""
-    if not isinstance(cache.get(mark), dict):
-        found, unread = order_of(command, start, main, paths)
-        if found is None and (unread or time.time() - start < WRITTEN_S):
-            cache.pop(mark, None)
-            return {}
-        cache[mark] = found or {}
-    return cache[mark]
+def known_order(name, command, start, main, paths, cache, mark):
+    """The call that launched a live command, or {}. The CLI writes the call after it starts the command, and the name of the task
+    after that: until it is there, or while a thread cannot be read, each look asks again. Of several that it may be, those that
+    have their result launched another, a thread runs its own in turn, and the nearest thread is taken; its end is read anew."""
+    if isinstance(cache.get(mark), dict):
+        return cache[mark]
+    found, unread = launchers(name, command, start, main, paths)
+    first = {}
+    for call in sorted((c for c in found if c['name'] or c['ask'] or c['end'] is None), key=lambda c: c['at']):
+        first.setdefault(call['path'], call)
+    call = max(first.values(), key=lambda c: c['at'], default={})
+    cache.pop(mark, None)
+    if call.get('name') or not unread and time.time() - start >= WRITTEN_S:
+        cache[mark] = call
+    return call
 
 
 def answered(order):
@@ -331,11 +349,16 @@ def process_id(snap, pid):
     return f'{pid}:{int(snap.procs[pid]["start"] - snap.boot)}'
 
 
+def task_name(snap, pid):
+    """The name of the task of a command: that of the file where its output goes."""
+    named = TASK_FILE.search(stdout_of(snap, pid))
+    return named.group(1) if named else process_id(snap, pid)
+
+
 def command_task(snap, pid, command, cwd, order=None, main=None):
     output = stdout_of(snap, pid)
-    named = TASK_FILE.search(output)
     start = snap.procs[pid]['start']
-    return {'id': named.group(1) if named else process_id(snap, pid), 'type': 'command',
+    return {'id': task_name(snap, pid), 'type': 'command',
             'title': stalls.head(command, 80), 'command': command, 'cwd': snap.cwd(pid) or cwd, 'start': start,
             'commands': [(pid, command)], 'output': output, 'call': order or {},
             'parent': order['path'] if order and order['path'] != main else ''}
@@ -346,15 +369,19 @@ def a_fork(snap, pid, command):
     return any(waits.bash_tool_command(snap.procs[p]['argv']) == command for p in snap.ancestors(pid) - {pid} if p in snap.procs)
 
 
+def since_boot(snap, pid):
+    """When a process began, counted from the start of the machine: what is done to the clock does not change it."""
+    return snap.procs[pid]['start'] - snap.boot if pid in snap.procs else None
+
+
 def alive(snap, rec):
-    """True while the process of a recorded command is there."""
+    """True while the process of a recorded command is there: the same number, begun at the same moment."""
     proc = snap.procs.get(rec.get('pid'))
-    return bool(proc and proc['argv']) and abs(proc['start'] - rec['start']) <= START_S
-
-
-def not_work(session, snap, rec):
-    """True for a command that turned into a watcher of the supervision, or into a wait for a job that is followed by itself."""
-    return programs.only_watcher(session, rec['pid'], snap) or bool(programs.waited_job(rec['command']))
+    if not proc or not proc['argv']:
+        return False
+    if rec.get('since') is not None:
+        return abs(since_boot(snap, rec['pid']) - rec['since']) <= 1
+    return abs(proc['start'] - rec['start']) <= START_S
 
 
 def commands(session, cwd, snap, cli, main, paths, origins):
@@ -365,7 +392,7 @@ def commands(session, cwd, snap, cli, main, paths, origins):
             continue
         start, mark = snap.procs[pid]['start'], process_id(snap, pid)
         marks.add(mark)
-        task = command_task(snap, pid, command, cwd, known_order(command, start, main, paths, origins, mark), main)
+        task = command_task(snap, pid, command, cwd, known_order(task_name(snap, pid), command, start, main, paths, origins, mark), main)
         target = programs.waited_job(command)
         (waiting if target else out).append(dict(task, target=target))
     for mark in set(origins) - marks:

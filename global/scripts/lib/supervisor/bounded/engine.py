@@ -27,6 +27,7 @@ LOOP_ERRORS = 3
 QUIET_S = 5 * 60
 RESULTS_KEPT = 20
 TEXTS_KEPT = 40
+LINGERS_S = 10                  # a process that is stopped may stay this long after its result
 SEEN_LATE_S = 50                # the record of an end may be written after its process is gone
 EXITS = ('park', 'replaced', 'not-needed')
 CHECKS = ('Antes de parar nada, mira que no sea un límite de uso, un diálogo abierto, una herramienta larga o un merge o '
@@ -81,9 +82,10 @@ class State:
         self.data = data if isinstance(data, dict) else {}
         self.before = json.dumps(self.data, sort_keys=True)
         looked = util.num(self.data.get('looked'))
-        if self.now and looked and self.now < looked - 60:
-            booted = (util.num(self.data.get('boot')) or 0) - (self.boot or 0)
-            self.data = moved_back(self.data, booted if self.boot and booted > 60 else looked - self.now)
+        if self.now and looked:
+            booted = (util.num(self.data.get('boot')) or 0) - self.boot if self.boot else 0
+            if booted > worklist.START_S or self.now < looked - 60:
+                self.data = moved_back(self.data, booted if booted > worklist.START_S else looked - self.now)
         for name in self.tables:
             table = self.data.get(name)
             self.data[name] = {k: v for k, v in table.items() if name == 'origins' or isinstance(v, dict)} \
@@ -155,33 +157,62 @@ def launched_by(rec, call, main):
     rec['call'] = call
     if call:
         rec['parent'] = call['path'] if call['path'] != main else ''
-        rec['turn'] = bool(rec['parent']) and not call['ask']
+        rec['turn'] = bool(rec['parent']) and not call['ask'] and not call.get('name')
+
+
+def written_end(rec, call, main, now, helpers, ended, restarted):
+    """((exit code, status, when) or None, the text of its result) of what is written about the end of one call."""
+    told = goals.notice([p for p in dict.fromkeys((main, call['path'])) if p], rec['id'], call['id'])
+    if told or call['ask']:
+        return told, ''
+    item, at, went_on = worklist.answered(call)
+    seen, text = (stalls.result_of(item), worklist.said(item)) if item else (None, '')
+    if seen and worklist.moved(text, rec['id']):
+        rec['turn'] = False                     # nobody waits for it: its end is a notice
+        return None, ''
+    if seen:
+        return ((None, 'stopped', at) if seen['refused'] else (seen['code'] or 1 if seen['error'] else 0, '', at)), text
+    if went_on and not restarted:               # a turn does not go on without a result: it is written in a way not known here
+        return (None, '', rec.get('looked', now)), ''
+    if (helpers.get(call['path']) or {}).get('id') in ended:        # with a helper ends what it was waiting for
+        return (None, 'stopped', rec.get('looked', now)), ''
+    return None, ''
 
 
 def command_outcome(rec, machine, main, cli, now, helpers, ended):
+    """The end of a command is the one that is written of its own call. The result of a call in the background names its task, and then it
+    is that call; one in a turn names none, and of several equal ones that may be its own, the end of another is never taken for it."""
     if rec.get('loose') and (cli is not None or rec.get('alone')):
         return 'neither', None, now
-    text = ''
-    if not (rec.get('call') or {}).get('ask'):  # now its call is written, and which of several equal ones it was
-        launched_by(rec, worklist.order_of(rec['command'], rec['start'], main, list(helpers))[0] or rec.get('call') or {}, main)
-    call = rec['call']
-    told = goals.notice([p for p in dict.fromkeys((main, rec.get('parent'))) if p], rec['id'], call.get('id'))
+    calls, unread = [rec.get('call') or {}], False
+    if calls[0].get('name') != rec['id']:       # now its call is written
+        found, unread = worklist.launchers(rec['id'], rec['command'], rec['start'], main, list(helpers))
+        calls = found or [c for c in calls if c]
+        if len(calls) == 1 or not rec.get('call'):
+            launched_by(rec, calls[0] if calls else {}, main)
     restarted = cli is None or machine.snap.procs[cli]['start'] > rec.get('cli', 0) + 1
-    if told is None and call and not call['ask']:
-        item, at, went_on = worklist.answered(call)
-        seen, text = (stalls.result_of(item), worklist.said(item)) if item else (None, '')
-        if seen and worklist.moved(text, rec['id']):
-            rec['turn'], text = False, ''       # nobody waits for it
-        elif seen:
-            told = (None, 'stopped', at) if seen['refused'] else (seen['code'] or 1 if seen['error'] else 0, '', at)
-        elif went_on and not restarted:         # a turn does not go on without a result: it is written in a way not known here
-            told = None, '', rec.get('looked', now)
-        elif (helpers.get(call['path']) or {}).get('id') in ended:      # with a helper ends what it was waiting for
-            told = None, 'stopped', rec.get('looked', now)
+    gone, text = rec.setdefault('gone', now), ''
+    told = goals.notice([p for p in dict.fromkeys([main, rec.get('parent')] + [c['path'] for c in calls]) if p], rec['id'])
+    if told is None:
+        ends = [written_end(rec, call, main, now, helpers, ended, restarted) for call in calls]
+        if len(calls) > 1:                      # what was written while it was still there is the end of another
+            ends = [e if e[0] and (e[0][2] or now) >= rec.get('looked', now) - LINGERS_S else (None, '') for e in ends]
+        seen = [e for e in ends if e[0]]
+        open_ = [call for call, e in zip(calls, ends) if not e[0]]
+        if seen and (len(calls) > 1 or unread):
+            if now - gone < SEEN_LATE_S:
+                return None                     # the end of the others may be about to be written
+            if unread or len(seen) > 1:
+                if not any(c['ask'] for c in open_):
+                    return 'neither', None, seen[0][0][2] or now    # it ended, and which of these ends is its own is not known
+                seen = []
+            elif restarted or any(c['ask'] for c in open_):
+                seen = []
+        if seen:                                # the only one, or the one that ended while its equals still run
+            told, text = seen[0]
     if told is None:
         if restarted:
             return 'environment', None, gone_at(rec, now)
-        gone = rec.setdefault('gone', now)
         return ('lost', None, rec.get('looked', gone)) if now - gone >= SEEN_LATE_S else None
     code, status, end = told
     end = end or now
@@ -404,8 +435,12 @@ def look(session, cwd, state, table, now, machine):
         if name in here or rec['type'] == 'command' and (rec['command'], rec.get('pid')) in here:
             continue
         if rec['type'] == 'command' and not rec.get('loose') and worklist.alive(machine.snap, rec):
-            if not worklist.not_work(session, machine.snap, rec):
-                live[name] = rec                # it is there and out of the list: that is not an end
+            # it is there and out of the list: that is not an end. The watcher of the supervision has its own beat, which is told when it
+            # stops; nothing tells of a wait for a job that dies, so it stays here
+            if not programs.only_watcher(session, rec['pid'], machine.snap):
+                rec.update(looked=now)
+                rec.pop('gone', None)
+                live[name] = rec
         elif not end(session, cwd, state, rec, table, machine, ended, main, now):
             live[name] = rec
     for task in tasks:
@@ -420,6 +455,7 @@ def look(session, cwd, state, table, now, machine):
             rec['start'] = task['start']
         rec.update(output=task['output'], command=task['command'], parent=task.get('parent', ''), path=task.get('path', ''),
                    pid=task['commands'][0][0] if task['commands'] else 0)
+        rec['since'] = worklist.since_boot(machine.snap, rec['pid'])
         if task.get('call'):
             launched_by(rec, task['call'], main)
         live[task['id']] = task['rec'] = rec
