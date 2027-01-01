@@ -99,9 +99,9 @@ def _app_record(local):
 def owns(session, key):
     """The lock of the repository `key` that this work_role.Session holds, or None: the one that makes it the root. Who holds the
     lock of a subproject is not the root, but the carrier of the mission of that scope, if it has one."""
-    from . import lock as lock_mod
+    from . import work_role
     ids = set(session.ids)
-    return next((lock for lock in session.locks if lock.get('session_id') in ids and lock_mod.base_key_of(lock) == key
+    return next((lock for lock in session.locks if lock.get('session_id') in ids and work_role.repository_key(lock) == key
                  and lock.get('subproject') in (None, '', 'main')), None)
 
 

@@ -797,12 +797,11 @@ def _judge(call, caller, key):
 
 def judge(event, caller, settings, session=None):
     """The Verdict of a call made by `caller` (`carriers.who`), the strongest when it has several. The mode is not applied."""
-    from . import lock as lock_mod
     session = session or work_role.Session(event.get('session_id'), event.get('cwd'))
     lock = _lock_of(session, event)
     if lock is None:
         return Verdict()
-    found, _text = _judge(_Call(event, session, lock, settings), caller, lock_mod.base_key_of(lock))
+    found, _text = _judge(_Call(event, session, lock, settings), caller, work_role.repository_key(lock))
     return found[0] if found else Verdict()
 
 
@@ -857,8 +856,7 @@ def _opens_session(call, caller, key, now):
     text = '\n'.join(texts)
     folder = os.path.expanduser(call.given['cwd']) if isinstance(call.given.get('cwd'), str) else call.cwd
     place = work_role.place_of(os.path.realpath(folder), call.session.locks) if folder else None
-    from . import lock as lock_mod
-    if caller != carriers.ROOT or not work_role.marker_in(text) or place is None or lock_mod.base_key_of(place.lock) != key:
+    if caller != carriers.ROOT or not work_role.marker_in(text) or place is None or work_role.repository_key(place.lock) != key:
         return None
     ids = [one for one in carriers.named(text) if one != carriers.NO_MISSION]
     if len(ids) != 1:
@@ -897,12 +895,12 @@ def _before(payload, note):
     shell = tool in SHELL_TOOLS or child_skills.TERMINAL_TOOL.fullmatch(tool)
     if not (shell or tool in FILE_TOOLS or tool in carriers.LAUNCHERS or tool.endswith(OPENER)):
         return ''
-    from . import lock as lock_mod, settings
+    from . import settings
     session = work_role.Session(payload.get('session_id'), payload.get('cwd'))
     lock = _lock_of(session, payload)
     if lock is None or not settings.hierarchy_on(lock.get('checkout')):
         return ''
-    key, now = lock_mod.base_key_of(lock), time.time()
+    key, now = work_role.repository_key(lock), time.time()
     note['key'] = key
     if tool in carriers.LAUNCHERS:
         return carriers.launch(payload, key, session, now) or ''
