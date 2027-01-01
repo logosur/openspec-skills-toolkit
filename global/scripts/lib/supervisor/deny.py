@@ -2,26 +2,66 @@
 import json
 import math
 
-from . import ask_gate, session_roles, settings, subprojects
+from . import ask_gate, interruptions, session_roles, settings, subprojects
+
+PANEL_SKILL = '~/.claude/skills/panel-de-decision/SKILL.md'
+UNATTENDED_RULE = '~/.claude/rules/desatencion-sin-preguntas.md'   # the one definition of when he is interrupted
+REASON_TEST = ('Al desarrollador se le interrumpe solo cuando hace falta su atención y ni tú ni tus subagentes podéis saber '
+               f'si se puede seguir sin riesgo ({UNATTENDED_RULE}). El miedo a equivocarte no es un motivo, y que esté '
+               'delante tampoco. ')
 
 
-def deny_parked_tool(kind, lock):
-    """Deny json for ExitPlanMode / start_session(initiation "offer") from a supervised session or a lock owner."""
-    lock = lock if isinstance(lock, dict) else {}
-    who = lock.get('title') or lock.get('session_id') or 'la supervisora'
-    project = lock.get('project') or 'este proyecto'
-    if kind == 'plan':
-        what = ('Pedir que se apruebe un plan (ExitPlanMode) deja la sesión parada hasta que el desarrollador conteste, y '
-                'no está delante: no se aprueba ningún plan. Anota el plan en tu informe (o en el registro de decisiones) y '
-                'ejecútalo, decidiendo con lo documentado o con el panel de ' + PANEL_SKILL + '.')
-    else:
-        what = ('Una sesión propuesta con initiation «offer» espera a que el desarrollador pulse la tarjeta, y no '
-                'está delante. Hazlo en esta misma sesión, o ábrela con initiation «user_asked» o «own_initiative», '
-                'sin esperar a nadie.')
-    reason = (f'Esta sesión la supervisa «{who}» ({project}) y nadie espera al desarrollador hasta la tanda final '
-              f'({settings.DEPLOY_RULE}). {what}')
+def _deny(reason):
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                               'permissionDecisionReason': reason}})
+
+
+def deny_reason(code, wrong, card=False, lock=None):
+    """Deny json of a question that `ask-queue` has not admitted (`code` and `wrong` come from `interruptions.judge`, or the
+    code is `error`). `card`: it is the closing card. `lock`: the one of the supervisor of this session, if it has one."""
+    if code == 'error':
+        return _deny(f'No se ha podido comprobar si esta pregunta le toca al desarrollador ({wrong}), y un fallo nunca abre '
+                     'un diálogo. La pregunta y el error quedan en el registro del control. Aplica la opción por defecto '
+                     f'(la que mejor se deshace; en un límite duro, no hacerlo), anótala con `{interruptions.RECORD}` y '
+                     'sigue con el trabajo; si de verdad le necesita, déjala en la cola con `~/.claude/scripts/ask-queue add`.')
+    if code == 'card-repeated':
+        return _deny(f'{wrong[0].upper()}{wrong[1:]}. No se la repitas: su valor por defecto sigue aplicado. Haz el paso '
+                     'siguiente que no dependa de ella, o termina el turno solo con el resumen, sin pregunta ni botones.')
+    decide = ('decide tú: primero lo escrito (su orden, las reglas del proyecto, el registro de decisiones) y, si no lo '
+              f'zanja, el panel de {PANEL_SKILL}. Aplica lo decidido, anótalo con `{interruptions.RECORD}` y sigue')
+    if code == 'recommended':
+        return _deny(f'Esta pregunta {wrong}. Aplica esa opción, anótala con `{interruptions.RECORD}` y sigue.')
+    if code == 'queue-order':
+        return _deny(f'Esta pregunta {wrong}. Deja el trabajo en su sitio y sigue con lo demás.')
+    where = 'con «[<id>]» en el texto de `ask`' if card else 'con «ask-queue:<id>» en metadata.source'
+    boss = ''
+    if isinstance(lock, dict):
+        boss = (f' Lo que no puedas decidir va a decisiones_abiertas de tu informe a la supervisora '
+                f'«{lock.get("title") or lock.get("session_id") or "de este proyecto"}», con lo que aplicas mientras tanto.')
+    end = ' Para terminar el turno, haz el paso siguiente o deja solo el resumen, sin `ask` ni `actions`.' if card else ''
+    return _deny(f'Pregunta sin un motivo admitido: {wrong}. {REASON_TEST}Por eso, {decide}.{boss} Solo si es una autorización '
+                 'que una regla o un control le reserva, un dato que solo tiene él, algo que pidió elegir, un rumbo radical, '
+                 'algo que un panel no pudo determinar o una reanudación cara, regístrala con `~/.claude/scripts/ask-queue add '
+                 '--project "$PWD" --question … --default … --why … --blocks … --reason '
+                 'authorization|datum|asked|radical|undetermined|cost --tried …` y su prueba (si falta algo, dice qué campo), '
+                 f'y repite la pregunta {where}: se abre en el acto. Repetirla igual no la abre.{end}')
+
+
+def deny_parked_tool(kind, lock=None):
+    """Deny json for ExitPlanMode / start_session(initiation "offer"). `lock`: the one that supervises or owns, if any."""
+    if kind == 'plan':
+        what = ('Pedir que se apruebe un plan (ExitPlanMode) deja la sesión parada hasta que el desarrollador conteste, y '
+                'él no ha puesto esta sesión en modo plan: no se aprueba ningún plan. Anota el plan en tu informe (o en el '
+                'registro de decisiones) y ejecútalo, decidiendo con lo documentado o con el panel de ' + PANEL_SKILL + '.')
+    else:
+        what = ('Una sesión propuesta con initiation «offer» espera a que el desarrollador pulse la tarjeta. Hazlo en esta '
+                'misma sesión, o ábrela con initiation «user_asked» si él la pidió, o «own_initiative», sin esperar a nadie.')
+    if not isinstance(lock, dict):
+        return _deny(f'Nadie espera al desarrollador ({UNATTENDED_RULE}). {what}')
+    who = lock.get('title') or lock.get('session_id') or 'la supervisora'
+    project = lock.get('project') or 'este proyecto'
+    return _deny(f'Esta sesión la supervisa «{who}» ({project}) y nadie espera al desarrollador hasta la tanda final '
+                 f'({settings.DEPLOY_RULE}). {what}')
 
 
 def dialog_window():
@@ -35,18 +75,19 @@ def dialog_window():
 
 def deny_question(owner, local):
     project, mailbox = owner.get('project'), owner.get('mailbox')
-    head = (f'Eres la supervisora de {project} (cerrojo {owner.get("key")}): no le preguntas al desarrollador, ni en un '
-            f'diálogo propio, ni en la caja de fin de turno, ni en prosa, salvo cuando te está escribiendo aquí '
+    head = (f'Eres la supervisora de {project} (cerrojo {owner.get("key")}): esta pregunta está admitida, pero no se le '
+            f'enseña aquí, ni en un diálogo propio, ni en la caja de fin de turno, ni en prosa. {REASON_TEST}Aquí solo va lo '
+            f'que pidió elegir, o su sí a algo que ordenó en esta sesión, y mientras está delante '
             f'(mensaje suyo de hace menos de {ask_gate.ask_gate_fresh_minutes():g} min, o de los últimos '
-            f'{ask_gate.ask_gate_presence_minutes():g} pidiendo que le preguntes o dándote una orden que otro control quiere '
-            f'confirmar en un diálogo{dialog_window()}); ahora no es el caso. Decide tú con las fuentes (F5) o con el '
-            f'panel, eligiendo {settings.DECISION_CRITERION}. Un límite duro, o una duda que el '
-            f'panel no vote radical por unanimidad, va a ask-queue para la tanda final, y sigues. Antes del final solo '
+            f'{ask_gate.ask_gate_presence_minutes():g} pidiendo que le preguntes o dando esa orden'
+            f'{dialog_window()}); ahora no es el caso. Lo demás lo decides tú con las fuentes (F5) o con el '
+            f'panel, eligiendo {settings.DECISION_CRITERION}, lo anotas con `{interruptions.RECORD}` y sigues. Un límite duro '
+            f'va a ask-queue para la tanda final. Antes del final solo '
             f'va a la sesión de preguntas una decisión que el panel votó radical por unanimidad (ask-queue add '
             f'--radical --cost), y la tanda parcial: las preguntas de la cola que bloquean trabajo y nunca se le '
             f'presentaron (`ask-queue list --due`: las que bloquean una orden suya, con --order, y las que llevan '
             f'tiempo bloqueando trabajo real), todas juntas, como un radical, cuando te llegue ASKDUE; el lote de '
-            f'reanudaciones caras le llega solo. Ninguna de las tres para el resto del trabajo ({UNATTENDED_RULE}). Mientras no se '
+            f'reanudaciones caras le llega solo. Ninguna de las tres para el resto del trabajo. Mientras no se '
             f'le presenten, ningún informe dice que algo espera su respuesta. La tanda final se manda una sola vez (F9), cuando todo está integrado (y, donde las '
             f'reglas lo autorizan, desplegado en pre-producción) y cada sesión hija está archivada o, sin autorización para archivarla, aparcada con su '
             f'decisión en ask-queue: la sesión de preguntas la presenta entera como diálogos de preguntas, sin informe '
@@ -60,8 +101,7 @@ def deny_question(owner, local):
                   f'supervisor-lock beat --session {local} --mailbox <id>.' + tail)
         if mailbox:
             reason = f'(La sesión de preguntas {mailbox} guardada en el cerrojo ya no existe o está archivada.) ' + reason
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
+    return _deny(reason)
 
 
 def deny_attached_mailbox(parent):
@@ -70,12 +110,7 @@ def deny_attached_mailbox(parent):
               f'desarrollador en la ventana de esa sesión y no en la tuya. Pásate a nivel superior con la herramienta '
               f'detach_session y session_id "self", y después vuelve a lanzar la misma pregunta. Este aviso sale una sola '
               f'vez: el reintento pasa aunque la app no te deje pasarte a nivel superior.')
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
-
-
-PANEL_SKILL = '~/.claude/skills/panel-de-decision/SKILL.md'
-UNATTENDED_RULE = '~/.claude/rules/desatencion-sin-preguntas.md'   # the one definition of when he is interrupted
+    return _deny(reason)
 
 
 def deny_undeclared():
@@ -87,8 +122,7 @@ def deny_undeclared():
               'pregunta con una línea aparte en su texto: «Mientras tanto: <qué sigue en marcha>» o «Mientras tanto: nada, '
               'porque <por qué todo lo pendiente depende de la respuesta, o que ya está hecho>». Si no contesta o lo '
               'descarta, no se hace lo preguntado, se apunta en ask-queue y el trabajo sigue.')
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
+    return _deny(reason)
 
 
 def deny_unlaunched():
@@ -98,8 +132,7 @@ def deny_unlaunched():
               'run_in_background, otra sesión) y repite la pregunta. Si ya está hecho o todo depende de la respuesta, '
               'dilo: «Mientras tanto: nada, porque …». Si ese trabajo corre donde este control no lo ve, repite la '
               'pregunta tal cual: este aviso sale una vez y el reintento pasa.')
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
+    return _deny(reason)
 
 
 PROJECT_OVERRIDE_FILE = '.claude/toolkit-override/supervision.json'
@@ -148,18 +181,19 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
         excluded += ', push o deploy en este proyecto'
     reason = (
         f'{head} y no quiere '
-        f'ninguna sesión parada esperándole: no le preguntes, ni en un diálogo, ni en la caja de fin de turno, ni en '
-        f'prosa. La regla es {settings.DEPLOY_RULE}. Haz esto: '
+        f'ninguna sesión parada esperándole: la pregunta está admitida y sigue en la cola, pero un diálogo no se abre ahora. '
+        f'Sigue con todo lo que no dependa de ella y, al terminar el turno, puedes dejársela una vez en la caja final, con '
+        f'«[<id>]» en el texto de `ask`. {REASON_TEST}La regla es {settings.DEPLOY_RULE}. Para lo demás: '
         f'1) Decide tú con lo documentado (reglas y CLAUDE.md del proyecto, ~/.claude/rules, el registro de decisiones '
         f'del proyecto) y, si no lo zanja, con el panel de {PANEL_SKILL} (hasta 3 agentes). Elige '
-        f'{settings.DECISION_CRITERION}. Anota la decisión con su fuente en '
-        f'el registro de decisiones del proyecto y continúa. '
+        f'{settings.DECISION_CRITERION}. Anota la decisión con '
+        f'`{interruptions.RECORD}` y continúa. '
         + deploy_sentence(cwd) +
         f'3) Un límite duro no se hace y no para nada: dinero fuera de un presupuesto aprobado, credenciales o cuentas '
         f'nuevas, un dato que solo sabe el desarrollador, borrar trabajo ajeno o datos sin copia, cambiar de familia de modelo, '
         f'envíos reales a terceros, cambios de infraestructura compartida (servidores, DNS){excluded}, reescribir '
-        f'historia. Regístralo para la tanda final con '
-        f'`~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" --why … --blocks …` '
+        f'historia. Regístralo para la tanda final con `~/.claude/scripts/ask-queue add --project "$PWD" --question … '
+        f'--default "No hacerlo" --why … --blocks … --reason authorization --tried … --rule … --says …` '
         f'y sigue con todo lo demás. En --blocks escribe el trabajo que de verdad bloquea («nada» si no bloquea nada) '
         f'y, si bloquea algo que el desarrollador ordenó, añade --order "<sus palabras>": así entra en la tanda '
         f'parcial y no espera al final. '
@@ -168,10 +202,9 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
         f'sesión de preguntas, cuando no queda ninguna spec por implementar, todo está integrado (y, donde las reglas '
         f'lo autorizan, desplegado en pre-producción) y cada sesión hija está archivada o aparcada con su decisión en ask-queue. '
         f'Antes del final solo se adelantan un rumbo radical votado por unanimidad, la tanda parcial de las preguntas '
-        f'que bloquean trabajo (`ask-queue list --due`) y las reanudaciones caras ({UNATTENDED_RULE}). '
-        f'En wrap_up, quita `ask` y `actions` y deja solo el recap.')
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
+        f'que bloquean trabajo (`ask-queue list --due`) y las reanudaciones caras. '
+        f'En wrap_up, sin una pregunta admitida, quita `ask` y `actions` y deja solo el recap.')
+    return _deny(reason)
 
 
 def deny_supervised(lock, minutes):
@@ -180,18 +213,18 @@ def deny_supervised(lock, minutes):
     who = lock.get('title') or lock.get('session_id') or 'la supervisora'
     project = lock.get('project') or 'este proyecto'
     reason = (
-        f'Esta sesión la supervisa «{who}» ({project}), y el desarrollador no está delante: no ha escrito aquí hace menos de '
-        f'{ask_gate.ask_gate_fresh_minutes():g} min ni, en los últimos {minutes:g} min, ha pedido que se le pregunte'
-        f'{ask_gate.dialog_clause()}. Solo se le '
-        f'pregunta en una sesión que esté llevando en persona. Lo demás se le pregunta todo a la vez al final, en la sesión '
+        f'Esta sesión la supervisa «{who}» ({project}): la pregunta está admitida y se queda en la cola, pero aquí no se le '
+        f'enseña. {REASON_TEST}En esta sesión solo va lo que pidió elegir, o su sí a algo que ordenó aquí, y mientras está '
+        f'delante (ahora no consta: no ha escrito aquí hace menos de {ask_gate.ask_gate_fresh_minutes():g} min ni, en los '
+        f'últimos {minutes:g} min, ha pedido que se le pregunte{ask_gate.dialog_clause()}; o la pregunta no es de ese '
+        f'tipo). Lo demás se le pregunta todo a la vez al final, en la sesión '
         f'de preguntas, cuando todo está integrado (y, donde las reglas lo autorizan, desplegado en pre-producción) y cada '
         f'sesión hija está archivada o aparcada con su decisión en ask-queue ({settings.DEPLOY_RULE}). Decide tú con lo documentado '
-        f'o con el panel de {PANEL_SKILL}, eligiendo {settings.DECISION_CRITERION}, y anótala. Si no puedes, deja la duda en '
-        f'decisiones_abiertas de tu informe a la supervisora, con las opciones y la que recomiendas, y sigue con todo '
-        f'lo que no dependa de ella: la supervisora la contesta. Un límite duro (dinero, credenciales, un dato que '
+        f'o con el panel de {PANEL_SKILL}, eligiendo {settings.DECISION_CRITERION}, y anótala con `{interruptions.RECORD}`. Si '
+        f'recomiendas una opción, aplícala y dilo en tu informe; solo si no puedes determinar cuál, deja la duda en '
+        f'decisiones_abiertas de tu informe a la supervisora, y sigue con todo lo que no dependa de ella. Un límite duro (dinero, credenciales, un dato que '
         f'solo sabe el desarrollador, envíos a terceros, borrar trabajo ajeno) no se hace: va a la supervisora o a `ask-queue add` '
         f'para la tanda final, con lo que de verdad bloquea en --blocks; si bloquea algo que el desarrollador ordenó, con '
         f'--order "<sus palabras>", y la supervisora se la presenta antes, en la tanda parcial (`ask-queue list --due`). '
         f'Mientras no se le haya presentado, no digas que algo espera su respuesta. En wrap_up, quita `ask` y `actions` y deja solo el recap.')
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
+    return _deny(reason)

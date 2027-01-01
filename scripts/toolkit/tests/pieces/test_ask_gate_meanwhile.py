@@ -152,7 +152,7 @@ class EvidenceTest(MeanwhileBase):
 
     def test_without_a_transcript_the_claim_stands(self):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-none',
-                   'cwd': self.repo_dir, 'tool_input': dialog(WORK)}
+                   'cwd': self.repo_dir, 'tool_input': self.admit('AskUserQuestion', dialog(WORK))}
         r = self.run_cli('hook', stdin=json.dumps(payload))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, ''), r.stderr)
 

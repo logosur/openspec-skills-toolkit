@@ -492,13 +492,33 @@ class DialogTests(Sandbox):
     PHOTO = [{'header': 'Foto real', 'question': 'Saca tú la foto real y prueba con tu iPhone',
               'options': [{'label': 'Hecho', 'description': 'Ya la he sacado'}, {'label': 'No puedo'}]}]
 
-    def test_a_dialog_that_asks_him_to_test_is_denied_once(self):
+    def test_a_dialog_that_asks_him_to_test_is_denied_as_often_as_it_is_repeated(self):
         mod = self.module()
         sid = self.session(mod)
         out = self.ask(mod, sid, self.PHOTO)
         self.assertTrue(self.denied(out))
         self.assertIn('Foto real', json.loads(out)['hookSpecificOutput']['permissionDecisionReason'])
-        self.assertEqual(self.ask(mod, sid, self.PHOTO), '')
+        self.assertEqual(self.ask(mod, sid, self.PHOTO), out)      # I2: a repeat is no reason (it passed before)
+        self.assertIn('repetirlo igual no lo abre', out)
+
+    def test_a_dialog_whose_item_is_admitted_passes_at_once(self):
+        mod = self.module()
+        queue = self.env['ASK_QUEUE_DIR'] = os.path.join(self.tmp, 'queue')
+        os.makedirs(queue)
+        item = {'id': 'q20270101000000-aaaaaa', 'question': 'q', 'status': 'open'}
+
+        def ask(item_id='q20270101000000-aaaaaa', **more):
+            with open(os.path.join(queue, 'p-x.jsonl'), 'w') as fh:
+                fh.write(json.dumps({**item, **more}) + '\n')
+            with mock.patch.dict(os.environ, {'ASK_QUEUE_DIR': queue,
+                                              'ASK_QUEUE_BIN': str(REPO_ROOT / 'global/scripts/ask-queue')}):
+                return mod.hook_decide(json.dumps({
+                    'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'sess-q-test',
+                    'tool_input': {'questions': self.PHOTO, 'metadata': {'source': f'ask-queue:{item_id}'}}}))
+        self.assertEqual(ask(admitted='authorization'), '')
+        for wrong in ({}, {'admitted': 'authorization', 'status': 'answered'}):
+            self.assertTrue(self.denied(ask(**wrong)), wrong)
+        self.assertTrue(self.denied(ask('q20270101000000-bbbbbb', admitted='authorization')))
 
     def test_a_final_confirmation_passes(self):
         mod = self.module()

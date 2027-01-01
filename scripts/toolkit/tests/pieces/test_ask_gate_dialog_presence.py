@@ -4,6 +4,9 @@ With the option off (the default) nothing changes: a dialog the developer answer
 window only, like a typed message. With it on, a dialog answered inside the window counts as the developer being in
 front of the session, for a free session, a supervised one and the supervisor itself. The hook is driven through
 `supervisor-lock hook` with a throwaway HOME, a transcript written by the test and the roles built from real locks.
+
+Since the change supervision-hierarchy presence decides only where an admitted question is shown (I5), so every question here
+names an item of the queue admitted as `asked`; `test_question_gate.py` has the ones that are not.
 """
 import json
 import os
@@ -15,6 +18,7 @@ from datetime import datetime, timezone
 from scripts.toolkit.tests.pieces.test_supervisor_lock import ENTRY, LOADER, TitlesBase
 
 ASK = 'AskUserQuestion'
+WRAP_UP = 'mcp__ccd_turn__wrap_up'
 
 
 class DialogPresenceBase(TitlesBase):
@@ -25,6 +29,19 @@ class DialogPresenceBase(TitlesBase):
         self.xlog = os.path.join(self.tmp, 'xproject.log')
         self.env.update(ASK_GATE_DIR=self.gate_dir, SUPERVISOR_SESSIONS_DIR=self.cli, ASK_GATE_XPROJECT_LOG=self.xlog)
         self.counter = 0
+
+    # --- the queue ---------------------------------------------------------------------------------------------
+    def stored(self, question='Which one?', admitted='asked', **more):
+        return self.admitted_question(question, admitted, **more)
+
+    def admit(self, tool, tool_input, **more):
+        """The input of a question with every one of its texts standing on an admitted item."""
+        if tool == ASK and 'metadata' not in tool_input:
+            texts = [q.get('question') for q in tool_input.get('questions') or [] if isinstance(q, dict)] or ['Which one?']
+            return {**tool_input, 'metadata': {'source': 'ask-queue:' + ','.join(self.stored(t, **more) for t in texts)}}
+        if tool == WRAP_UP and tool_input.get('ask'):
+            return {**tool_input, 'ask': f'{tool_input["ask"]} [{self.stored(tool_input["ask"], **more)}]'}
+        return tool_input
 
     # --- transcript builders -----------------------------------------------------------------------------------
     @staticmethod
@@ -67,7 +84,8 @@ class DialogPresenceBase(TitlesBase):
     # --- the hook ----------------------------------------------------------------------------------------------
     def ask(self, records, session='cli-free', env=None, tool=ASK, tool_input=None):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'cwd': self.repo_dir,
-                   'transcript_path': self.transcript(records), 'tool_input': tool_input or {'questions': []}}
+                   'transcript_path': self.transcript(records),
+                   'tool_input': self.admit(tool, tool_input or {'questions': []})}
         r = self.run_cli('hook', stdin=json.dumps(payload), env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('Traceback', r.stderr)
@@ -161,8 +179,10 @@ class FreeSessionTest(DialogPresenceBase):
             self.assertIn('ni ha contestado un diálogo en esta sesión hace menos de 15 min', text)
         self.assertIn('no ha escrito en esta sesión en los últimos 20 min', off)   # the old wording is intact
 
-    def test_a_scan_over_budget_counts_as_away(self):
-        self.assertEqual(self.run_with_args(ON).strip(), 'deny')
+    def test_a_scan_over_budget_is_not_proof_of_absence(self):
+        # I11: not knowing whether he is here does not deny an admitted question (it counted as away before)
+        self.assertEqual(self.run_with_args(ON).strip(), 'allowed')
+        self.assertEqual(self.last_decision()[2], 'allow-presence-unknown')
 
     def run_with_args(self, env):
         code = LOADER + '''
@@ -173,12 +193,13 @@ turns.last_human_input = lambda *a: None
 def over(*a):
     raise TimeoutError('over budget')
 turns.last_dialog_answer = over
-payload = {'tool_name': 'AskUserQuestion', 'session_id': 'cli-free', 'transcript_path': sys.argv[2], 'cwd': sys.argv[3]}
+payload = {'tool_name': 'AskUserQuestion', 'session_id': 'cli-free', 'transcript_path': sys.argv[2], 'cwd': sys.argv[3],
+           'tool_input': {'questions': [], 'metadata': {'source': 'ask-queue:' + sys.argv[4]}}}
 out = gate.ask_gate_decide(payload, {})
 print(json.loads(out)['hookSpecificOutput']['permissionDecision'] if out else 'allowed')
 '''
         path = self.transcript(self.dialog(8))
-        r = subprocess.run([sys.executable, '-c', code, ENTRY, path, self.repo_dir], capture_output=True, text=True,
+        r = subprocess.run([sys.executable, '-c', code, ENTRY, path, self.repo_dir, self.stored()], capture_output=True, text=True,
                            env=dict(self.env, **env), timeout=60, cwd=self.tmp)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -246,28 +267,6 @@ class OwnerTest(DialogPresenceBase):
     def test_off_the_supervisor_text_does_not_mention_it(self):
         out = self.ask([self.typed(30)] + self.busy(), session='cli-sup')
         self.assertNotIn('un diálogo que haya contestado', out['permissionDecisionReason'])
-
-
-class StopHookHelperTest(DialogPresenceBase):
-    """`developer_present` (the Stop hook of a supervised session) follows the same window."""
-
-    def present(self, env, mins):
-        code = LOADER + '''
-import sys
-gate = load('supervisor_lock')._module('ask_gate')
-print(gate.developer_present({'transcript_path': sys.argv[2]}, 'cli-x', minutes=5) is not None)
-'''
-        path = self.transcript(self.dialog(mins))
-        r = subprocess.run([sys.executable, '-c', code, ENTRY, path], capture_output=True, text=True,
-                           env=dict(self.env, **env), timeout=60, cwd=self.tmp)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout.strip() == 'True'
-
-    def test_a_dialog_beyond_the_presence_window_counts_only_when_on(self):
-        self.assertFalse(self.present({}, 8))
-        self.assertTrue(self.present(ON, 8))
-        self.assertFalse(self.present(ON, 20))
-        self.assertTrue(self.present({}, 2))   # inside the presence window: input as today
 
 
 class NoLimitTest(DialogPresenceBase):
@@ -340,12 +339,5 @@ class NoLimitTest(DialogPresenceBase):
         self.assertIsNone(self.ask([self.typed(30 * HOURS)] + self.dialog(5 * HOURS) + self.busy()))
         self.assertDenied(self.ask([self.typed(30 * HOURS)] + self.dialog(11 * HOURS) + self.busy()))
 
-    def test_a_scan_over_budget_still_counts_as_away(self):
-        self.assertEqual(FreeSessionTest.run_with_args(self, FOREVER).strip(), 'deny')
-
-
-class NoLimitStopHookTest(StopHookHelperTest):
-    def test_a_dialog_answered_hours_ago_counts_for_the_stop_hook_helper(self):
-        self.assertFalse(self.present({}, 5 * HOURS))
-        self.assertTrue(self.present(FOREVER, 5 * HOURS))
-        self.assertTrue(self.present(FOREVER, 3 * 24 * HOURS))
+    def test_a_scan_over_budget_is_not_known_either(self):
+        self.assertEqual(FreeSessionTest.run_with_args(self, FOREVER).strip(), 'allowed')

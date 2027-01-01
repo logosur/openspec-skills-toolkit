@@ -383,7 +383,7 @@ class ResumeItemTest(Base):
         name = os.path.basename(proj)
         rid = self.add_resume(proj)
         self.run_cli('asked', rid)
-        old = self.add(proj, 'vieja', blocks='la tarea')
+        old = self.add(proj, 'vieja', blocks='la tarea', reason='datum', tried='mirado en las notas y el sitio')
         edit_ts = json.loads(self.run_cli('list', '--json', '--project', proj).stdout)
         path = os.path.join(self.state, [n for n in os.listdir(self.state) if n.endswith('.jsonl')][0])
         with open(path) as fh:
@@ -933,6 +933,10 @@ class BlockingDueTest(Base):
     """`list --due` and the partial batch window: open, not radical, with an order or blocking real work for
     ask_due_after_h hours; one batch per project per ask_partial_batch_window_h unless a due item carries an order."""
 
+    def add(self, project, question='¿Pago el plan?', **extra):
+        """Only an admitted item can be due (supervision-hierarchy, I6)."""
+        return super().add(project, question, **{'reason': 'datum', 'tried': 'mirado en las notas y el sitio', **extra})
+
     def queue_file(self):
         (name,) = [n for n in os.listdir(self.state) if n.endswith('.jsonl')]
         return os.path.join(self.state, name)
@@ -1004,7 +1008,7 @@ class BlockingDueTest(Base):
             self.edit(qid, ts=hours_ago(100))
         self.assertEqual(self.due('--project', proj), {})
 
-    def test_items_without_the_new_field_follow_the_age_rule_and_keep_working(self):
+    def test_items_stored_before_reasons_existed_are_not_due_and_keep_working(self):
         proj = self.mkdir('p')
         self.add(proj, 'nueva')
         old = {'id': 'q-old', 'ts': '2000-01-01T10:00:00+01:00', 'project': os.path.realpath(proj), 'session': '',
@@ -1012,7 +1016,8 @@ class BlockingDueTest(Base):
                'answer': None}
         with open(self.queue_file(), 'a') as fh:
             fh.write(json.dumps(old) + '\n')
-        self.assertEqual(set(self.due('--project', proj)), {'q-old'})
+        self.assertEqual(self.due('--project', proj), {})       # without a reason it is decided again (I6)
+        self.assertIn('never due: q-old', self.due_text('--project', proj))
         self.assertEqual(self.run_cli('pending', 'q-old').stdout.split(), ['q-old', 'open'])
 
     def test_a_blank_order_is_refused_and_writes_nothing(self):
@@ -1228,8 +1233,9 @@ class SubprojectQueueTest(SubprojectBase):
         return sorted(i['question'] for i in json.loads(r.stdout))
 
     def test_due_and_asked_paths_cannot_cross_scopes(self):
-        marketing = self.add(self.marketing, 'marketing order', order='hazlo')
-        web = self.add(self.web, 'web order', order='hazlo ya')
+        datum = {'reason': 'datum', 'tried': 'mirado en las notas y el sitio'}      # only an admitted item can be due (I6)
+        marketing = self.add(self.marketing, 'marketing order', order='hazlo', **datum)
+        web = self.add(self.web, 'web order', order='hazlo ya', **datum)
         self.assertEqual(self.due_ids('--subproject', 'app-web'), ['web order'])
         self.assertEqual(self.due_ids('--subproject', 'marketing'), ['marketing order'])
         self.assertEqual(self.due_ids(), ['marketing order', 'web order'])

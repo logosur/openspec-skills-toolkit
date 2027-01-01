@@ -24,7 +24,9 @@ Hooked events
                             ~/.claude/CLAUDE.md are watched, not only the named ones.
                             Every Stop passes during machine-wide fallback mode (a session-scoped force is ignored).
   PreToolUse AskUserQuestion / mcp__ccd_turn__wrap_up
-                            denies once per content a dialog whose questions hand work back.
+                            denies a dialog whose questions hand work back, unless every one of them names an item that
+                            `ask-queue` admitted for him: repeating it does not open it. A recap without a question is
+                            denied once per text.
 
 State: $HANDOFF_GUARD_HOME or ~/.claude/state/handoff-guard/ (decisions.log, errors.log, seen/<session>.json).
 Kill switch: <home>/disabled exists, or HANDOFF_GUARD=off.
@@ -40,6 +42,8 @@ Env for tests: HANDOFF_GUARD_HOME, HANDOFF_GUARD_RULES_DIR, HANDOFF_GUARD_APP_GL
 """
 import glob
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -534,8 +538,8 @@ def reason_stop(hits):
     return (f'Tu mensaje final parece devolverle trabajo al desarrollador o dejarte esperándole: {quote_hits(hits)}. '
             f'{policy}{extra} Si de verdad es un límite duro de esa '
             f'regla ({limits}), no lo hagas: regístralo con '
-            f'~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" y sigue con lo '
-            f'demás. Si en realidad tu texto no le devolvía trabajo (una cita, la explicación de una regla), '
+            f'~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" --reason authorization …, '
+            f'aplica ese valor por defecto y sigue con lo demás sin esperar la respuesta. Si en realidad tu texto no le devolvía trabajo (una cita, la explicación de una regla), '
             f'termina igual: no te volveré a parar por este mismo texto.')
 
 
@@ -547,16 +551,19 @@ def reason_rules(changed):
             f'la contradice; si es así, corrígelo antes de terminar. No volveré a pararte hasta el siguiente cambio.')
 
 
-def reason_ask(bad, wrap=False):
+def reason_ask(bad, wrap=False, recap=False):
     items = '; '.join(f'«{label}»: {quote_hits(hits)}' for label, hits in bad[:5])
     what = 'el cierre de turno' if wrap else 'el diálogo'
     return (f'En {what} sobran preguntas que no deben llegar al desarrollador: {items}. Nada que una sesión pueda '
             f'hacer o comprobar ella misma va a un diálogo ({CONFIG["ask_examples"]}), y tampoco el mensaje de un '
             f'commit: lo escribe la sesión. '
             f'Quita esas preguntas, haz tú ese trabajo o devuélveselo a la supervisora, y abre el diálogo solo con '
-            f'el resto. Si de verdad es un límite duro de {deploy_rule_path()}, regístralo '
-            f'con ~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo". Si fue un '
-            f'falso positivo, repite el mismo diálogo tal cual: pasará.')
+            f'el resto. Si de verdad es un límite duro de {deploy_rule_path()}, o algo que solo puede hacer él, regístralo '
+            f'con ~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" --reason …, aplica ese '
+            f'valor por defecto y sigue. ' + (
+                'Si tu resumen no le devolvía trabajo, termina igual: no te volveré a parar por este mismo texto.' if recap else
+                'Solo se abre si nombra su pregunta admitida («ask-queue:<id>» en metadata.source, o «[<id>]» en `ask`): '
+                'repetirlo igual no lo abre.'))
 
 
 def deny_json(reason):
@@ -736,6 +743,25 @@ def question_texts(tool_input):
     return out
 
 
+def admitted(payload):
+    """True when a dialog or a closing card names items of the queue and every one of them is open and was admitted with its
+    proof: what he was asked for is then his, whatever its words sound like. Any doubt is False."""
+    try:
+        from supervisor import interruptions    # scripts/lib: the config loader put it on the path
+        ids = interruptions.named_ids(payload)
+        if not ids:
+            return False
+        path = os.path.expanduser(os.environ.get('ASK_QUEUE_BIN') or '~/.claude/scripts/ask-queue')
+        loader = importlib.machinery.SourceFileLoader('ask_queue_of_handoff_guard', path)
+        queue = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(queue)
+        items = queue.items_for_gate(ids)
+        return all(queue.is_admitted(items.get(i) or {}) and items[i].get('status') in ('open', 'asked') for i in ids)
+    except Exception:
+        log_error('admitted')
+        return False
+
+
 def on_pre_tool(payload):
     tool = payload.get('tool_name')
     tool_input = payload.get('tool_input') if isinstance(payload.get('tool_input'), dict) else {}
@@ -747,27 +773,33 @@ def on_pre_tool(payload):
             hits = find_matches(text, 'ask')
             if hits:
                 bad.append((label, hits))
-        key, wrap, hashed = 'ask_hashes', False, json.dumps([t for _l, t in items], ensure_ascii=False)
+        wrap = False
     elif tool == 'mcp__ccd_turn__wrap_up':
         text = '\n\n'.join(str(tool_input.get(k) or '') for k in ('recap', 'ask'))
         hits = find_matches(text, 'stop')
         bad = [('recap', hits)] if hits else []
-        key, wrap, hashed = 'wrap_hashes', True, text
+        wrap = True
     else:
         return ''
     if not bad:
         return ''
+    if admitted(payload):
+        log_decision(session, 'PreToolUse', 'allow-admitted', tool or '')
+        return ''
+    if not wrap or str(tool_input.get('ask') or '').strip() or tool_input.get('actions'):
+        log_decision(session, 'PreToolUse', 'deny', '; '.join(label for label, _h in bad))
+        return deny_json(reason_ask(bad, wrap))     # a question: as often as it is repeated
     seen = load_seen(session)
-    digest = short_hash(hashed)
-    hashes = seen.setdefault(key, [])
+    digest = short_hash(text)
+    hashes = seen.setdefault('wrap_hashes', [])
     if digest in hashes:
         log_decision(session, 'PreToolUse', 'allow-repeat', tool or '')
-        return ''  # same content a second time: let it through
+        return ''  # a recap without a question, a second time: let it through
     hashes.append(digest)
     del hashes[:-MAX_HASHES]
     save_seen(session or 'nosession', seen)
     log_decision(session, 'PreToolUse', 'deny', '; '.join(label for label, _h in bad))
-    return deny_json(reason_ask(bad, wrap))
+    return deny_json(reason_ask(bad, wrap, recap=True))
 
 
 def hook_decide(raw):
@@ -1039,7 +1071,7 @@ def cmd_self_test():
         out = ask(s, q_photo)
         check('ask: asking him to take a real photo and test on his iPhone is denied, naming the question',
               denied(out) and 'Foto real' in json.loads(out)['hookSpecificOutput']['permissionDecisionReason'])
-        check('ask: the identical retry passes', ask(s, q_photo) == '')
+        check('ask: the identical retry is denied again', denied(ask(s, q_photo)))
         s = sid()
         start(s)
         check('ask: «¿Quieres modificar algo más?» passes',
