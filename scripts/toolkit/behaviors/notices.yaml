@@ -34,10 +34,18 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_store.py::Merge::test_repetition_counts_and_keeps_the_marks
   - scripts/toolkit/tests/pieces/test_notice_store.py::Merge::test_repeating_news_does_not_extend_its_life
   - scripts/toolkit/tests/pieces/test_notice_store.py::Files::test_simultaneous_senders_lose_nothing
+  - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_one_that_repeats_takes_its_own_place
+  - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_it_never_takes_the_place_of_another_one
+  - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_two_at_once_are_one
+  - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_a_number_that_cannot_be_is_forgotten
 - id: NC-OVER
   statement: What is over is not shown, and leaves the screen if it was there; without a clear answer it stays.
   since: d687c079 2027-01-01
   tests:
+  - scripts/toolkit/tests/pieces/test_resume_approval_batch.py::BatchTests::test_a_session_that_was_archived_is_not_asked_about
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_that_is_back_leaves_it_also_when_the_others_get_more_time
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_an_audit_that_tells_nothing_new_still_puts_right_what_was_said
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_what_nobody_looks_at_any_more_leaves_it
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_over_before_showing_sends_nothing
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_over_while_on_screen_goes_within_the_recheck_time
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_no_clear_answer_keeps_it
@@ -141,6 +149,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_no_usage_ends_by_itself_and_asks_for_nothing
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_last_resort_is_a_decision_that_ends_with_the_switch
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_differences_wait_for_him_until_an_audit_finds_none
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_it_waits_for_him_only_while_there_is_a_step_for_him
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_notice_of_the_differences_has_all_that_still_holds_and_nothing_else
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_the_last_resort_told_of_is_told_again_when_its_notice_is_over
   - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_that_the_quota_holds_after_somebody_took_the_switch_is_told_soon
