@@ -8,6 +8,7 @@ module holds the decisions that replace that rule, with no process, no file and 
 
   - `settings(raw)`: the configuration keys of the change, with their defaults and fallbacks;
   - `reserved(t, now, s)`: a ticket nobody may pass (it waited `reserve_after_min`, or it carries the developer's priority);
+  - `may_enter_partly(t, now, s)`: may a first waiter end up entering with fewer slots than its weight?
   - `passable(a, w, now, s, can_start, pool_size)`: may the later ticket `w` go ahead of the earlier ticket `a`?
   - `may_probe(w, ahead, now, s, can_start, pool_size)`: may `w` look at the slots, given every ticket ahead of it?
   - `defer_full_pool(head, behind, now, s, can_start, pool_size, ahead)`: must a full-pool head that could start let a
@@ -47,6 +48,7 @@ DEFAULTS = {
     'short_ban_h': (24, 'num'),
     'pass_after_min': (10, 'num'),
     'reserve_after_min': (45, 'num'),
+    'reserved_partial_after_min': (10, 'num'),
     'full_pool_hold_max_min': (30, 'num'),
     'need_memory_max_wait_min': (30, 'num'),
     'keep_turn_window_min': (60, 'num'),
@@ -63,6 +65,7 @@ class Settings:
     short_ban_h: float = 24
     pass_after_min: float = 10
     reserve_after_min: float = 45
+    reserved_partial_after_min: float = 10
     full_pool_hold_max_min: float = 30
     need_memory_max_wait_min: float = 30
     keep_turn_window_min: float = 60
@@ -78,6 +81,10 @@ class Settings:
     @property
     def reserve_after_s(self):
         return self.reserve_after_min * 60.0
+
+    @property
+    def reserved_partial_after_s(self):
+        return self.reserved_partial_after_min * 60.0
 
     @property
     def full_pool_hold_max_s(self):
@@ -155,6 +162,12 @@ def reserved(t, now, s):
     return s.reserve_after_s > 0 and waited(t, now) >= s.reserve_after_s
 
 
+def may_enter_partly(t, now, s):
+    """May the first waiter `t` enter with the slots there are, once it has seen some of them free, but fewer than its weight,
+    for `reserved_partial_after_min`? Only a reserved one: nobody passes it, so what it does not use stays empty."""
+    return s.reserved_partial_after_s > 0 and t.pool == CPU and t.weight >= 2 and reserved(t, now, s)
+
+
 def passable(a, w, now, s, can_start, pool_size=None):
     """May the later ticket `w` go ahead of the earlier ticket `a`? Only in the cpu pool, only when `pass_after_min` is on
     and `w` has waited that long, never past a reserved ticket, and only when `a` cannot start now (its weight, its
@@ -201,7 +214,7 @@ class JobResult:
     start: float
     end: float
     overstay: bool = False    # stopped at `short_max_s` in the short lane
-    demoted: bool = False     # a full-pool job that gave back all slots but one
+    demoted: bool = False     # a full-pool job that gave back all slots but one, or a job that entered with fewer than its weight
 
     @property
     def wait(self):
@@ -223,7 +236,7 @@ def non_ml_median_wait(results):
 
 class _Job:
     __slots__ = ('index', 'arrival', 'run', 'weight', 'kind', 'short', 'project', 'key', 'ticket', 'lane', 'start',
-                 'end', 'held', 'overstay', 'demoted', 'running')
+                 'end', 'held', 'overstay', 'demoted', 'running', 'partly_since')
 
     def __init__(self, index, item, cpu_slots):
         self.index = index
@@ -236,7 +249,7 @@ class _Job:
         self.key = item.get('key') or f'{self.project}:{self.kind}:{index}'
         self.ticket = Ticket(ts=self.arrival, weight=self.weight, pool=CPU, repo=self.project, short=self.short)
         self.lane = CPU
-        self.start = self.end = None
+        self.start = self.end = self.partly_since = None
         self.held = 0
         self.overstay = self.demoted = self.running = False
 
@@ -247,7 +260,8 @@ def simulate(trace, policy, s, cpu_slots=2):
 
     `policy` is `'old'` (strict head-of-line on `cpu_slots` slots, no short lane, no limit, no demotion) or `'new'` (the
     settings `s`: bounded pass-by with reservation, the short lane with its limit, ban and one slot per repository, and
-    the demotion of a full-pool job that holds the pool while somebody waits). It uses the functions of this module for
+    the demotion of a full-pool job that holds the pool while somebody waits, the entry of a reserved first one with fewer slots
+    than its weight). It uses the functions of this module for
     every decision. Memory and pressure admission are not simulated: `can_start` is only «the weight fits the free
     slots». `short_max_s` 0 means no limit."""
     if policy not in ('old', 'new'):
@@ -277,14 +291,23 @@ def simulate(trace, policy, s, cpu_slots=2):
             short_running[job.index] = job.project
         else:
             job.end = now + job.run
-            job.held = job.weight
-            state['free'] -= job.weight
-            if new and job.weight == cpu_slots >= 2 and s.full_pool_hold_max_s > 0:
+            job.held = min(job.weight, state['free'])
+            job.demoted = job.held < job.weight
+            state['free'] -= job.held
+            if new and job.held == cpu_slots >= 2 and s.full_pool_hold_max_s > 0:
                 push(now + s.full_pool_hold_max_s, 'demote', job)
         push(job.end, 'end', job)
 
     def can_start(ticket):
         return ticket.weight <= state['free']
+
+    def enters_partly(job):
+        if state['free'] < 1 or not may_enter_partly(job.ticket, now, s):
+            job.partly_since = None
+        elif job.partly_since is None:
+            job.partly_since = now
+            push(now + s.reserved_partial_after_s, 'wake')
+        return job.partly_since is not None and now >= job.partly_since + s.reserved_partial_after_s
 
     def dispatch_cpu():
         progress = True
@@ -297,7 +320,7 @@ def simulate(trace, policy, s, cpu_slots=2):
                 ahead = tickets[:i]
                 if new and not may_probe(job.ticket, ahead, now, s, can_start, cpu_slots):
                     continue
-                if not can_start(job.ticket):
+                if not can_start(job.ticket) and not (new and i == 0 and enters_partly(job)):
                     if new:
                         continue
                     break

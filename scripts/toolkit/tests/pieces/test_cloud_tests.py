@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
             GIT_CONFIG_GLOBAL=gitconfig, GIT_CONFIG_SYSTEM=os.devnull,
             CLOUD_TESTS_STATE=self.state, CLOUD_TESTS_CLAUDE=claude, CLOUD_TESTS_LIMIT='none',
             CLOUD_TESTS_API='http://127.0.0.1:9', CLOUD_TESTS_CREDENTIALS=os.path.join(self.tmp, 'no-login.json'),
-            CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1', CLOUD_TESTS_PUMP_LAUNCHER='popen',
+            CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1', CLOUD_TESTS_PUMP_LAUNCHER='popen', CLOUD_TESTS_RUNNERS_MAX='1',
             CLOUD_TESTS_ACCOUNT_SWITCH=os.path.join(self.tmp, 'no-account-switch'),
             HEAVY_JOB_BIN=HEAVY_JOB, HEAVY_JOB_DIR=self.mkdir('hj'), HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='1',
             HEAVY_JOB_SCAN='0', HEAVY_JOB_SETTLE='0', HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_POLL='0.2',
@@ -165,7 +165,7 @@ class TestConfig(Base):
         self.assertEqual((m.EXCLUDED_NAMES, m.EXCLUDED_OWNERS), (set(), set()))
         with open(REPO_ROOT / 'global/config/cloud-tests.json') as f:
             self.assertEqual(json.load(f), {'excluded_names': [], 'excluded_owners': [], 'excluded_paths': [],
-                                            'stale_deadline_h': 3,
+                                            'stale_deadline_h': 3, 'runners_max': 3, 'outdated_after_min': 30, 'here': 'auto',
                                             'runner_session_title': 'Tests en la nube de {project}'})
 
     def test_configured_names_and_owners_are_excluded_case_blind(self):
@@ -518,9 +518,9 @@ class TestPumpRevival(Base):
         return self.seed({
             'S': self.entry('S', 'sent', created=now - 80000, queued_at=now - 80000, session='session_OLD',
                             dispatched=now - 79000, deadline=now - overdue),
-            'Q1': self.entry('Q1', 'queued', created=now - 900, queued_at=now - 900),
-            'Q2': self.entry('Q2', 'queued', created=now - 600, queued_at=now - 600),
-            'OLD': self.entry('OLD', 'queued', created=now - 79000, queued_at=now - 79000)}, runner)
+            'Q1': self.entry('Q1', 'queued', suite='unit', created=now - 900, queued_at=now - 900),
+            'Q2': self.entry('Q2', 'queued', suite='lint', created=now - 600, queued_at=now - 600),
+            'OLD': self.entry('OLD', 'queued', suite='slow', created=now - 79000, queued_at=now - 79000)}, runner)
 
     def test_the_ledger_records_where_a_pump_can_be_started_from(self):
         self.seed({})

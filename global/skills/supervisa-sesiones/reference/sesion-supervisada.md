@@ -65,7 +65,8 @@ Hasta que los dos primeros estén en disco, un hook retiene los cambios del prod
 - **Informas a la supervisora** al terminar o al bloquearte: qué quedó hecho, cómo se comprobó y qué falta. No atribuyes
   al desarrollador lo que decide ella.
 - Lo que se ve en la sesión va en el idioma del desarrollador, y ningún turno acaba devolviéndole el trabajo.
-- Las suites que el proyecto declara van por `cloud-tests`, y lo pesado, con `heavy-job`, si están instalados. Toda espera
+- Las suites que el proyecto declara van por `cloud-tests`, y lo pesado, con `heavy-job`, si están instalados. Si la
+  petición contesta `HERE`, la suite corre en tu checkout: no lo cambias hasta que acabe (`wait`, como siempre). Toda espera
   lleva límite, y revisas tus tareas en segundo plano cada 15 min (`supervisor-lock review`).
 
 ## Sesiones auxiliares de la supervisión

@@ -759,7 +759,7 @@ def classify(wait, pid, env):
         for run in wait['runs']:
             state = env.run_state(run, cwd)
             if state in ('done', 'mismatch', 'expired', 'local'):
-                return 'JOB_DONE', f'la ejecución en la nube {run} ya terminó ({state})'
+                return 'JOB_DONE', f'la ejecución {run} de cloud-tests ya terminó ({state})'
     if mature and not env.spent():
         for raw in wait['pids']:
             if raw.isdigit() and not snap.alive(int(raw)):
@@ -834,7 +834,7 @@ def unbounded_live_target(wait, states, env, cwd):
             for run in part['runs']:
                 state = 'sent' if env.spent() else env.run_state(run, cwd)
                 if state in ('queued', 'sent', 'superseded'):
-                    here = f'la ejecución en la nube {run}, que sigue en curso'
+                    here = f'la ejecución {run} de cloud-tests, que sigue en curso'
         if not here:
             return ''
         found = found or here

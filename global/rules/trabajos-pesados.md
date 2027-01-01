@@ -44,6 +44,13 @@ que el equipo se queda sin memoria.
   («resto», 3 por defecto), que no esperan detrás de una suite. Decide el comando, no `--kind`. Un script va al resto
   solo con `--kind install|typecheck|lint|light`, y usarlo para un script que compila o corre tests es esquivar el
   semáforo.
+- **Un trabajo que casi no usa el procesador deja su sitio (apagado por defecto):** con `quiet_extra_slots` por encima de
+  0, compilar y tests tienen esos sitios de más, y no cuenta el trabajo que en el último minuto usó y pidió (lo que usó
+  más lo que esperó turno de procesador) menos de `quiet_job_max_cores` (0,5) hilos. El que no se puede medir cuenta
+  (sin cgroup propio, ninguno se puede); lo que no se ve desde fuera es lo que hace por él un servicio que ya estaba en
+  marcha o un contenedor lanzado por la API, sin cliente, y con varios procesos cortos a la vez la espera leída puede
+  quedarse corta. Lo demás (memoria, disco, E/S, CPU y turno) sigue igual, y si vuelve a trabajar, o se baja el ajuste, no se
+  para a nadie: espera el siguiente.
 - `tsc`, eslint, ruff y similares son ligeros: no hace falta envolverlos. phpstan y psalm no, porque usan todos los
   núcleos.
 - Si hay que esperar, se lanza en segundo plano y mientras se hace trabajo ligero. Existen `--max-wait N`, `--no-wait`
@@ -57,6 +64,8 @@ que el equipo se queda sin memoria.
 - **Cancelar y volver a pedir no pierde el turno:** un trabajo que sale de la cola sin arrancar (Ctrl-C, `stop`,
   `--max-wait`) y se vuelve a pedir igual (mismo repositorio y mismo comando; la etiqueta no cuenta) en 60 min recupera
   su sitio. En compilar y tests, quien lleva 10 min esperando adelanta al que no puede arrancar, salvo al que lleva 45.
+  Ese, si pide 2 huecos o más y lleva 10 min viendo alguno libre pero no todos, entra con los que hay
+  (`reserved_partial_after_min`; un `hold`, no).
 - **Qué hizo la cola:** `heavy-job report` (esperas, duraciones, quién ocupa los huecos, cancelados, turnos y memoria;
   solo lectura).
 - **Desacoplado:** `heavy-job run --detach …` devuelve un id al momento y el trabajo espera y corre fuera de la sesión
@@ -123,22 +132,40 @@ que el equipo se queda sin memoria.
   turno. Sin lectura no se bloquea (`status` dice «sin lectura»). `heavy-job samples` y `heavy-job report` (`waits`,
   `io_escapes`, `disk_timeouts`) dan los datos para calibrar los límites.
 - **CPU saturada (apagada por defecto):** con `admission_cpu_some_max_pct` (PSI `some` avg60 de `/proc/pressure/cpu`),
-  compilar y tests esperan mientras la CPU pasa del límite. A los `admission_cpu_escape_after_min` (20) entra uno si no
-  corre ningún otro (`cpu_escape` en el registro). El carril corto y el resto no esperan por ella.
+  compilar y tests esperan mientras la CPU pasa del límite. A los `admission_cpu_escape_after_min` (20) entra uno si
+  los trabajos en marcha usan entre todos menos del `admission_cpu_escape_jobs_max_pct` (25 %) de la máquina: entonces la
+  carga no es suya y esperarlos no la baja (`cpu_escape` en el registro; 0: solo si no corre ninguno). El que no se puede
+  medir cuenta como ocupado. El carril corto y el resto no esperan por ella. Las dos salidas de emergencia son para quien
+  espera en la cola: un intento con `--no-wait` no entra por ellas.
 - **Un solo escaneo para todos:** los que esperan comparten el escaneo de procesos durante `scan_share_s` (15 s; 0:
   apagado); el que va a empezar siempre vuelve a mirar.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
   marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los
   de su unidad de systemd. Un daemon que un build deja «para el siguiente» muere con él.
-- `heavy-job status` dice quién ocupa cada hueco, la cola, la memoria y los HUÉRFANOS: workers de un runner muerto y
-  procesos de un trabajo ya terminado, con el `kill <PID>` que los para. Un huérfano que gasta memoria o CPU ocupa
-  hueco hasta que se para. Quien mata un runner comprueba con `heavy-job scan` que no deja nada suyo vivo.
+- `heavy-job status` dice quién ocupa cada hueco, la cola, qué regla frena al primero (con su medida y su límite),
+  cuántos hilos usa y pide cada trabajo que cuenta cuando no hay sitio para él, la memoria y los HUÉRFANOS: workers de
+  un runner muerto y procesos de un trabajo ya terminado, con el `kill <PID>` que los para. Un huérfano que gasta
+  memoria o CPU ocupa hueco hasta que se para. Quien mata un runner comprueba con `heavy-job scan` que no deja nada suyo
+  vivo.
 - **Antes de un paso local que necesita memoria:** `heavy-job memory --need <% de la RAM>`; con WAIT, el procedimiento
   de espera y auditoría de `heavy-job memory --help` (encargo: `--brief --need <%>`).
 - **Tests en la nube:** en un proyecto con `.claude/cloud-tests.json`, las suites que declara se piden con
   `~/.claude/scripts/cloud-tests request --suite <suite>` y se esperan con `cloud-tests wait <run>` en segundo plano.
-  Las dos cosas son ligeras, porque la suite no corre en esta máquina.
+  Las dos cosas son ligeras: `request` no se envuelve con `heavy-job`, tampoco cuando la suite acaba corriendo aquí.
+- **Si la nube la dejaría en cola y aquí hay hueco, la suite empieza aquí en el momento.** La nube corre hasta
+  `runners_max` (3) suites de cada proyecto a la vez, cada una en su sesión. Con `here` en la receta (la orden local de la
+  suite; en `affected`, `true`), la misma petición mira esta máquina: si `heavy-job` la admite ya, contesta `HERE` y corre
+  en tu checkout; si no, `QUEUED` con el motivo (`not_here=…`), y cada minuto se vuelven a mirar los dos sitios. Nadie
+  elige el sitio a mano ni lanza una copia local: se pide y se espera igual.
+  - Mientras corre aquí no se toca ese checkout: si se escribe en un fichero de su código, no hay resultado y la suite vuelve a
+    la cola de la nube.
+  - Un rojo de aquí se mira como cualquier otro, pero no se reutiliza: la siguiente petición va a la nube. Lo que exige un
+    resultado de la nube (compilar una app, publicar) lo pide con `request --cloud`.
+  - Una petición que lleva `outdated_after_min` (30) en cola, sin nadie que la espere y con un commit que ya no es el de
+    ninguna rama, caduca (`EXPIRED … reason=outdated`): no se corre en local, se pide la del commit de ahora.
+  - Una suite del proyecto sin `here` que podría correr aquí es trabajo pendiente de su receta: `cloud-tests check` las lista.
+    Lo decide cada máquina con la clave `here` de la pieza `cloud-tests` (`auto`: solo donde caben dos trabajos a la vez).
 - **Solo los tests afectados (2026-12-11, «solo hay que correr las que estén afectadas por el cambio, no todas»):**
   si la receta declara `affected`, la comprobación normal de un cambio es `cloud-tests request --affected` (lo que se
   correrá lo dice antes `cloud-tests affected`). Un verde de esos tests no vale como verde de la suite completa. La
@@ -147,10 +174,10 @@ que el equipo se queda sin memoria.
   motivo escrito: `--suite full --why "<motivo>"`; sin él se redirige a los afectados (`REDIRECTED`). En local,
   `heavy-job` la rechaza con 79 sobre un cambio acotado salvo `CLOUD_TESTS_FULL_WHY='<motivo>' heavy-job run …`, y un
   79 no se reintenta igual: se piden los afectados o se escribe el motivo. Se vuelve a `heavy-job` si contesta `LOCAL`,
-  `LAUNCH_FAILED`, `EXPIRED` o `MISMATCH`, y el resultado local se anota con `record-local`. `QUEUED` es esperar turno,
-  y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local. Mientras la misma suite corre en la nube
-  para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un 76 no se reintenta, se
-  espera ese run.
+  `LAUNCH_FAILED`, `EXPIRED` (menos `outdated`) o `MISMATCH`, y el resultado local se anota con `record-local`. `QUEUED` es
+  esperar turno (ya se ha mirado si cabía aquí), y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local.
+  Mientras la misma suite corre o espera turno en `cloud-tests` para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un
+  76 no se reintenta, se espera ese run.
 - **Un run en verde de la nube es la evidencia:** para el mismo commit se cita (`cloud-tests result <run>`, y por test
   `result <run> --tests --grep <patrón>`) en lugar de repetir la suite en local. Ningún encargo prohíbe `cloud-tests` a
   una sesión o a un subagente.

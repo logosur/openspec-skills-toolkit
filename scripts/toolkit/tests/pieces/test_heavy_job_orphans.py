@@ -345,7 +345,8 @@ class AppLeftoverScanTest(OrphanTestCase):
             self.put(f'cg/{rel}/memory.stat', 'anon 1073741824\nfile 0\n')
         self.fake_process(4242, self.LIVE, start=9000)
         self.env.update(HEAVY_JOB_CGROUP_ROOT=os.path.join(self.home, 'cg'),
-                        HEAVY_JOB_PROC_ROOT=os.path.join(self.home, 'proc'), HEAVY_JOB_SCAN='1')
+                        HEAVY_JOB_PROC_ROOT=os.path.join(self.home, 'proc'), HEAVY_JOB_SCAN='1',
+                        HEAVY_JOB_SCAN_SCOPE=self.marker)   # a heavy job of the real machine would take the slot
         if not leftover:
             return None
         sleeper = subprocess.Popen(['/bin/bash', '-c', f'exec -a {self.marker} /bin/sleep 300'], env=self.env)

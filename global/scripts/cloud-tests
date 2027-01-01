@@ -8,14 +8,15 @@ Supervisors send the test suites to cloud sessions, unattended, so the machine's
 project keeps its cloud setup in the repository so a new cloud session starts fast; no redundant test sessions or runs.
 
 How it works (all from Bash, so it also works in a supervisor's automated tick, where the app refuses start_session):
-  * One runner per project: a cloud session created with `claude --cloud` (through a pseudo-terminal, the CLI needs a
-    TTY). Requests reach it as follow-ups (`claude -p <msg> --cloud <session>`), ONE AT A TIME: the queue lives in the
-    ledger (state `queued`), not in the runner. Whoever calls request, poll, wait or pump (under the ledger lock) sends
-    the oldest queued run when the runner is free (`dispatch`), so a queued run can be superseded or expired, and a
-    silent runner is noticed: a dispatched run past its deadline marks the runner dead, goes back to the head of the
-    queue once and a fresh runner is launched; the second time it expires. If the launch fails, the head run expires
-    (`launch_failed`) and no launch is tried again for LAUNCH_BACKOFF_S. The deadline counts from the dispatch, not from
-    the request. A queued run never sent within QUEUE_MAX_S expires. A sent run found more than STALE_DEADLINE_S past
+  * Up to `runners_max` runners per project: cloud sessions created with `claude --cloud` (through a pseudo-terminal, the
+    CLI needs a TTY). Requests reach them as follow-ups (`claude -p <msg> --cloud <session>`), each runner ONE AT A TIME: the
+    queue lives in the ledger (state `queued`), not in a runner. Whoever calls request, poll, wait or pump (under the ledger
+    lock) sends the oldest queued run to a free runner, or to a new one while there are fewer (`dispatch`), so a queued run
+    can be superseded or expired, and a silent runner is noticed: a dispatched run past its deadline marks its runner dead,
+    goes back to the head of the queue once and another runner takes it; the second time it expires. If the launch fails,
+    the run waits for a runner that is working; with none, the head run expires (`launch_failed`). No launch is tried again
+    for LAUNCH_BACKOFF_S. The deadline counts from the dispatch, not from the request. A queued run never sent within
+    QUEUE_MAX_S expires. A sent run found more than STALE_DEADLINE_S past
     its deadline (config `stale_deadline_h`, 3 h by default) expires at once (its requester is long gone) instead of
     going back to the queue; with `stale_deadline_h` set to `no-limit` it goes back once like any other missed deadline.
   * A runner remembers the brief version and the digest of the runner kit it was launched with (`brief_version`,
@@ -25,7 +26,9 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
     with hooks that record every test (a pytest plugin by entry point, a jest preload, else JUnit files) and writes
     runs/<run>.tests.tsv; no environment has to survive between the runner's own tool calls.
   * A newer request for the same suite and branch supersedes the older runs still queued (SUPERSEDED); `wait` follows
-    the chain to the successor. Runs already sent cannot be cancelled.
+    the chain to the successor. Runs already sent cannot be cancelled, but one that comes back to the queue gives way to
+    a newer request too. A run that came back, or has waited `outdated_after_min`, is not sent when no branch has its
+    commit any more and no `wait` waits for it: it expires (`outdated`). Without an answer from the remote it stays.
   * `pump` (hidden, spawned detached by request while runs are queued or sent) keeps polling so the queue moves with
     nobody waiting; one per project (flock), it stops when nothing is queued or sent. A pump is a plain process: a
     reboot, a closed session or a failed restart kills it and nothing else calls poll (2026-12-03: a project sat 22 h
@@ -61,6 +64,22 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
       - when a run is SENT, WAITed for or REUSEd green, and on every poll of `wait`, the same local jobs that were
         already running or queued in heavy-job are stopped: the wrapper's whole process tree and, for `ddev exec` /
         `docker exec`, the matching exec in the container. The wrapper prints why and exits 76.
+
+A suite the cloud would leave waiting (2027-01-01): the cloud runs a few suites of a project at once, and the account has its
+limit, so a request could wait for an hour while this machine had free slots. A suite whose recipe says how it runs on a
+developer's machine starts here when the cloud does not take it at once and `heavy-job` admits it at once; if not, it
+waits in the cloud queue as always, and every pass of the pump (a minute) looks again at both places. The cloud goes first.
+  {"suites": {"unit": {"command": "<in the cloud>", "local_commands": ["make test"], "here": "make test"}},
+   "affected": {..., "here": true}}
+  * `here` is one of the commands the recipe already declares for the suite, or {"command", "timeout_min", "need_memory" (% of the
+    RAM)}. `affected.here` runs the selected steps, without `setup`; what a step leaves in the background ends with it. Without
+    `here` nothing changes. A command that builds an app, calls Gradle, starts an emulator or renders video never runs here.
+  * It is the same run: `wait`, `poll`, `result` and the dedup work as for any other, its result says `source=local` and
+    `where: here`, and `result` names its log. It runs in the checkout of who asked, which must have exactly the requested code
+    before the first command and after the last, with no tracked file written in between; otherwise there is no result and the
+    run goes back to the queue, for the cloud.
+  * A red from here is told at once and never reused: the next request of the same code goes to the cloud. A green one is
+    reused like a `record-local`. Neither is a proof for what asks for a cloud result (`request --cloud` always gets one).
 
 Only the affected tests (2026-12-11, his order «solo hay que correr las que estén afectadas por el cambio, no todas»):
 a recipe may declare an `affected` section that maps changed files to the tests they reach. `affected` prints the
@@ -104,17 +123,20 @@ GitHub Actions workflow, only to publish a version. Builds never run on this mac
 exit 77) and are unsigned or debug: signing stays local, on the downloaded file.
 
 Commands (run inside the project's checkout or a worktree of it, or pass --repo):
-  check                         ELIGIBLE <owner/name> (exit 0) or LOCAL <reason> (exit 3)
+  check                         ELIGIBLE <owner/name> (exit 0) or LOCAL <reason> (exit 3); then HERE mode=... with=<suites that
+                                can also run on this machine> without=<the others>
   affected [--base REF] [--ref REF | --worktree] [--json]
                                 the tests the change reaches: AFFECTED tests=N steps=N files=N base=B@sha, or FULL
                                 suite=S why="..."; then FILE / TEST / RUN lines (exit 0); LOCAL (3) outside a repository
-  request --affected [--base REF] [--ref BR] [--skip-preflight]
-  request --suite S [--why TEXT] [--ref BR] [--skip-preflight]
+  request --affected [--base REF] [--ref BR] [--skip-preflight] [--cloud]
+  request --suite S [--why TEXT] [--ref BR] [--skip-preflight] [--cloud]
                                 with --affected, or --suite <full suite> in a project with an `affected` map, first an
                                 AFFECTED, REDIRECTED, FULL_NEEDED or FULL_ALLOWED line; then
-                                SENT|QUEUED|WAIT|REUSE <run> ... (exit 0); LOCAL (3); NOT_PUSHED (4); LAUNCH_FAILED (5);
+                                SENT|HERE|QUEUED|WAIT|REUSE <run> ... (exit 0); LOCAL (3); NOT_PUSHED (4); LAUNCH_FAILED (5);
                                 PREFLIGHT_FAILED (6: fix the code and request again, never run the suite locally because
-                                of it). Run states: queued sent done local expired mismatch superseded
+                                of it). HERE: it already runs on this machine, wait for it as for any other; QUEUED says
+                                why not (`not_here=...`). --cloud: only a result from the cloud will do.
+                                Run states: queued sent done local expired mismatch superseded
   poll                          DONE / PENDING / QUEUED / EXPIRED lines for the runs of the last 24 h (moves the queue)
   wait RUN [RUN...]             polls until they finish: 0 all done, 5 one expired, 75 timeout (run in background);
                                 follows SUPERSEDED runs to their successor
@@ -123,8 +145,9 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
                                 published in `runs/<run>.tests.tsv` on the results branch, filtered by the regex RE
                                 (exit 3 when the run published none)
   record-local --suite S --exit N --summary TEXT [--ref BR]   a local fallback run, so others reuse it
-  status                        runner and runs
-  runner [--forget]             show or drop the project's runner
+  status                        runners and runs, and what each place did in the last 7 days with its median minutes
+  runner [--forget]             show or drop the project's runners (one with a run goes on working, and no longer counts
+                                for `runners_max`)
   build TARGET [--ref R]        app build in the cloud: BUILD_RUN <id> (exit 0); LOCAL (3), NOT_PUSHED (4), LAUNCH_FAILED /
                                 BUILD_EXPIRED (5), BUILD_USAGE or BUILD_RECIPE_INVALID (2), BUILD_NO_ROUTE (7)
   build-wait ID [--timeout-min N]
@@ -138,7 +161,7 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
   brief                         the runner brief (what the cloud session is told; BRIEF_VERSION says which one)
   pump                          (hidden) keeps the queue moving until nothing is queued or sent
   sweep [--dry-run]             archives in the cloud the runners of every project that nobody needs any more: replaced,
-                                used up or failed, idle and quiet for 3 h, no run waiting; and restarts the pump of every
+                                used up, failed or one too many, idle and quiet for 3 h, no run waiting; restarts the pump of every
                                 project that has a queued or sent run and no live pump (the supervisor-watchdog timer
                                 runs it every 10 min; ARCHIVED / WOULD_ARCHIVE / PUMPED / WOULD_PUMP / SKIP_PUMP / SKIP /
                                 WARN lines, always exit 0)
@@ -158,12 +181,18 @@ the default, a broken file never raises):
   stale_deadline_h hours past its deadline after which a sent run found by the pump is expired (`deadline`) instead of
                    going back to the queue once: a number > 0 (default 3), or the word `no-limit` (it is relaunched once
                    however late it is found; a second missed deadline still expires it). Anything else keeps 3.
+  runners_max      how many suites of a project the cloud runs at once, each on its own runner: 1 or more (default 3). A new
+                   runner starts only when the others are busy.
+  outdated_after_min  minutes in the queue after which a run that nobody waits for, and whose commit no branch has any
+                   more, is not sent (default 30).
+  here             whether this machine runs the suites that declare `here`: `auto` (default: yes where `heavy-job` gives this
+                   machine more than one slot by its threads and memory), `when-queued` (yes) or `off`.
 
-Optional pieces: heavy-job (preflight and the redundant-local-run guard; without it the preflight is skipped and
-nothing local is stopped), account-switch (the account's usage limit; without it the account is never taken for
-limited), supervisor-lock (the project key; without it the key is the checkout name plus a hash) and fallback-mode
-(while machine-wide fallback is active, check and request answer LOCAL fallback mode with exit 3; a session-scoped
-force is ignored).
+Optional pieces: heavy-job (preflight, the suites of this machine and the redundant-local-run guard; without it the
+preflight is skipped, nothing starts here and nothing local is stopped), account-switch (the account's usage limit;
+without it the account is never taken for limited), supervisor-lock (the project key; without it the key is the checkout
+name plus a hash) and fallback-mode (while machine-wide fallback is active, check and request answer LOCAL fallback mode
+with exit 3; a session-scoped force is ignored).
 """
 import argparse
 import calendar
@@ -178,6 +207,8 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -225,6 +256,23 @@ def _toolkit_config(piece, defaults):
 
 CONFIG = _toolkit_config('cloud-tests', {'excluded_names': [], 'excluded_owners': [], 'excluded_paths': [],
                                          'runner_session_title': 'Tests en la nube de {project}'})
+
+
+def _number(key, default, least, name):
+    """A number of the piece's config, never under `least`; a wrong value keeps the default. The environment variable
+    `name` is for the tests."""
+    raw = os.environ.get(name) or _toolkit_config('cloud-tests', {key: default})[key]
+    try:
+        return max(least, type(default)(raw))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+RUNNERS_MAX = _number('runners_max', 3, 1, 'CLOUD_TESTS_RUNNERS_MAX')   # runs of one project in the cloud at the same time
+OUTDATED_AFTER_S = _number('outdated_after_min', 30, 0, 'CLOUD_TESTS_OUTDATED_AFTER_MIN') * 60
+WAIT_GRACE_S = 600       # a run somebody waited for this little ago is still wanted
+REMOTE_TIMEOUT_S = 30    # asked with the ledger locked
+FOLLOWUP_TIMEOUT_S = 90
 
 
 def _stale_deadline_s():
@@ -590,7 +638,7 @@ def launch_runner(proj, first_request):
 
 
 def send_followup(proj, session, line):
-    out = via_tty(proj, [claude_bin(), '-p', line, '--cloud', session], timeout=90)
+    out = via_tty(proj, [claude_bin(), '-p', line, '--cloud', session], timeout=FOLLOWUP_TIMEOUT_S)
     return 'Sent to cloud session' in out, out
 
 
@@ -847,8 +895,10 @@ class LaunchFailed(Exception):
 
 
 def queued_ids(data):
-    """The queued runs, in dispatch order: oldest first (a re-queued run keeps its `created`, so it goes first)."""
-    return sorted((rid for rid, e in data['runs'].items() if e.get('state') == 'queued'),
+    """The queued runs, in dispatch order: oldest first (a re-queued run keeps its `created`, so it goes first). One that
+    its request is trying on this machine right now (`trying_here_until`) is not for anybody else yet."""
+    return sorted((rid for rid, e in data['runs'].items()
+                   if e.get('state') == 'queued' and time.time() >= e.get('trying_here_until', 0)),
                   key=lambda rid: (data['runs'][rid].get('created', 0), rid))
 
 
@@ -856,63 +906,124 @@ def queued_since(e):
     return e.get('queued_at', e.get('created', 0))
 
 
-def runner_busy(data):
-    """True while a sent run belongs to the current runner's session: a dispatched one, or a legacy one (sent before
-    the queue existed, no `dispatched`) until it settles. A dead runner is never busy: nobody waits for it."""
-    r = data.get('runner')
-    if not r or r.get('dead'):
-        return False
-    return any(e.get('state') == 'sent' and e.get('session') == r.get('session') for e in data['runs'].values())
+def runners(data):
+    """The runners of the project, the last used first: `runner`, as always, and the others in `runners`."""
+    return [r for r in [data.get('runner')] + (data.get('runners') or []) if r]
+
+
+def sessions_at_work(data):
+    return {e['session'] for e in data['runs'].values() if e.get('state') == 'sent' and e.get('session')}
+
+
+def runner_busy(data, r):
+    """True while a sent run belongs to this runner's session: a dispatched one, or a legacy one (sent before the queue
+    existed, no `dispatched`) until it settles. A dead runner is never busy: nobody waits for it."""
+    return not r.get('dead') and r.get('session') in sessions_at_work(data)
+
+
+def use_runner(data, r, now):
+    """Makes `r` the last used runner. The others stay while they can take more runs or have one; the rest retire, and
+    `sweep` archives them in the cloud once nobody needs them."""
+    others = [x for x in runners(data) if x.get('session') != r['session']]
+    stay = [x for x in others if not x.get('dead') and (runner_usable(x, now) or runner_busy(data, x))]
+    data['retired'] = ((data.get('retired') or []) + [{'session': x['session'], 'created': x.get('created'), 'retired': now}
+                                                     for x in others if x not in stay and x.get('session')])[-50:]
+    data.update(runner=r, runners=stay)
 
 
 def pending_runs(data):
     return any(e.get('state') in ('queued', 'sent') for e in data['runs'].values())
 
 
+def remote_heads(proj):
+    """{branch: commit} of the remote, or None when it does not answer."""
+    try:
+        p = run(['git', 'ls-remote', '--heads', 'origin'], cwd=proj.top, check=False, timeout=REMOTE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None
+    if p.returncode != 0:
+        return None
+    return {ref.removeprefix('refs/heads/'): sha for sha, ref in (line.split() for line in p.stdout.splitlines())}
+
+
+def wanted(data, rid, now):
+    """True while a `wait` waits for this run or for one it replaced, or did a moment ago (who waits in turns of some minutes
+    comes back), and when that cannot be known: one of them is from an older version."""
+    found, more = set(), {rid}
+    while more:
+        found |= more
+        more = {r for r, e in data['runs'].items() if e.get('superseded_by') in more} - found
+    return any(not data['runs'][r].get('marks_waits') or now - data['runs'][r].get('waited_at', 0) < WAIT_GRACE_S
+               or waited_for(r) for r in found)
+
+
+def drop_outdated(proj, data, now, fresh):
+    """Expires, from the head of the queue, the runs nobody needs any more: one that came back from the cloud or has waited
+    for long, whose commit no branch has now, and that nobody waits for (`wanted`). A build stays: its files may be collected
+    later. Without the remote, all stay."""
+    heads = None
+    for rid in queued_ids(data):
+        e = data['runs'][rid]
+        came_back = e.get('redispatched') or e.get('limit_cuts') or e.get('here_returned')
+        if rid == fresh or e.get('kind') == 'build' or not (came_back or now - e.get('created', 0) > OUTDATED_AFTER_S) \
+                or wanted(data, rid, now):
+            return
+        heads = remote_heads(proj) if heads is None else heads
+        if heads is None or e['sha'] in heads.values():
+            return
+        e.update(state='expired', expired_reason='outdated', finished=now)
+
+
 def dispatch(proj, data, now, fresh=None):
-    """Sends the oldest queued run when the runner is free: a follow-up if the runner is usable, else a new runner.
-    Returns the dispatched run id or None. A launch that fails expires the head run (`launch_failed`) and starts the
-    launch backoff; for the run `fresh` (a request being made right now) it raises LaunchFailed instead and leaves the
-    ledger untouched, so the caller keeps its contract (LAUNCH_FAILED, nothing recorded)."""
+    """Sends the oldest queued run: a follow-up to a usable runner without a run, the last used first, else a new runner
+    while fewer than RUNNERS_MAX have one. Returns the dispatched run id or None. A launch that fails starts the launch
+    backoff; with another runner at work the run stays queued for it, else the head run expires (`launch_failed`), and for
+    the run `fresh` (a request being made right now) it raises LaunchFailed instead and leaves the ledger untouched, so the
+    caller keeps its contract (LAUNCH_FAILED, nothing recorded)."""
+    if data.get('limit'):  # nothing leaves while the account is out of usage
+        return None
+    working = [r for r in runners(data) if runner_busy(data, r)]
+    free = [r for r in runners(data) if runner_usable(r, now) and r not in working]
+    if len(working) >= RUNNERS_MAX:
+        return None
+    drop_outdated(proj, data, now, fresh)
     queue = queued_ids(data)
-    if not queue or runner_busy(data) or data.get('limit'):  # nothing leaves while the account is out of usage
+    if not queue:
         return None
     rid = queue[0]
     e = data['runs'][rid]
     line = request_line(e)
-    r = data.get('runner')
-    session, launched = None, False
-    if runner_usable(r, now):
-        ok, _ = send_followup(proj, r['session'], line)
-        if ok:
-            session = r['session']
-        else:
-            r['dead'] = True  # refused: the session is gone
-    if not session:
+    chosen, launched = None, False
+    for r in free:
+        asked = time.monotonic()
+        if send_followup(proj, r['session'], line)[0]:
+            chosen = r
+            break
+        r['dead'] = True  # refused: the session is gone
+        if time.monotonic() - asked >= FOLLOWUP_TIMEOUT_S:
+            break   # not a word: the next one would take as long, with the ledger locked
+    if not chosen:
         if data.get('launch_backoff_until', 0) > now:
             return None
         session, err = launch_runner(proj, line)
-        if session:
-            rename_session(session, runner_title(proj.name))  # a failure here never fails the launch
         if not session:
-            if rid == fresh:
-                raise LaunchFailed(err or 'no session id in the CLI output')
-            e['state'] = 'expired'
-            e['expired_reason'] = 'launch_failed'
-            e['finished'] = now
+            if not working:
+                if rid == fresh:
+                    raise LaunchFailed(err or 'no session id in the CLI output')
+                e.update(state='expired', expired_reason='launch_failed', finished=now)
             data['launch_backoff_until'] = now + LAUNCH_BACKOFF_S
             return None
-        if r and r.get('session'):  # `sweep` archives it in the cloud once nobody needs it
-            data['retired'] = (data.get('retired') or [])[-49:] + [
-                {'session': r['session'], 'created': r.get('created'), 'retired': now}]
-        data['runner'] = r = {'session': session, 'created': now, 'runs': 0, 'brief_version': BRIEF_VERSION,
-                              'kit_sha': kit_sha()}
+        rename_session(session, runner_title(proj.name))  # a failure here never fails the launch
+        chosen = {'session': session, 'created': now, 'runs': 0, 'brief_version': BRIEF_VERSION, 'kit_sha': kit_sha()}
         data.pop('launch_backoff_until', None)
         launched = True
-    r['runs'] = r.get('runs', 0) + 1
-    r['last_used'] = now
+    use_runner(data, chosen, now)
+    chosen['runs'] = chosen.get('runs', 0) + 1
+    chosen['last_used'] = now
+    for k in HERE_LIVE_KEYS:
+        e.pop(k, None)
     e['state'] = 'sent'
-    e['session'] = session
+    e['session'] = chosen['session']
     e['dispatched'] = now
     e['deadline'] = now + (e['timeout_min'] + (LAUNCH_OVERHEAD_MIN if launched else DISPATCH_OVERHEAD_MIN)) * 60
     return rid
@@ -924,6 +1035,10 @@ def apply_results(proj, data, now):
     changed = []
     for rid, res in fetch_results(proj, data).items():
         e = data['runs'][rid]
+        if running_here(e):   # a late cloud result of a run that was being tried here: the cloud's counts
+            stop_here_job(e.get('job'), wait=False)
+            for k in HERE_LIVE_KEYS:
+                e.pop(k, None)
         e['result'] = res
         e['state'] = 'done' if str(res.get('tree', e['tree'])) == e['tree'] else 'mismatch'
         e['finished'] = now
@@ -936,13 +1051,17 @@ def settle(proj, data, now, fresh=None, limit=_UNSET):
     new runner (dispatched runs) or expired (legacy runs, a second time, or found more than STALE_DEADLINE_S past it,
     the config key `stale_deadline_h`: 3 h by default, never with `no-limit`);
     queued -> expired when it waited too long;
+    here (on this machine) -> back to the queue when nobody runs it any more (`settle_here`);
     then dispatches the queue head. Returns the runs that changed."""
+    back = settle_here(proj, data, now)   # first: no limit of the cloud account holds back a run on this machine
     limited = note_limit(data, now, limit)
-    changed = apply_results(proj, data, now)
+    changed = back + apply_results(proj, data, now)
     if limited:  # out of usage: no deadline runs, nothing expires, nothing is sent; the queue just waits
         return changed
     queue_clock = last_limit_end(data, now)  # the time in the queue starts again when a limit ends
     for rid, e in data['runs'].items():
+        if running_here(e):
+            continue
         cut_end = cut_by_limit(data, e, now) if e.get('state') == 'sent' else 0
         if cut_end and cut_end > e.get('limit_extended_to', 0):
             # The limit fell while it was in the cloud and no result came yet. The session may carry on by itself now
@@ -957,9 +1076,9 @@ def settle(proj, data, now, fresh=None, limit=_UNSET):
             if 'dispatched' not in e:  # legacy: sent under the old scheme
                 e['state'] = 'expired'
                 continue
-            r = data.get('runner')
-            if r and r.get('session') == e.get('session'):
-                r['dead'] = True  # silent past its deadline: nobody waits for that runner any more
+            for r in runners(data):
+                if r.get('session') == e.get('session'):
+                    r['dead'] = True  # silent past its deadline: nobody waits for that runner any more
             # Found long past its deadline: nobody moved this ledger meanwhile (the pump died and `sweep` brought it
             # back, 2026-12-03), so whoever asked is no longer waiting. A second runner would spend usage on a commit
             # that may be days old; the run expires and its requester, if any, asks again. Config `stale_deadline_h`
@@ -974,6 +1093,7 @@ def settle(proj, data, now, fresh=None, limit=_UNSET):
                 e['queued_at'] = now
                 for k in ('session', 'dispatched', 'deadline'):
                     e.pop(k, None)
+                give_way(data, rid, now)
         elif e.get('state') == 'queued' and now - max(queued_since(e), queue_clock) > QUEUE_MAX_S:
             e['state'] = 'expired'
             e['expired_reason'] = 'queue'
@@ -997,6 +1117,11 @@ def scope_note(e):
     return f" scope=affected tests={len((e.get('selection') or {}).get('tests') or [])}"
 
 
+def not_here_note(e):
+    """' not_here="..."': why a queued run did not start on this machine, so that a wait always has its reason."""
+    return f" not_here={json.dumps(e['not_here'], ensure_ascii=False)}" if e.get('not_here') else ''
+
+
 def describe(rid, e, now, data=None):
     st = e.get('state')
     if st in ('done', 'local'):
@@ -1004,7 +1129,11 @@ def describe(rid, e, now, data=None):
         src = 'local' if st == 'local' else 'cloud'
         return (f"DONE {rid} exit={r.get('exit')} source={src} suite={e['suite']} sha={e['sha'][:12]} "
                 f"duration_s={r.get('duration_s')} summary={json.dumps(r.get('summary', ''), ensure_ascii=False)}"
-                + scope_note(e))
+                + scope_note(e) + (f" where={HERE} log={r.get('log') or '-'}" if st == 'local' and on_this_machine(e) else ''))
+    if running_here(e):
+        return (f"PENDING {rid} where={HERE} suite={e['suite']} sha={e['sha'][:12]} age_min={int((now - e['created']) / 60)} "
+                f"deadline_in_min={int((e['deadline'] - now) / 60)} "
+                f"checkout={(e.get('here') or {}).get('checkout')}" + scope_note(e))
     held = held_note(data)
     if st == 'sent':
         return (f"PENDING {rid} suite={e['suite']} sha={e['sha'][:12]} age_min={int((now - e['created']) / 60)} "
@@ -1013,7 +1142,7 @@ def describe(rid, e, now, data=None):
         pos = queued_ids(data).index(rid) + 1 if data is not None and rid in queued_ids(data) else '?'
         return (f"QUEUED {rid} suite={e['suite']} sha={e['sha'][:12]} position={pos} "
                 f"age_min={int((now - e['created']) / 60)}{held}"
-                + (f" limit_cuts={e['limit_cuts']}" if e.get('limit_cuts') else '') + scope_note(e))
+                + (f" limit_cuts={e['limit_cuts']}" if e.get('limit_cuts') else '') + scope_note(e) + not_here_note(e))
     if st == 'superseded':
         return f"SUPERSEDED {rid} by {e.get('superseded_by')} suite={e['suite']} sha={e['sha'][:12]}"
     return f"{st.upper()} {rid} suite={e['suite']} sha={e['sha'][:12]}" + \
@@ -1141,9 +1270,7 @@ def local_jobs(hj):
     """heavy-job's cpu jobs: running ones (a held slot) and queued ones (a live ticket), as heavy-job describes them."""
     d = hj.state_dir()
     jobs, seen = [], set()
-    for i in range(hj.slot_count()):
-        if not hj.slot_is_held(d, i):
-            continue
+    for i in hj.held_slots(d, hj.slot_count()):    # also the places a lowered setting has closed
         info = hj.read_info(d, i)
         if not info or info.get('mode') != 'run':
             continue
@@ -1321,11 +1448,15 @@ def alive(pid):
         return False
 
 
+def place_of(e):
+    return 'en esta máquina' if on_this_machine(e) else 'en la nube'
+
+
 def stop_job(hj, rid, e, job):
     """Stop one redundant local job: leave the note for its wrapper, SIGTERM its process tree (and its container
     execs), SIGKILL what is still there after STOP_GRACE_S. Returns a one-line description."""
     wrapper = job['wrapper']
-    note = (f"esa suite corre en la nube para este mismo código (run {rid}, suite {e['suite']}, commit {e['sha'][:12]}): "
+    note = (f"esa suite corre {place_of(e)} para este mismo código (run {rid}, suite {e['suite']}, commit {e['sha'][:12]}): "
             f"el resultado llega con `~/.claude/scripts/cloud-tests wait {rid}`. No la relances aquí.")
     stopped_dir = os.path.join(hj.state_dir(), getattr(hj, 'CLOUD_STOPPED_DIR', 'cloud-stopped'))
     os.makedirs(stopped_dir, exist_ok=True)
@@ -1362,19 +1493,24 @@ def stop_job(hj, rid, e, job):
             + (f" container_unresolved={unresolved}" if unresolved else ''))
 
 
-def stop_redundant(proj, rids=None):
-    """Stop the local heavy-job jobs that duplicate in-flight (or green) runs of this project. Prints and records."""
+def local_copies(proj, rids=None):
+    """(heavy-job, the in-flight or green runs, the local heavy-job jobs that duplicate them)."""
     now = time.time()
     with ledger(proj) as data:
         runs = [(rid, dict(e)) for rid, e in data['runs'].items() if (rids is None or rid in rids) and blocking(e, now)]
     if not runs:
-        return []
+        return None, [], []
     try:
         hj = heavy_job_module()
-        jobs = redundant_jobs(proj, runs, hj)
+        return hj, runs, redundant_jobs(proj, runs, hj)
     except Exception as err:  # never let the cleanup break a request or a wait
         print(f'WARN no pude mirar los trabajos locales de heavy-job: {err}')
-        return []
+        return None, [], []
+
+
+def stop_redundant(proj, rids=None):
+    """Stop the local heavy-job jobs that duplicate in-flight (or green) runs of this project. Prints and records."""
+    hj, runs, jobs = local_copies(proj, rids)
     lines = []
     for rid, job in jobs:
         try:
@@ -1386,7 +1522,7 @@ def stop_redundant(proj, rids=None):
             for line in lines:
                 m = re.search(r'run=(\S+)', line)
                 if m and m.group(1) in data['runs']:
-                    data['runs'][m.group(1)].setdefault('stopped_local', []).append({'at': now, 'what': line})
+                    data['runs'][m.group(1)].setdefault('stopped_local', []).append({'at': time.time(), 'what': line})
         for line in lines:
             print(line)
     return lines
@@ -1413,7 +1549,7 @@ def blocking(e, now):
 
 AFFECTED_SUITE = 'affected'
 AFFECTED_KEYS = {'full_suite', 'base', 'setup', 'tests', 'run', 'always', 'map', 'none', 'full_on', 'full_allowed_on',
-                 'max_tests', 'timeout_min', 'preflight', 'note'}
+                 'max_tests', 'timeout_min', 'preflight', 'here', 'note'}
 AFFECTED_MAP_KEYS = {'paths', 'tests', 'commands', 'as', 'note'}
 AFFECTED_LIST_KEYS = ('tests', 'always', 'none', 'full_on', 'full_allowed_on')
 AFFECTED_DEFAULT_BASES = ('origin/HEAD', 'origin/main', 'origin/master')
@@ -1790,6 +1926,614 @@ def cmd_affected(args):
         print_selection(sel)
 
 
+# ------------------------------------------------------------------------------------------- a suite on this machine
+# The cloud runs at most `runners_max` suites of a project at once, so a request could wait an hour in that queue while this
+# machine had free slots. A suite whose recipe says how it runs on a developer's machine (`here`) now starts here when the cloud does
+# not take it and heavy-job admits it at once: in the same request, or in a later pass of the pump. The rules of
+# admission are heavy-job's own; nothing here copies them.
+#
+# A run here is a `sent` run with `where: here` and no `session`, so a process that started before this existed also sees
+# it in flight, and it never makes the cloud runner busy. What heavy-job runs is `cloud-tests here-run RUN TOKEN`: it runs
+# the commands itself and writes the result. Whoever changes the run (who launched it, `here-run`, `settle`) does it under
+# the lock of the ledger and only while the run still has its token.
+
+HERE = 'here'
+HERE_MODES = ('auto', 'off', 'when-queued')
+HERE_KEYS = {'command', 'timeout_min', 'need_memory'}
+HERE_NEVER = {'app-build': 'builds an app', 'build': 'compiles with Gradle', 'emulator': 'starts an emulator',
+              'render': 'renders video'}
+HERE_RUN_ENV = 'CLOUD_TESTS_HERE_RUN'   # the run a process works for: `local-guard` lets that suite pass inside its own job
+HERE_START_S = float(os.environ.get('CLOUD_TESTS_HERE_START_S', '90'))   # a reservation nobody fulfils goes back after this
+HERE_MINUTE_S = float(os.environ.get('CLOUD_TESTS_HERE_MINUTE_S', '60'))  # the tests shorten it
+HERE_GRACE_S = 120       # past its time limit `here-run` stops the commands itself; after this much more it is given up
+HERE_POLL_S = 0.3
+TRYING_HERE_S = 300       # while a request tries its run here nobody else takes it; if the request dies, this much later they do
+HERE_NO_RESULT = (75, 76, 77, 79, 80, 96, 97, 98, 124, 126, 127)   # refused, not ready, out of time or not found: no result
+HERE_LIVE_KEYS = ('where', 'token', 'job', 'log', 'started', 'dispatched', 'deadline', 'session')
+# What the job keeps from the environment of who asked, whoever launches it. By name: the ledger never gets a secret.
+HERE_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'TMPDIR', 'XDG_RUNTIME_DIR',
+            'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'DBUS_SESSION_BUS_ADDRESS', 'VIRTUAL_ENV',
+            'CONDA_PREFIX', 'NVM_DIR', 'NVM_BIN', 'PYENV_ROOT', 'PYENV_VERSION', 'RBENV_ROOT', 'JAVA_HOME', 'GOPATH',
+            'CARGO_HOME', 'RUSTUP_HOME', 'DOCKER_CONTEXT', 'DOCKER_HOST', 'DOCKER_CONFIG', 'COMPOSE_PROJECT_NAME', 'XDEBUG_MODE',
+            'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID')
+# Settings of these tools: they come from who launches the job and are never stored.
+HERE_SETTINGS = ('CLOUD_TESTS_', 'HEAVY_JOB_', 'CLAUDE_TOOLKIT_', 'TOOLKIT_', 'SUPERVISOR_', 'GIT_CONFIG')
+# What marks a process as part of a heavy job. With them the new job would run inside that slot instead of its own.
+JOB_MARKS = ('HEAVY_JOB_ID', 'HEAVY_JOB_OWNER', 'HEAVY_JOB_STATE', 'HEAVY_JOB_KIND', 'HEAVY_JOB_LABEL', 'HEAVY_JOB_POOL',
+             'HEAVY_JOB_SLOT', 'HEAVY_JOB_LIGHT_SLOT', 'HEAVY_JOB_SHORT_SLOT', 'HEAVY_JOB_YIELD_FILE')
+
+
+def on_this_machine(e):
+    """A run that started on this machine, in flight or finished. A process older than this code may send one to the
+    cloud and leave the mark in it: with a session it is a cloud run."""
+    return e.get('where') == HERE and not e.get('session')
+
+
+def running_here(e):
+    return e.get('state') == 'sent' and on_this_machine(e)
+
+
+def red_here(e):
+    """A red from this machine. It is told at once, but it is not the last word: `make` and the like hide a missing tool
+    behind their own exit, and nothing tells that from a failed test. So it is never reused."""
+    return e.get('state') == 'local' and on_this_machine(e) and (e.get('result') or {}).get('exit') != 0
+
+
+def after_red_here(data, key):
+    """True when the newest finished run with this key is a red from this machine: the next one is for the cloud."""
+    done = [e for e in data['runs'].values() if e['key'] == key and e['state'] in ('done', 'local')]
+    return bool(done) and red_here(max(done, key=lambda e: e['created']))
+
+
+def here_mode():
+    """(`off` or `when-queued`, what is wrong with the setting or ''). Read from disk each time, so a pump sees a change.
+    `auto` follows the machine: on where heavy-job's own count for its threads and memory gives more than one job at once."""
+    wrong = ''
+    try:
+        from toolkit_config import load
+        word = load('cloud-tests').get('here', 'auto')
+    except Exception:
+        word = 'auto'
+    if word not in HERE_MODES:
+        wrong = f'`here` of the cloud-tests config is {word!r}, not one of {", ".join(HERE_MODES)}: it counts as `auto`'
+        word = 'auto'
+    if word == 'auto':
+        try:
+            word = 'when-queued' if heavy_job_module().auto_slot_count() > 1 else 'off'
+        except Exception:  # no heavy-job, or one without that count: nothing could admit the job
+            word = 'off'
+    return word, wrong
+
+
+def judge_here(commands, cwd):
+    """(kind, '') of the job that runs these commands, with heavy-job's own classifier, or (None, why this route never runs
+    them). heavy-job cannot judge them itself: what it is given to run is `here-run`."""
+    try:
+        clf = heavy_job_module().classifier
+        kinds = []
+        for command in commands:
+            if clf.find_app_build(command, cwd):
+                return None, f'{command!r} {HERE_NEVER["app-build"]}: that never runs here'
+            parts = [command] + command_parts(['bash', '-c', command])
+            parts += [p.split(' -- ', 1)[1] for p in parts if 'heavy-job' in p and ' -- ' in p]   # a suite that wraps itself
+            for part in parts:
+                hit = clf.classify_command(part, cwd=cwd)
+                if hit and hit[0] in HERE_NEVER:
+                    return None, f'{command!r} {HERE_NEVER[hit[0]]}: that never runs here'
+                if hit and hit[0] not in clf.LIGHT_KINDS:
+                    kinds.append(hit[0])
+    except Exception as err:
+        return None, f'heavy-job could not judge the command ({type(err).__name__})'
+    return 'ml' if 'ml' in kinds else kinds[0] if kinds else 'test', ''
+
+
+def here_declared(suite, affected=False):
+    """What the recipe says about running this suite here: ({commands, timeout_min, need_memory}, ''), (None, '') when it
+    says nothing, or (None, what is wrong). The command has to be one the recipe already declares as this same suite
+    (`local_match`), so «the same suite» keeps a single definition."""
+    raw = suite.get('here')
+    if raw is None or (affected and raw is False):
+        return None, ''
+    if affected:
+        if raw is not True:
+            return None, '`affected.here` must be true: it runs the selected steps, without `setup`'
+        return {'commands': list(suite['local_commands'])}, ''
+    spec = {'command': raw} if isinstance(raw, str) else raw
+    if not isinstance(spec, dict) or not isinstance(spec.get('command'), str) or not spec['command'].strip():
+        return None, '`here` must be a command, or an object with `command`'
+    unknown = sorted(set(spec) - HERE_KEYS)
+    if unknown:
+        return None, f'unknown key(s) in `here`: {", ".join(unknown)}'
+    for key, high in (('timeout_min', 24 * 60), ('need_memory', 99)):
+        value = spec.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= high):
+            return None, f'`here.{key}` must be a whole number from 1 to {high}'
+    if norm_command(spec['command']) not in local_match(suite):
+        return None, '`here.command` is not one of the commands the recipe declares for this suite (`command`, ' \
+                     '`local_commands`, `equivalent_to`)'
+    return {'commands': [spec['command']], 'timeout_min': spec.get('timeout_min'), 'need_memory': spec.get('need_memory')}, ''
+
+
+def here_plan(proj, name, suite, timeout_min, affected=False):
+    """(what a run needs to start on this machine, '', lines to print), or (None, why it does not start here, lines). All
+    of it is checked once, with the recipe of the commit, and kept in the run: the pump needs nothing else."""
+    spec, wrong = here_declared(suite, affected)
+    if wrong:
+        return None, wrong, [f'HERE_IGNORED {name}: {wrong}']
+    if not spec:
+        return None, f'the recipe has no `here` for `{name}`', []
+    mode, odd = here_mode()
+    lines = [f'HERE_SETTING {odd}'] if odd else []
+    if mode == 'off':
+        return None, 'this machine is set not to run suites (`here` of the cloud-tests config)', lines
+    kind, never = judge_here(spec['commands'], proj.top)
+    if never:
+        return None, never, lines + [f'HERE_IGNORED {name}: {never}']
+    return dict(spec, kind=kind, timeout_min=spec.get('timeout_min') or timeout_min, checkout=proj.top,
+                env=asked_env()), '', lines
+
+
+def asked_env():
+    return {name: os.environ[name] for name in HERE_ENV if name in os.environ}
+
+
+def job_env(kept):
+    """The environment of the job: what the run keeps from who asked, plus the settings of these tools, without the marks
+    of another heavy job."""
+    env = {k: v for k, v in os.environ.items()
+           if k.startswith(HERE_SETTINGS) and k not in JOB_MARKS and k not in (HERE_RUN_ENV, FULL_WHY_ENV)}
+    env.update(kept)
+    return env
+
+
+def here_ready(e):
+    """True for a queued run that may start on this machine: it says how, is not kept for the cloud and was not given back."""
+    return (e.get('state') == 'queued' and e.get('kind') != 'build' and bool((e.get('here') or {}).get('commands'))
+            and not e.get('cloud_only') and not e.get('here_returned'))
+
+
+def here_room(cwd):
+    """({free slots, heavy-job's module}, '') when heavy-job would admit a job at once, else (None, its own reason)."""
+    try:
+        p = run([HEAVY_JOB_BIN, 'status', '--json'], cwd=cwd, env=job_env(asked_env()), check=False, timeout=60)
+        data = json.loads(p.stdout)
+        admission = data['admission']
+        if not admission['admitted']:
+            return None, str(admission.get('text') or admission.get('reason') or 'heavy-job does not admit it')
+        return {'free': data['free_effective'], 'hj': heavy_job_module()}, ''
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as err:
+        return None, f'heavy-job does not say if there is room ({type(err).__name__})'
+
+
+def here_fits(room, spec):
+    """'' when the room also holds what this run needs (its slots and its memory), else why not."""
+    weight = room['hj'].resolve_weight(argparse.Namespace(weight=None), spec['kind'])
+    if room['free'] < weight:
+        return f'it needs {weight} slots and {room["free"]} is free'
+    if spec.get('need_memory'):
+        try:
+            p = run([HEAVY_JOB_BIN, 'memory', '--need', str(spec['need_memory']), '--json'], cwd=spec['checkout'],
+                    env=job_env(asked_env()), check=False, timeout=60)
+            verdict = json.loads(p.stdout)
+            if verdict.get('verdict') != 'GO':
+                return str(verdict.get('text') or 'not enough memory')
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as err:
+            return f'heavy-job does not say if there is memory ({type(err).__name__})'
+    return ''
+
+
+def changed_note(cwd, before, after):
+    """The first paths that differ between two trees, for a reason a person can act on."""
+    p = run(['git', 'diff', '--name-only', '--no-renames', before, after], cwd=cwd, check=False)
+    paths = p.stdout.split('\n')[:-1]
+    return ', '.join(paths[:3]) + (f' and {len(paths) - 3} more' if len(paths) > 3 else '') if paths else 'unknown paths'
+
+
+def here_checkout(e):
+    """'' when the checkout of who asked still has exactly the code of the run, else why not."""
+    cwd = e['here']['checkout']
+    if not os.path.isdir(cwd):
+        return 'the checkout it was asked from is gone'
+    try:
+        tree = worktree_tree(cwd)
+        return '' if tree == e['tree'] else f'the checkout is not at the requested commit: {changed_note(cwd, e["tree"], tree)}'
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return 'the code of the checkout could not be read'
+
+
+def here_lock_path(proj, rid):
+    return os.path.join(STATE_DIR, f'{proj.key}.{rid}.here.lock')
+
+
+def here_alive(proj, rid):
+    """True while the `here-run` of this run lives: it holds a lock on a file. No pid is compared, so it also holds from
+    another pid namespace."""
+    try:
+        with open(here_lock_path(proj, rid)) as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def forget_here_lock(proj, rid):
+    with contextlib.suppress(OSError):
+        os.unlink(here_lock_path(proj, rid))
+
+
+def holds(e, token):
+    """True while this run is still the one that was reserved here with `token`."""
+    return bool(e) and running_here(e) and e.get('token') == token
+
+
+def leave_here(data, rid, now, reason=''):
+    """Gives a run back to the cloud queue, under the lock. With a `reason` it began here and gave no result: the cloud
+    runs it, it is not tried here again and its time in the queue starts now (three hours of queue could expire it on the
+    spot). Without one it never began: it keeps its place and its clock. A newer run of its kind makes it superseded."""
+    e = data['runs'][rid]
+    for key in HERE_LIVE_KEYS:
+        e.pop(key, None)
+    if reason:
+        e.update(here_returned=reason, not_here=reason, queued_at=now)
+    e['state'] = 'queued'
+    give_way(data, rid, now)
+
+
+def give_way(data, rid, now):
+    """A run back in the queue is superseded when a newer one of its suite, branch and kind was asked for meanwhile."""
+    e = data['runs'][rid]
+    newer = [r for r, o in data['runs'].items() if o.get('created', 0) > e.get('created', 0)
+             and o.get('state') not in ('superseded', 'expired', 'mismatch')
+             and all(o.get(k) == e.get(k) for k in ('suite', 'ref', 'kind', 'target'))]
+    if newer:
+        e.update(state='superseded', superseded_by=max(newer, key=lambda r: data['runs'][r]['created']), finished=now)
+
+
+def settle_here(proj, data, now):
+    """Gives back the runs here that nobody runs any more: one reserved and never started, one whose `here-run` died, one
+    past its limit. The limits of the cloud account say nothing about them. Returns the ids that changed."""
+    changed = []
+    for rid, e in data['runs'].items():
+        if not running_here(e):
+            continue
+        late = now > e.get('deadline', 0)
+        if not e.get('started'):
+            if late:
+                leave_here(data, rid, now)
+                changed.append(rid)
+        elif not here_alive(proj, rid):
+            leave_here(data, rid, now, 'its job here died before the end')
+            forget_here_lock(proj, rid)
+            changed.append(rid)
+        elif late:
+            leave_here(data, rid, now, 'its job here passed its time limit')
+            changed.append(rid)
+    return changed
+
+
+def reserve_here(data, rid, now):
+    """(token, '') when this run is now reserved for this machine, under the lock; else (None, why)."""
+    e = data['runs'].get(rid)
+    if not e or not here_ready(e):
+        return None, 'somebody else took it'
+    for other, o in data['runs'].items():
+        if running_here(o) and (o.get('here') or {}).get('checkout') == e['here']['checkout']:
+            return None, f'{other} is running in that checkout'
+    token = secrets.token_hex(8)
+    for key in HERE_LIVE_KEYS + ('not_here',):
+        e.pop(key, None)
+    e.update(state='sent', where=HERE, token=token, dispatched=now, deadline=now + HERE_START_S)
+    return token, ''
+
+
+def ledger_entry(proj, rid):
+    """A look at one run without the lock (the ledger is replaced in one step, never half written)."""
+    try:
+        with open(os.path.join(STATE_DIR, f'{proj.key}.json')) as f:
+            return json.load(f)['runs'].get(rid) or {}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def launch_here(proj, rid, e, token):
+    """Starts the job of a reserved run and waits until `here-run` has it. Returns ('', False) when it does, or (why not,
+    True when trying again cannot help)."""
+    spec = e['here']
+    argv = [HEAVY_JOB_BIN, 'run', '--detach', '--no-wait', '--kind', spec['kind'],
+            '--label', f'cloud-tests {e["suite"]} {e["sha"][:12]} ({rid})']
+    if spec.get('need_memory'):
+        argv += ['--need-memory', str(spec['need_memory'])]
+    argv += ['--', sys.executable, os.path.realpath(__file__), '--repo', spec['checkout'], 'here-run', rid, token]
+    try:
+        p = run(argv, cwd=spec['checkout'], env=job_env(spec['env']), check=False, timeout=HERE_START_S)
+    except (OSError, subprocess.SubprocessError) as err:
+        return f'heavy-job could not start it ({type(err).__name__})', False
+    job = (p.stdout.split() or [''])[0]
+    if p.returncode != 0 or not job:
+        return f'heavy-job refused it (exit {p.returncode}): {(p.stderr.strip().splitlines() or [""])[-1]}', p.returncode != 75
+    hj = heavy_job_module()
+    end = time.time() + HERE_START_S
+    while True:
+        state, _job, _runner, exit_info = hj.detached_state(job)
+        now = ledger_entry(proj, rid)   # after the state of the job: one that ended has already written its result
+        if now.get('token') != token:   # it has ended here, or somebody gave it back
+            return '' if now.get('state') == 'local' else now.get('here_returned') or 'it was given back before it started', False
+        if now.get('started'):
+            return '', False
+        if state in ('finished', 'dead'):
+            code = (exit_info or {}).get('code')
+            return (f'heavy-job did not admit it: {job_last_line(hj, job)}' if code == 75 else
+                    f'the job ended before it started (exit {code}): {job_last_line(hj, job)}'), code != 75
+        if time.time() > end:
+            stop_here_job(job)
+            return f'the job did not start in {HERE_START_S:g} s', False
+        time.sleep(HERE_POLL_S)
+
+
+def start_here(proj, rids):
+    """Starts on this machine the first of these queued runs that can start now, and returns its id or None. Never holds
+    the lock while it looks at the machine, reads a checkout or starts the job. A run that does not start keeps its place
+    and says why (`not_here`)."""
+    with ledger(proj) as data:
+        runs = [(rid, json.loads(json.dumps(data['runs'][rid]))) for rid in rids if here_ready(data['runs'].get(rid) or {})]
+    if not runs:
+        return None
+    mode, _ = here_mode()
+    room, why = here_room(proj.top) if mode != 'off' else (None, 'this machine is set not to run suites')
+    notes = {}
+    for rid, e in runs:
+        notes[rid] = why or here_fits(room, e['here']) or here_checkout(e)
+        if notes[rid]:
+            continue
+        with ledger(proj) as data:
+            token, notes[rid] = reserve_here(data, rid, time.time())
+        if not token:
+            continue
+        notes[rid], final = launch_here(proj, rid, e, token)
+        if not notes[rid]:
+            del notes[rid]
+            note_here(proj, notes)
+            return rid
+        with ledger(proj) as data:
+            if holds(data['runs'].get(rid), token) and not data['runs'][rid].get('started'):
+                leave_here(data, rid, time.time(), notes[rid] if final else '')
+        break   # one try per pass
+    note_here(proj, notes)
+    return None
+
+
+def note_here(proj, notes):
+    with ledger(proj) as data:
+        for rid, why in notes.items():
+            e = data['runs'].get(rid)
+            if e and e.get('state') == 'queued' and not e.get('here_returned'):
+                e['not_here'] = why
+
+
+def start_oldest_here(proj):
+    """A pass of the pump: the oldest queued run that can run on this machine, if there is room for it now."""
+    with ledger(proj) as data:
+        rids = [rid for rid in queued_ids(data) if here_ready(data['runs'][rid])]
+    return start_here(proj, rids) if rids else None
+
+
+def job_last_line(hj, job):
+    return last_line(os.path.join(hj.detached_dir(job), 'log')) or 'no output'
+
+
+def last_line(path):
+    """The last line of a log that says something about the suite: not one of `make`, `heavy-job` or `here-run` itself."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            text = f.read().decode('utf-8', 'replace')
+    except OSError:
+        return ''
+    for line in reversed(re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', text).splitlines()):
+        line = line.strip()
+        if line and not re.match(r'(g?make(\[\d+\])?|heavy-job|here-run): |=== here ', line):
+            return line[:300]
+    return ''
+
+
+def stop_here_job(job, wait=True):
+    """Stops the job of a run that no longer runs here and, with `wait`, waits for its slot to be free. Never raises."""
+    if not job:
+        return
+    with contextlib.suppress(Exception):
+        run([HEAVY_JOB_BIN, 'stop', job], env=job_env(asked_env()), check=False, timeout=30)
+        if not wait:
+            return
+        hj = heavy_job_module()
+        end = time.time() + 2 * STOP_GRACE_S
+        while time.time() < end and hj.detached_state(job)[0] in ('queued', 'running'):
+            time.sleep(HERE_POLL_S)
+
+
+class HereStopped(Exception):
+    pass
+
+
+def group_alive(pgid):
+    """True while a process of the group is alive (a zombie is not)."""
+    for name in os.listdir('/proc'):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if name.isdigit():
+                with open(f'/proc/{name}/stat') as f:
+                    state, _ppid, group = f.read().rpartition(') ')[2].split()[:3]
+                if int(group) == pgid and state != 'Z':
+                    return True
+    return False
+
+
+HERE_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def run_step(command, cwd, end):
+    """The exit code of one command run in its own process group, or None when its time ran out. Nothing of the group is
+    left when it returns or raises, nor, when it is cut, what its `docker exec` or `ddev exec` started in a container. A stop
+    that arrives while it cleans up is delivered after."""
+    child = subprocess.Popen(['bash', '-c', command], cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL)
+    try:
+        return child.wait(timeout=max(0.1, end - time.time()))
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, HERE_STOP_SIGNALS)
+        try:
+            end_group(child)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def end_group(child):
+    """Ends whatever is left of the process group of a step and, if the step was cut, what it started in a container."""
+    inside = []
+    if child.poll() is None:
+        procs = processes()
+        inside = container_execs([p for p in subtree(child.pid, procs) if exec_client(procs[p]['argv'])], procs)[0]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for kill, pid in [(os.killpg, child.pid)] + [(os.kill, p) for p in inside]:
+            with contextlib.suppress(OSError):
+                kill(pid, sig)
+        stop_by = time.time() + STOP_GRACE_S
+        while (left := child.poll() is None or group_alive(child.pid) or any(map(alive, inside))) and time.time() < stop_by:
+            time.sleep(0.1)
+        if not left:
+            break
+
+
+def tracked_stamps(cwd):
+    """{file: (modified, inode)} of the files git tracks: one written and put back has the same content and another stamp."""
+    stamps = {}
+    listed = subprocess.run(['git', 'ls-files', '-z'], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+    for name in filter(None, listed.stdout.split(b'\0')):   # bytes: a name may not be UTF-8
+        with contextlib.suppress(OSError):
+            st = os.lstat(os.path.join(os.fsencode(cwd), name))
+            if not stat.S_ISDIR(st.st_mode):   # a submodule: a file git ignores in it changes its folder
+                stamps[name.decode('utf-8', 'backslashreplace')] = (st.st_mtime_ns, st.st_ino)
+    return stamps
+
+
+def run_suite_here(e):
+    """(exit code, '') of the commands of a run, or (None, why there is no result): a change of code, its time limit, or a
+    command that did not really run. Every command runs even when an earlier one failed, as in the cloud."""
+    spec, failed, code = e['here'], 0, 0
+    cwd, commands = spec['checkout'], spec['commands']
+    end = time.time() + spec['timeout_min'] * HERE_MINUTE_S
+    before, stamps = worktree_tree(cwd), tracked_stamps(cwd)
+    if before != e['tree']:
+        return None, f'the code changed before it started: {changed_note(cwd, e["tree"], before)}'
+    for i, command in enumerate(commands, 1):
+        print(f'=== here {i}/{len(commands)}: {command}', flush=True)
+        code = run_step(command, cwd, end)
+        if code is None:
+            return None, f'it passed its limit of {spec["timeout_min"]} min'
+        if code < 0 or code >= 128 or code in HERE_NO_RESULT:
+            return None, f'{command!r} did not run to its end (exit {code})'
+        if code:
+            failed += 1
+            print(f'=== here {i}/{len(commands)}: FAILED (exit {code})', flush=True)
+    after = worktree_tree(cwd)
+    if after != e['tree']:
+        return None, f'the code changed while it ran: {changed_note(cwd, e["tree"], after)}'
+    now = tracked_stamps(cwd)
+    written = [name for name, stamp in stamps.items() if now.get(name) != stamp]
+    if written:
+        return None, f'these files were written while it ran and then put back: {", ".join(written[:5])}'
+    return (code if len(commands) == 1 else int(failed > 0)), ''
+
+
+def cmd_here_run(args):
+    """Hidden: what heavy-job runs for a suite on this machine. Runs its commands in the checkout of who asked and writes
+    the result, or gives the run back to the cloud queue. Without the token of the run it does nothing."""
+    proj = Project(args.repo)
+    rid, token = args.run, args.token
+    with open(here_lock_path(proj, rid), 'a+') as alive_lock:
+        try:
+            fcntl.flock(alive_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            die(75, f'here-run: {rid} already runs')
+        job = os.environ.get('HEAVY_JOB_ID', '')
+        log = ''
+        with contextlib.suppress(Exception, SystemExit):   # it exits on something that is not the id of a detached job
+            log = os.path.join(heavy_job_module().detached_dir(job), 'log')
+        with ledger(proj) as data:
+            e, began = data['runs'].get(rid), time.time()
+            if not holds(e, token) or e.get('started'):
+                forget_here_lock(proj, rid)
+                die(75, f'here-run: {rid} is not reserved for this job')
+            limit = e['here']['timeout_min'] * HERE_MINUTE_S + HERE_GRACE_S
+            e.update(started=began, deadline=began + limit, job=job, log=log)
+            e = json.loads(json.dumps(e))
+
+        def stopped(signum, _frame):
+            for each in HERE_STOP_SIGNALS:   # a second one must not cut the clean-up of the first
+                signal.signal(each, signal.SIG_IGN)
+            raise HereStopped(f'its job was stopped ({signal.Signals(signum).name})')
+        for signum in HERE_STOP_SIGNALS:
+            signal.signal(signum, stopped)
+        signal.alarm(max(1, int(limit - 2 * STOP_GRACE_S)))   # if it hangs: it dies, and `settle` gives the run back
+        os.environ[HERE_RUN_ENV] = rid
+        try:
+            code, reason = run_suite_here(e)
+        except HereStopped as stop:
+            code, reason = None, str(stop)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as err:
+            code, reason = None, f'it could not run ({type(err).__name__}: {str(err)[:200]})'
+        for signum in HERE_STOP_SIGNALS:   # from here on only the ledger is left: nothing may cut it
+            signal.signal(signum, signal.SIG_IGN)
+        signal.alarm(0)
+        sys.stdout.flush()
+        with ledger(proj) as data:
+            cur, now = data['runs'].get(rid), time.time()
+            if not holds(cur, token):
+                print(f'here-run: {rid} no longer runs here: nothing is written')
+            elif reason:
+                leave_here(data, rid, now, reason)
+                print(f'here-run: no result: {reason}')
+            else:
+                for key in ('token', 'deadline', 'not_here'):
+                    cur.pop(key, None)
+                cur['here'] = {k: v for k, v in cur['here'].items() if k != 'env'}
+                cur.update(state='local', finished=now, result={
+                    'run': rid, 'tree': e['tree'], 'exit': code, 'duration_s': round(now - began), 'source': 'local',
+                    'where': HERE, 'log': log, 'summary': redact_line(last_line(log)) or f'exit {code}', 'finished_at': time.strftime('%Y-%m-%dT%H:%M:%S%z')})
+                print(f'here-run: {rid} exit={code}')
+            forget_here_lock(proj, rid)
+    sys.exit(75 if code is None else code)
+
+
+def measures(data, now, days=7):
+    """One line: what each place did in the last days, with the median minutes from the request to the start and to the
+    result, so that «the wait went down» is a number."""
+    parts = []
+    for place, chosen in (('cloud', lambda e: e.get('state') == 'done'),
+                          ('here', lambda e: e.get('state') == 'local' and on_this_machine(e))):
+        runs = [e for e in data['runs'].values() if chosen(e) and now - e.get('finished', 0) <= days * 86400]
+        waits = [(e.get('started') or e['dispatched']) - e['created'] for e in runs if e.get('dispatched')]
+        totals = [e['finished'] - e['created'] for e in runs]
+        mid = [f'{statistics.median(v) / 60:.0f}' if v else '-' for v in (waits, totals)]
+        parts.append(f'{place} runs={len(runs)} median_wait_min={mid[0]} median_result_min={mid[1]}')
+    return f'last_{days}_days: ' + ' | '.join(parts)
+
+
+def here_summary(proj):
+    """For `check`: what this machine does and which suites of the recipe can run here."""
+    mode, wrong = here_mode()
+    recipe = recipe_in_worktree(proj.top)
+    suites = {name: here_declared(suite) for name, suite in (recipe.get('suites') or {}).items() if isinstance(suite, dict)}
+    aff = recipe.get('affected')
+    if isinstance(aff, dict):
+        suites[AFFECTED_SUITE] = here_declared({'here': aff.get('here'), 'local_commands': ['']}, affected=True)
+    yes = [name for name, (spec, _) in suites.items() if spec]
+    no = [name + (' (wrong)' if why else '') for name, (spec, why) in suites.items() if not spec]
+    return f'HERE mode={mode} with={",".join(yes) or "-"} without={",".join(no) or "-"}' + (f' ({wrong})' if wrong else '')
+
+
 # --------------------------------------------------------------------------------------------------------- commands
 
 def resolve_ref(proj, ref):
@@ -1812,13 +2556,15 @@ def cmd_check(args):
     if why:
         die(3, f'LOCAL {why}')
     print(f'ELIGIBLE {proj.slug} key={proj.key}')
+    print(here_summary(proj))
 
 
-def find_existing(data, key, now, proj=None):
+def find_existing(data, key, now, proj=None, cloud=False):
     """(run id, line) of the run that makes a new request with this key redundant, or None: a finished one is REUSEd,
-    one queued or in flight is WAITed for. A finished build is reused only while its files can still be obtained."""
+    one queued or in flight is WAITed for. A finished build is reused only while its files can still be obtained. With
+    `cloud` (a proof to publish) nothing that ran or runs on this machine counts; a red from here never does."""
     for rid, e in sorted(data['runs'].items(), key=lambda kv: kv[1]['created'], reverse=True):
-        if e['key'] != key:
+        if e['key'] != key or red_here(e) or (cloud and (e['state'] == 'local' or running_here(e))):
             continue
         if e['state'] in ('done', 'local'):
             if (e.get('result') or {}).get('exit') in RETRYABLE_EXITS:
@@ -1827,7 +2573,8 @@ def find_existing(data, key, now, proj=None):
                 continue
             return rid, 'REUSE ' + describe(rid, e, now, data)[5:]
         if e['state'] == 'sent':
-            return rid, f"WAIT {rid} session={e.get('session')} " + describe(rid, e, now, data)[8 + len(rid):]
+            session = f"session={e['session']} " if e.get('session') else ''
+            return rid, f'WAIT {rid} {session}' + describe(rid, e, now, data)[8 + len(rid):]
         if e['state'] == 'queued':
             return rid, f'WAIT {rid} queued ' + describe(rid, e, now, data)[8 + len(rid):]
     return None
@@ -1934,38 +2681,46 @@ def junit_of(name, suite):
 
 
 def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, skip_preflight, requester, build=None,
-            extra=None):
+            extra=None, here=None, not_here='', cloud=False):
     """The one path of a cloud request, shared by `request` (a plain suite) and `build` (a suite plus the files to bring
     back, `build` = {target, platform, artifacts, max_mb}): look for a run that makes it redundant, run the preflight,
     supersede the older queued runs of the same kind, enqueue, dispatch. Returns (run id, lines to print, pending);
-    the caller prints, then calls `after_request`. `extra` is stored in a new run's entry (scope, selection, full_why)."""
+    the caller prints, then calls `after_request`. `extra` is stored in a new run's entry (scope, selection, full_why).
+    A run that the cloud does not take now starts on this machine if `here` (`here_plan`) says how and there is room
+    (`start_here`); `not_here` is why it cannot. `cloud` keeps it for the cloud."""
     command = suite['command']
     junit = junit_of(name, suite)
     limit = account_limit(time.time())   # outside the lock: it can scan every transcript line of the window
     with ledger(proj) as data:
         now = time.time()
         settle(proj, data, now, limit=limit)
-        found = find_existing(data, key, now, proj)
+        found = find_existing(data, key, now, proj, cloud)
+        again = bool(found) and join_queued(data['runs'][found[0]], here, cloud, branch, sha)
         pending = pending_runs(data)
     if found:
-        return found[0], [found[1]], pending
+        line = here_line(proj, found[0]) if again and start_here(proj, [found[0]]) else found[1]
+        return found[0], [line], pending
     # a build runs the suite's own preflight only: the recipe-level one belongs to the test suites
     run_preflight(proj, {} if build else recipe, name, suite, tree, skip_preflight)  # outside the lock: it can take minutes
     limit = account_limit(time.time())
-    lines = []
+    lines, older, no_launch = [], [], None
     with ledger(proj) as data:
         now = time.time()
         settle(proj, data, now, limit=limit)
-        found = find_existing(data, key, now, proj)  # another session may have asked for the same code meanwhile
+        found = find_existing(data, key, now, proj, cloud)  # another session may have asked for the same code meanwhile
+        if found:
+            join_queued(data['runs'][found[0]], here, cloud, branch, sha)
         if not found:
             rid = new_run_id()
-            for old in [r for r, e in data['runs'].items() if e.get('state') == 'queued' and e.get('suite') == name
-                        and e.get('ref') == branch and e['key'] != key and same_kind(e, build)]:  # newer code, same branch
-                data['runs'][old].update(state='superseded', superseded_by=rid, finished=now)
-                lines.append(f'SUPERSEDED {old} -> {rid}')
+            for old, e in data['runs'].items():  # newer code, same branch: the older runs not yet in the cloud are moot
+                if (e.get('state') == 'queued' or running_here(e)) and e.get('suite') == name and e.get('ref') == branch \
+                        and e['key'] != key and same_kind(e, build):
+                    older.append((old, e['state'], e.get('job')))
+                    e.update(state='superseded', superseded_by=rid, finished=now)
+                    lines.append(f'SUPERSEDED {old} -> {rid}')
             entry = {'run': rid, 'key': key, 'suite': name, 'command': command, 'ref': branch, 'sha': sha,
                      'tree': tree, 'timeout_min': timeout_min, 'requester': requester or os.environ.get('CLAUDE_SESSION_ID', ''),
-                     'created': now, 'queued_at': now, 'state': 'queued', 'local_match': local_match(suite)}
+                     'created': now, 'queued_at': now, 'state': 'queued', 'local_match': local_match(suite), 'marks_waits': True}
             if junit:
                 entry['junit'] = junit
             if extra:
@@ -1973,6 +2728,14 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
             if build:
                 entry.update(kind='build', target=build['target'], platform=build['platform'],
                              artifacts=build['artifacts'], max_mb=build['max_mb'])
+            if cloud:
+                entry.update(cloud_only=True, not_here='asked for the cloud (--cloud)')
+            elif after_red_here(data, key):
+                entry.update(cloud_only=True, not_here='this code was red on this machine: the cloud has the last word')
+            elif here:
+                entry['here'] = here
+            elif not_here:
+                entry['not_here'] = not_here
             data['runs'][rid] = entry
             try:
                 dispatch(proj, data, now, fresh=rid)
@@ -1980,18 +2743,81 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
                 if build:
                     die(5, f'LAUNCH_FAILED {err}: the cloud runner could not start; an app is never built on this '
                            f'machine, so try again later')
-                die(5, f'LAUNCH_FAILED {err}: run it locally with heavy-job')
-            if entry['state'] == 'sent':
-                lines.append(f"SENT {rid} session={entry['session']} suite={name} sha={sha[:12]} tree={tree[:12]} "
-                             f"deadline_min={round((entry['deadline'] - entry['dispatched']) / 60)}")
-            else:
-                lines.append(f"QUEUED {rid} position={queued_ids(data).index(rid) + 1} suite={name} "
-                             f"sha={sha[:12]} tree={tree[:12]}{held_note(data)}")
+                if not here_ready(entry):
+                    die(5, f'LAUNCH_FAILED {err}: run it locally with heavy-job')
+                no_launch = str(err)   # it stays in the ledger only while it is tried here
+            if here_ready(entry):   # nobody else sends it, starts it or expires it meanwhile
+                entry['trying_here_until'] = now + TRYING_HERE_S
         pending = pending_runs(data)
     if found:
-        lines.append(found[1])
-        rid = found[0]
+        return found[0], lines + [found[1]], pending
+    for _, _, job in older:
+        stop_here_job(job)   # its slot and its checkout are free before this one is tried
+    if here_ready(entry):
+        ensure_pump(proj)   # first: whoever asks may not live until the end of this call
+        # A copy started by hand in that checkout shares its files and its database. The cloud takes its place, as always;
+        # with no cloud it is all there is, and it stays.
+        if no_launch is None:
+            stop_redundant(proj, {rid})
+        if no_launch is not None and local_copies(proj, {rid})[2]:
+            note_here(proj, {rid: 'that suite already runs there, started by hand'})
+        else:
+            start_here(proj, [rid])
+    with ledger(proj) as data:
+        entry = data['runs'][rid]
+        entry.pop('trying_here_until', None)
+        refused = no_launch is not None and entry['state'] == 'queued'
+        if refused:   # nothing is recorded, as if it had never been asked, unless another request already waits for it
+            if entry.get('joined'):
+                entry.update(state='expired', expired_reason='launch_failed', finished=time.time())
+            else:
+                del data['runs'][rid]
+            for old, state, _ in older:
+                if data['runs'][old].get('superseded_by') == rid:
+                    for k in ('superseded_by', 'finished'):
+                        data['runs'][old].pop(k, None)
+                    leave_here(data, old, time.time(), '' if state == 'queued' else 'it was stopped for a newer request that did not start')
+        elif entry['state'] == 'sent' and not on_this_machine(entry):
+            lines.append(f"SENT {rid} session={entry['session']} suite={name} sha={sha[:12]} tree={tree[:12]} "
+                         f"deadline_min={round((entry['deadline'] - entry['dispatched']) / 60)}")
+        elif entry['state'] == 'queued':
+            lines.append(f"QUEUED {rid} position={queued_ids(data).index(rid) + 1} suite={name} "
+                         f"sha={sha[:12]} tree={tree[:12]}{held_note(data)}{not_here_note(entry)}")
+        pending = pending_runs(data)
+    if refused:
+        die(5, f"LAUNCH_FAILED {no_launch}: run it locally with heavy-job{not_here_note(entry)}")
+    if on_this_machine(entry):
+        lines.append(here_line(proj, rid))
+    elif entry['state'] not in ('sent', 'queued'):
+        lines.append(describe(rid, entry, time.time()))
     return rid, lines, pending
+
+
+def join_queued(e, here, cloud, branch, sha):
+    """A request of the same code as a run already queued: it takes the branch and the commit of who asks now, which exist
+    for sure. With `cloud` it is kept for the cloud; otherwise it may start on this machine from the checkout of who asks.
+    True when it is worth trying."""
+    if e.get('state') != 'queued':
+        return False
+    e.update(ref=branch, sha=sha, joined=True)
+    if e.get('kind') == 'build':
+        return False
+    if cloud:
+        e.update(cloud_only=True, not_here='asked for the cloud (--cloud)')
+        return False
+    if here and here_ready(dict(e, here=here)):
+        e['here'] = here
+        return True
+    return False
+
+
+def here_line(proj, rid):
+    """The answer of a request that started on this machine."""
+    e = ledger_entry(proj, rid)
+    spec = e.get('here') or {}
+    return (f"HERE {rid} suite={e.get('suite')} sha={e.get('sha', '')[:12]} checkout={spec.get('checkout')} "
+            f"limit_min={spec.get('timeout_min')} job={e.get('job') or '-'} log={e.get('log') or '-'} "
+            f"(it runs on this machine; if the code of that checkout changes before it ends, the result is void)")
 
 
 def same_kind(e, build):
@@ -2020,6 +2846,7 @@ def cmd_request(args):
     aff = recipe.get('affected') if isinstance(recipe.get('affected'), dict) else None
     full_name = (aff or {}).get('full_suite') or 'full'
     name, suite, extra, notes = args.suite, None, None, []
+    narrow = False
     if args.affected or (aff and args.suite == full_name):
         allowed = '' if args.affected else full_allowed(recipe, branch, proj.top, args.why)
         if allowed:
@@ -2036,9 +2863,9 @@ def cmd_request(args):
                 if not args.affected:
                     notes.append(f'REDIRECTED {full_name} -> {AFFECTED_SUITE}: this change reaches {len(sel["tests"])} '
                                  f'test file(s); the full suite needs a reason: --suite {full_name} --why "<reason>"')
-                name = AFFECTED_SUITE
+                name, narrow = AFFECTED_SUITE, True
                 full = suites.get(full_name) or {}
-                suite = {'command': sel['command'], 'local_commands': sel['steps'],
+                suite = {'command': sel['command'], 'local_commands': sel['steps'], 'here': aff.get('here'),
                          'timeout_min': aff.get('timeout_min') or full.get('timeout_min') or DEFAULT_DEADLINE_MIN}
                 if 'preflight' in aff or 'preflight' in full:
                     suite['preflight'] = aff.get('preflight', full.get('preflight'))
@@ -2055,12 +2882,13 @@ def cmd_request(args):
             die(3, f'LOCAL suite {name!r} is not in {RECIPE} (cloud suites: {", ".join(suites) or "none"})')
     timeout_min = int(args.deadline_min or suite.get('timeout_min') or DEFAULT_DEADLINE_MIN)
     key = run_key(tree, suite['command'])
-    for line in notes:
+    here, not_here, said = here_plan(proj, name, suite, timeout_min, affected=narrow)
+    for line in notes + said:
         print(line)
     sys.stdout.flush()
     rid, lines, pending = enqueue(proj, branch=branch, sha=sha, tree=tree, name=name, suite=suite, recipe=recipe,
                                   timeout_min=timeout_min, key=key, skip_preflight=args.skip_preflight,
-                                  requester=args.requester, extra=extra)
+                                  requester=args.requester, extra=extra, here=here, not_here=not_here, cloud=args.cloud)
     for line in lines:
         print(line)
     sys.stdout.flush()
@@ -2141,6 +2969,8 @@ def cmd_pump(args):
                     settle(proj, data, time.time(), limit=limit)
                     pending = pending_runs(data)
                     lim = data.get('limit')
+                if start_oldest_here(proj):
+                    print('started a queued run on this machine', flush=True)
                 if lim and pending:  # a long limit (the weekly one) must not outlast the pump: it stays until after it
                     end = max(end, lim['until'] + 3600)
                 failures = 0
@@ -2155,12 +2985,66 @@ def cmd_pump(args):
             time.sleep(interval)
 
 
+FINAL_STATES = ('done', 'local', 'expired', 'mismatch', 'superseded')
+
+
+def wait_mark(rid, how):
+    """The lock file that says that a `wait` waits for a run, taken with `how`, or None when that would block. Whoever
+    takes it alone removes it, so one taken on a file that is no longer there is taken again."""
+    path = os.path.join(STATE_DIR, 'waits', f'{rid}.lock')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    while True:
+        f = open(path, 'a+')
+        try:
+            fcntl.flock(f, how)
+            if os.fstat(f.fileno()).st_ino == os.stat(path).st_ino:
+                return f
+        except FileNotFoundError:
+            pass
+        except OSError:
+            f.close()
+            return None
+        f.close()
+
+
+def waited_for(rid):
+    """True while a `wait` waits for this run."""
+    mark = wait_mark(rid, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if mark is None:
+        return True
+    os.unlink(mark.name)
+    mark.close()
+    return False
+
+
+def forget_old_waits(now):
+    """Removes the marks that a `wait` somebody killed left behind."""
+    folder = os.path.join(STATE_DIR, 'waits')
+    for name in os.listdir(folder) if os.path.isdir(folder) else ():
+        with contextlib.suppress(OSError):
+            if name.endswith('.lock') and now - os.stat(os.path.join(folder, name)).st_mtime > 86400:
+                waited_for(name[:-len('.lock')])
+
+
 def cmd_wait(args):
+    marks = {}
+    try:
+        wait_for_runs(args, marks)
+    finally:
+        for rid, mark in marks.items():
+            mark.close()
+            waited_for(rid)   # the last one out removes the file
+
+
+def wait_for_runs(args, marks):
     proj = Project(args.repo)
     end = time.time() + args.timeout
     targets = list(args.runs)
     announced = set()
     while True:
+        for r in targets:   # first: a run somebody waits for does not expire as outdated
+            if r not in marks and os.sep not in r:
+                marks[r] = wait_mark(r, fcntl.LOCK_SH)
         limit = account_limit(time.time())
         with ledger(proj) as data:
             now = time.time()
@@ -2178,12 +3062,15 @@ def cmd_wait(args):
                 targets[i] = r
             targets = list(dict.fromkeys(targets))
             states = {r: data['runs'][r]['state'] for r in targets}
+            for r in targets:
+                if states[r] not in FINAL_STATES:
+                    data['runs'][r]['waited_at'] = now
         stop_redundant(proj, set(targets))  # a local copy started meanwhile (outside heavy-job's guard window)
-        if all(s not in ('sent', 'queued') for s in states.values()):
+        if all(s in FINAL_STATES for s in states.values()):  # a state this version does not know is not an end
             with ledger(proj) as data:
                 for r in targets:
                     print(describe(r, data['runs'][r], now, data))
-            sys.exit(5 if any(s in ('expired', 'mismatch', 'superseded') for s in states.values()) else 0)
+            sys.exit(0 if all(s in ('done', 'local') for s in states.values()) else 5)
         if now >= end:
             print('TIMEOUT ' + ' '.join(targets))
             sys.exit(75)
@@ -2191,14 +3078,14 @@ def cmd_wait(args):
 
 
 def cloud_redundant(cwd, argv):
-    """The reason running ARGV in CWD would repeat a cloud run (in flight, or green within GREEN_REUSE_S) of the same
-    suite on the same code, or None (also on any doubt)."""
+    """The reason running ARGV in CWD would repeat a run that cloud-tests has (in flight, or green within GREEN_REUSE_S) of
+    the same suite on the same code, or None (also on any doubt). The run this process works for does not count."""
     try:
         names = [n for n in os.listdir(STATE_DIR) if n.endswith('.json')]
     except OSError:
         return None
     common = common_dir(cwd) if names and argv else None
-    if not common:
+    if not common or own_suite_here(cwd, argv):
         return None
     now = time.time()
     for name in names:
@@ -2222,7 +3109,7 @@ def cloud_redundant(cwd, argv):
             if e.get('tree') != tree:
                 continue
             if e['state'] in ('sent', 'queued'):
-                return (f"esa suite ya corre en la nube para este mismo código (run {rid}, suite {e['suite']}, commit "
+                return (f"esa suite ya corre {place_of(e)} para este mismo código (run {rid}, suite {e['suite']}, commit "
                         f"{e['sha'][:12]}). Espera su resultado con `~/.claude/scripts/cloud-tests wait {rid}` en "
                         f"segundo plano, sin ocupar un hueco aquí. [CLOUD_RUNNING {rid}]")
             src = 'en local' if e['state'] == 'local' else 'en la nube'
@@ -2232,7 +3119,8 @@ def cloud_redundant(cwd, argv):
 
 
 def expired_full_run(common, tree, full_name):
-    """True when a cloud run of the full suite on this tree expired: its local fallback is allowed."""
+    """True when a cloud run of the full suite on this tree expired: its local fallback is allowed. One that expired because
+    nobody needed it any more (`outdated`) allows nothing."""
     try:
         names = [n for n in os.listdir(STATE_DIR) if n.endswith('.json')]
     except OSError:
@@ -2245,6 +3133,7 @@ def expired_full_run(common, tree, full_name):
             continue
         if data.get('common') == common and any(
                 e.get('suite') == full_name and e.get('tree') == tree and e.get('state') in ('expired', 'mismatch')
+                and e.get('expired_reason') != 'outdated'
                 for e in (data.get('runs') or {}).values()):
             return True
     return False
@@ -2288,6 +3177,20 @@ def narrow_full_run(cwd, argv):
             f"di por qué: {FULL_WHY_ENV}='<motivo>' delante de heavy-job. [AFFECTED_ONLY]")
 
 
+def own_suite_here(cwd, argv):
+    """True when ARGV is the suite of the run on this machine that this very process works for (a suite that calls
+    `heavy-job run` itself): whether the full suite was needed was settled when it was requested."""
+    rid, common = os.environ.get(HERE_RUN_ENV), common_dir(cwd)
+    for name in os.listdir(STATE_DIR) if rid and common and os.path.isdir(STATE_DIR) else ():
+        if name.endswith('.json'):
+            with contextlib.suppress(OSError, ValueError), open(os.path.join(STATE_DIR, name)) as f:
+                data = json.load(f)
+                e = (data.get('runs') or {}).get(rid) or {}
+                if data.get('common') == common and running_here(e):
+                    return same_suite(argv, e.get('local_match') or [])
+    return False
+
+
 def cmd_local_guard(args):
     """For heavy-job: exit 3 with the reason when running ARGV in CWD would repeat a cloud run (in flight, or green
     within GREEN_REUSE_S) of the same suite on the same code; exit 4 with the reason when ARGV is the full suite and the
@@ -2298,7 +3201,7 @@ def cmd_local_guard(args):
         print(why)
         sys.exit(3)
     try:
-        why = narrow_full_run(cwd, args.argv)
+        why = None if own_suite_here(cwd, args.argv) else narrow_full_run(cwd, args.argv)
     except Exception:  # never block a job because the selector broke
         why = None
     if why:
@@ -2349,6 +3252,8 @@ def cmd_result(args):
         e = data['runs'].get(args.run)
         if not e:
             die(3, f'UNKNOWN {args.run}')
+        if 'here' in e:   # the environment of the job is for who launches it
+            e = dict(e, here={k: v for k, v in e['here'].items() if k != 'env'})
         print(json.dumps(dict(e, result=redact_result(e['result'])) if 'result' in e else e, indent=1, ensure_ascii=False))
 
 
@@ -2379,14 +3284,14 @@ def cmd_status(args):
     limit = account_limit(time.time())
     with ledger(proj) as data:
         now = time.time()
-        r = data.get('runner')
         print(f"project={proj.key} repo={proj.slug} eligible={'yes' if not eligibility(proj) else 'no: ' + eligibility(proj)}")
-        if r:
+        for r in runners(data):
             print(f"runner={r['session']} runs={r.get('runs', 0)}/{MAX_RUNS_PER_RUNNER} age_h={int((now - r['created']) / 3600)}"
                   f"{' DEAD' if r.get('dead') else ''} "
-                  f"usable={'yes' if runner_usable(r, now) else 'no'} busy={'yes' if runner_busy(data) else 'no'}")
-        else:
+                  f"usable={'yes' if runner_usable(r, now) else 'no'} busy={'yes' if runner_busy(data, r) else 'no'}")
+        if not runners(data):
             print('runner=none')
+        print(f"runners_working={sum(runner_busy(data, r) for r in runners(data))} runners_max={RUNNERS_MAX}")
         lim = note_limit(data, now, limit)
         if lim:
             print(f"account_limit={lim['what']} until={hhmm(lim['until'])} source={lim['source']}: nothing is launched, "
@@ -2394,6 +3299,7 @@ def cmd_status(args):
         if data.get('launch_backoff_until', 0) > now:
             print(f"launch_backoff_min={int((data['launch_backoff_until'] - now) / 60) + 1}")
         print(f"queued={len(queued_ids(data))}")
+        print(measures(data, now))
         for rid, e in sorted(data['runs'].items(), key=lambda kv: kv[1]['created'])[-15:]:
             print('  ' + describe(rid, e, now, data))
         for rid in queued_ids(data):  # a queued run older than the last 15 would otherwise not show
@@ -3174,11 +4080,12 @@ def ios_build_fetch(args):
 def cmd_runner(args):
     proj = Project(args.repo)
     with ledger(proj) as data:
-        if args.forget and data.get('runner'):
-            data['runner']['dead'] = True
-            print(f"FORGOTTEN {data['runner']['session']}")
+        if args.forget and runners(data):
+            for r in runners(data):
+                r['dead'] = True
+                print(f"FORGOTTEN {r['session']}")
         else:
-            print(json.dumps(data.get('runner'), ensure_ascii=False))
+            print('\n'.join(json.dumps(r, ensure_ascii=False) for r in runners(data)) or 'null')
 
 
 def cmd_brief(args):
@@ -3325,6 +4232,12 @@ def rename_session(session, title):
         return None
 
 
+def own_sessions(data):
+    """The ids of the cloud sessions this ledger proves are its runners: the ones in use, the retired, those of its runs."""
+    known = runners(data) + (data.get('retired') or []) + list(data['runs'].values())
+    return {sid_key(x.get('session')) for x in known} - {''}
+
+
 def rename_targets(data, sessions, now, archiving=()):
     """(session, expected title) for the active runners this ledger proves are its own whose title differs. The proof is
     the one `sweep_targets` asks for, minus the idle and busy rules (a working runner is renamed too). A ledger written
@@ -3337,11 +4250,7 @@ def rename_targets(data, sessions, now, archiving=()):
     if not name or not isinstance(data.get('runs'), dict):
         return []
     want = runner_title(name)
-    r = data.get('runner') or {}
-    proven = {sid_key(x.get('session')) for x in data.get('retired') or []}
-    proven |= {sid_key(e.get('session')) for e in data['runs'].values() if e.get('session')}
-    proven.add(sid_key(r.get('session')))
-    proven.discard('')
+    proven = own_sessions(data)
     skip = {sid_key(s.get('id')) for s in archiving}
     repo = (data.get('repo') or '').lower()
     out = []
@@ -3363,11 +4272,8 @@ def sweep_targets(data, sessions, now):
     its id is in the ledger (the runner, a retired one or a run's session), it is a real cloud session, still active,
     not working, quiet for SWEEP_GRACE_S (a runner cut by a limit may still publish its result: 2026-11-19), no sent run
     waits on it, and it is not the usable current runner (a current one that failed or is used up does go)."""
-    r = data.get('runner') or {}
-    proven = {sid_key(x.get('session')) for x in data.get('retired') or []}
-    proven |= {sid_key(e.get('session')) for e in data['runs'].values() if e.get('session')}
-    proven.add(sid_key(r.get('session')))
-    proven.discard('')
+    r = data.get('runner') or {}   # of several without a run, the last used is the one that stays
+    proven = own_sessions(data)
     busy = {sid_key(e.get('session')) for e in data['runs'].values() if e.get('state') == 'sent'}
     current = sid_key(r.get('session'))
     repo = (data.get('repo') or '').lower()
@@ -3467,6 +4373,8 @@ def cmd_sweep(args):
         print(f'SKIP {err}')
         sessions = None
     revive_pumps(args.dry_run)
+    if not args.dry_run:
+        forget_old_waits(now)
     if sessions is None:
         return
     log = os.path.join(STATE_DIR, 'sweep.log')
@@ -3476,9 +4384,9 @@ def cmd_sweep(args):
                 if not isinstance(data.get('runs'), dict):
                     continue
                 targets = sweep_targets(data, sessions, now)
-                r = data.get('runner') or {}
-                if not args.dry_run and any(sid_key(s['id']) == sid_key(r.get('session')) for s in targets):
-                    r['dead'] = True  # failed or used up: the next run launches a fresh runner
+                for r in runners(data) if not args.dry_run else ():
+                    if sid_key(r.get('session')) in {sid_key(s['id']) for s in targets}:
+                        r['dead'] = True  # failed, used up or spare: a later run launches a fresh one
             done = []
             for s in targets:
                 line = (f"{key} {s['id']} bucket={s.get('status_bucket')} last={str(s.get('last_event_at'))[:16]} "
@@ -3567,7 +4475,7 @@ def self_test():
         return 1
     tmp = tempfile.mkdtemp(prefix='cloud-tests-selftest-')
     env = dict(os.environ, CLOUD_TESTS_STATE=os.path.join(tmp, 'state'), CLOUD_TESTS_ALLOW_ANY_REMOTE='1',
-               CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1', FAKE_CLAUDE_LOG=os.path.join(tmp, 'claude.log'),
+               CLOUD_TESTS_OWN_KEY='1', CLOUD_TESTS_NO_PUMP='1', CLOUD_TESTS_RUNNERS_MAX='1', FAKE_CLAUDE_LOG=os.path.join(tmp, 'claude.log'),
                CLOUD_TESTS_LIMIT='none',  # never the real account's usage
                CLOUD_TESTS_API='http://127.0.0.1:9', CLOUD_TESTS_CREDENTIALS=os.path.join(tmp, 'no-login.json'),
                HEAVY_JOB_BIN=HEAVY_JOB_BIN, **self_test_heavy_job_env(tmp))
@@ -3930,9 +4838,8 @@ def self_test():
     sh('echo 12 > a.txt && git commit -qam twelve && git push -q origin main')
     p = ct(['request', '--suite', 'ci'])
     run_r1 = p.stdout.split()[1] if p.stdout.startswith('SENT') else ''
-    sh('echo 13 > a.txt && git commit -qam thirteen && git push -q origin main')
-    tree13 = tree_now()
-    p = ct(['request', '--suite', 'ci'])
+    tree12 = tree_now()
+    p = ct(['request', '--suite', 'unit'])  # of a newer commit, the first one would be outdated when it comes back
     run_r2 = p.stdout.split()[1] if p.stdout.startswith('QUEUED') else ''
     check('queue: the second request waits behind the first', bool(run_r1) and bool(run_r2), p.stdout)
     edit_ledger(lambda d: d['runs'][run_r1].update(deadline=time.time() - 1))
@@ -3953,7 +4860,7 @@ def self_test():
     check('launch failure: after the backoff the queue moves again with a new runner',
           launches() == before_l + 2 and ledger_data()['runs'][run_r2]['state'] == 'sent' and 'launch_backoff_until' not in ledger_data(),
           p.stdout)
-    publish(run_r2, tree13)
+    publish(run_r2, tree12)
     ct(['poll'])
 
     # A queued run that never gets a runner expires.
@@ -4246,6 +5153,12 @@ def self_test():
     return 1 if failures else 0
 
 
+HELP_HERE = """a suite on this machine, when the cloud would leave it in its queue and heavy-job has room for it now:
+  the recipe says how with `here` (a command it declares for that suite; `affected.here: true` for the selected tests)
+  request   answers HERE <run> when it started here, QUEUED <run> not_here=<why not> when it did not; `wait` is the same
+  request --cloud   only a cloud result will do
+  check     prints HERE mode=... with=<suites that can also run here> without=<the others>"""
+
 HELP_AFFECTED = """Only the affected tests (recipe section `affected`; projects without it run the full suite as before):
   affected [--base REF] [--ref REF | --worktree] [--json]
                            AFFECTED tests=N steps=N files=N base=B@sha, or FULL suite=S why="..."; FILE / TEST / RUN
@@ -4273,7 +5186,7 @@ HELP_BUILDS = """App builds (never on this machine; the files are unsigned or de
 def main():
     ap = argparse.ArgumentParser(prog='cloud-tests', description=__doc__.split('\n')[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 epilog=HELP_AFFECTED + '\n\n' + HELP_BUILDS)
+                                 epilog='\n\n'.join((HELP_AFFECTED, HELP_HERE, HELP_BUILDS)))
     ap.add_argument('--repo', help='checkout or worktree of the project (default: current directory)')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('check')
@@ -4288,6 +5201,8 @@ def main():
     p.add_argument('--requester', help='who asks (session id or label)')
     p.add_argument('--deadline-min', type=int)
     p.add_argument('--skip-preflight', action='store_true', help='do not run the recipe\'s preflight commands')
+    p.add_argument('--cloud', action='store_true', help='only a cloud result counts (a proof to publish): this machine is '
+                                                        'never used and a result from it is not reused')
     sub.add_parser('poll')
     p = sub.add_parser('affected', help='the tests a change reaches, from the recipe section `affected`')
     p.add_argument('--ref', help='commit or branch to look at (default: HEAD)')
@@ -4311,9 +5226,13 @@ def main():
     p.add_argument('--command')
     sub.add_parser('status')
     p = sub.add_parser('runner')
-    p.add_argument('--forget', action='store_true')
+    p.add_argument('--forget', action='store_true',
+                   help='drop them: one with a run goes on working, and no longer counts for runners_max')
     sub.add_parser('brief')
     sub.add_parser('pump')
+    p = sub.add_parser('here-run')   # what heavy-job runs for a suite on this machine; never by hand
+    p.add_argument('run')
+    p.add_argument('token')
     p = sub.add_parser('sweep', help='restart the dead pumps of projects with queued or sent runs; archive unneeded runners')
     p.add_argument('--dry-run', action='store_true',
                    help='print WOULD_PUMP / WOULD_ARCHIVE / WOULD_RENAME lines and change nothing')
@@ -4348,7 +5267,7 @@ def main():
         sys.exit(self_test())
     {'check': cmd_check, 'request': cmd_request, 'poll': cmd_poll, 'affected': cmd_affected, 'wait': cmd_wait, 'result': cmd_result,
      'record-local': cmd_record_local, 'status': cmd_status, 'runner': cmd_runner, 'brief': cmd_brief,
-     'local-guard': cmd_local_guard, 'stop-local': cmd_stop_local, 'pump': cmd_pump, 'sweep': cmd_sweep,
+     'here-run': cmd_here_run, 'local-guard': cmd_local_guard, 'stop-local': cmd_stop_local, 'pump': cmd_pump, 'sweep': cmd_sweep,
      'build': cmd_build, 'build-wait': cmd_build_wait, 'build-fetch': cmd_build_fetch}[args.cmd](args)
 
 
