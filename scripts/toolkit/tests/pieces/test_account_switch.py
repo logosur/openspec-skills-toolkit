@@ -180,6 +180,10 @@ class AccountSwitchTest(unittest.TestCase):
         return {"type": "user", "isMeta": True, "timestamp": stamp,
                 "origin": {"kind": "peer", "from": "local_x", "body": "[cambio de cuenta] sigue"}}
 
+    def told(self):
+        """It got its notice and answered it: the notice alone settles nothing (`TwoNoticesAtMost`)."""
+        return self.delivery(), self.stamped(answer('Sigo.'), 5)
+
     def run_cmd(self, *args, tz=None):
         env = self.env(**({'TZ': tz} if tz else {}))
         out = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env,
@@ -459,7 +463,7 @@ class AccountSwitchTest(unittest.TestCase):
 
     def test_claim_drops_the_sessions_that_already_hold_the_resume(self):
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
-        self.transcript('hard2', [user('x'), answer(LIMIT, error=True), self.delivery()])
+        self.transcript('hard2', [user('x'), answer(LIMIT, error=True), *self.told()])
         self.event([('hard1', 'hard'), ('hard2', 'hard')], at=time.time() - 300)
         text = self.hook(mode='bypassPermissions')
         self.assertIn('local_hard1', text)
@@ -486,7 +490,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.event(list(sessions), **data)
 
     def test_mine_says_yes_to_the_fresh_claimant_and_lists_who_is_left(self):
-        self.transcript('hard2', [self.delivery()])
+        self.transcript('hard2', [*self.told()])
         self.claimed_event()
         rc, out = self.run_rc('mine', sid='me')
         self.assertEqual(rc, 0, out)
@@ -496,8 +500,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertNotIn('local_hard2', out)
 
     def test_mine_says_nothing_is_left_when_everyone_got_it(self):
-        self.transcript('hard1', [self.delivery()])
-        self.transcript('hard2', [self.delivery()])
+        self.transcript('hard1', [*self.told()])
+        self.transcript('hard2', [*self.told()])
         self.claimed_event()
         rc, out = self.run_rc('mine', sid='me')
         self.assertEqual(rc, 0, out)
@@ -1135,8 +1139,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertEqual(kinds(), {'boss': 'watcher', 'hard1': 'hard'})
         # a turn from before the switch does not count
         self.assertEqual(kinds(), {'boss': 'watcher', 'hard1': 'hard'})
-        # it received the resume
-        self.transcript('boss', [user('x'), self.delivery()])
+        # it received the resume and answered
+        self.transcript('boss', [user('x'), *self.told()])
         self.assertEqual(kinds(), {'hard1': 'hard'})
         # it ran a turn after the switch (the app woke it by itself)
         self.transcript('boss', [user('x'), self.stamped(answer('Rearmo el vigilante.'), 100)])
@@ -1301,7 +1305,7 @@ class AccountSwitchTest(unittest.TestCase):
     def test_a_tasks_session_is_dropped_once_it_ran_a_turn_or_holds_the_resume(self):
         self.tasks_scene()
         self.app_log_lines(('local_rep', 55, 2))
-        self.transcript('rep', [user('x'), self.delivery()])
+        self.transcript('rep', [user('x'), *self.told()])
         self.assertEqual(self.refreshed(), {})
         self.transcript('rep', [user('x'), self.stamped(answer('Relanzo la espera.'), 30)])
         self.assertEqual(self.refreshed(), {})
@@ -1312,7 +1316,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertEqual([s['kind'] for s in mod.pending_sessions(event)], ['tasks'])
         self.transcript('rep', [user('x'), self.stamped(answer('Relanzo la espera.'), 30)])
         self.assertEqual(mod.pending_sessions(event), [])
-        self.transcript('rep', [user('x'), self.delivery()])
+        self.transcript('rep', [user('x'), *self.told()])
         self.assertEqual(mod.pending_sessions(event), [])
 
     def test_a_tasks_session_that_already_ran_a_turn_is_not_resumed_at_claim(self):
@@ -1624,7 +1628,7 @@ class AccountSwitchTest(unittest.TestCase):
 
     def test_questions_pending_drops_a_delivered_or_archived_session(self):
         self.questions_event([self.item()])
-        self.transcript('box', [user('x'), self.delivery()])
+        self.transcript('box', [user('x'), *self.told()])
         self.assertEqual(self.pending(), {})
         self.dialog_open('box')
         self.record('box', isArchived=True)
@@ -2964,7 +2968,7 @@ sys.exit(0 if done else 75)
         self.assertNotIn('local_hard2', out)   # a refusal is settled: nothing is owed to it, and it is not listed
         rows = {r['sessionId']: r for r in self.saved_event()['sessions']}
         self.assertEqual('denegada', rows['local_hard2']['resume_why'])
-        self.transcript('hard1', [self.delivery()])
+        self.transcript('hard1', [*self.told()])
         rc, out = self.run_with_approval('mine')
         self.assertIn('No falta ninguna', out)   # a refusal is not a pending resume
 
