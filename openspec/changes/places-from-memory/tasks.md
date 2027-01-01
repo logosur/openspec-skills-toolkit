@@ -3,23 +3,38 @@
 Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pieces/test_heavy_job_places.py` unless another file is named.
 
 ## 1. Places
-- [ ] 1.1 Two threads for each place (D1); the table of `test_heavy_job.py::SlotCountTest` with the new values, and the scenarios of PM1
-- [ ] 1.2 What else reads the count: `here` in `cloud-tests` stays off on a machine with one place
+- [ ] 1.1 Two threads for each place, and four when the memory cannot be read (D1): the scenarios of PM1. Tests that change because the count does: the table of
+  `test_heavy_job.py::SlotCountTest` (12 threads and 62 GiB, 3 → 6; 32 and 62, 6; 64 and 250, 16 → 30; 8 and 31, 2; 8 and 15.3, 1; 32 and 4, 1) and
+  `test_a_missing_or_wrong_value_is_auto` (3 → 6)
+- [ ] 1.2 `here` of `cloud-tests` with 4 threads and 24 GiB, and with one place
 
 ## 2. Pause
-- [ ] 2.1 `need` in the json of the slot; weight and need in `slot_holders` (D3)
-- [ ] 2.2 `admission_block` skips the pause when the memory covers it, for who waits, for the pass-by and for `status` (D3)
+- [ ] 2.1 The stamp of a slot carries the places asked for and the need; `slot_holders` reads them, counts a job once, and takes a held slot with the stamp of a dead process
+  and no json as just started (D3)
+- [ ] 2.2 `admission_block` skips the pause when what is left covers the one that waits, for who waits, for the pass-by and for `status`. Test that changes because the rule does:
+  `test_settle_names_the_pid_and_the_time_left` expects the pause with 99 GiB free, so it gets little memory
+- [ ] 2.3 A first waiter in the pause is not passed
 
 ## 3. status
-- [ ] 3.1 One look at the cgroups and at `/proc/stat`, and the comparison of two (D4, D5)
-- [ ] 3.2 The text and `threads` in the JSON
+- [ ] 3.1 One look at the cgroups and the comparison of two (D4, D5)
+- [ ] 3.2 The text, and `threads` in the JSON: `total`, `busy`, `jobs`, `sessions`, `by_project` (`project`, `threads`), `containers`, `rest`, `seconds`
 
 ## 4. Say
-- [ ] 4.1 Docstring, rule, module notes, README, behaviour contracts
+- [ ] 4.1 Docstring, rule (what a place means now, and that to be alone a job asks for more places than there are), module notes, README, new behaviour contracts
+  (the existing ones stay true as written)
 
 ## 5. Prove
-- [ ] 5.1 Load test, in the cloud, of under ten minutes. Written before it runs: with a place for every two threads the batch ends no later than with one for every
-  four (5 % of margin), and the work of normal priority beside it takes at most 1.25 times what it takes then. If either fails, the brake of D2 is specified and added
-- [ ] 5.2 The same 24 hours replayed: two, three and six places
+- [ ] 5.1 Load test in the cloud (`scripts/cloud/places-load.py`), of under fifteen minutes, with the real program and the shipped config. Written before it runs:
+  - 12 threads are the scale: on a machine with others, what each job and each piece of work beside uses is scaled by threads / 12, and the places are literally 3, 4 and 6.
+  - Two batches of 24 jobs asked for at once. The mix, as measured (F3): 8 of 0.25 threads, 1 of 1.25, 5 of 3.5, and 10 that use a container for 1.3. The worst: each calm for a third of
+    its time and then with 4 threads, half of them in containers. Each job has a fixed amount of work, so it lasts longer when the threads do not reach.
+  - Beside them, as measured, work of normal priority: three sessions of 2.5 threads and containers of 2.
+  - Priorities with cgroup weights: 20 for each job, 100 for each session and each container. A run that cannot set them is void (exit 2), as one where the places were not in use.
+  - Each number of places twice, in the order 3, 4, 6, 6, 4, 3, and the mean of both. Said for each: the end of the last job, of the median one and of the mean, and the work done beside.
+  - Passes with 6 when the last end and the median end are at most 1.05 times those of the best of the others in both batches, and in the worst one the work beside takes at most
+    1.25 times what it takes with 3. What a failure leads to: D2
+- [ ] 5.2 The same 24 hours replayed with two, three, four and six places: the wait, and from asked to ended
 - [ ] 5.3 Full suite in the cloud, and a review by somebody who did not write it
-- [ ] 5.4 On the machine: an hour before and after, with waits, free memory, processor pressure and exits by time limit
+- [ ] 5.4 On the machine: an hour with three places (from the history kept) against an hour with six. For each kind of job, the wait, the length and from asked to ended; free
+  memory, processor pressure, and the jobs that end other than 0, reading the new ones
+- [ ] 5.5 After installing: the fixed number of the machine is taken away, `status` still says 6, and its figures of a known load in a scope are right
