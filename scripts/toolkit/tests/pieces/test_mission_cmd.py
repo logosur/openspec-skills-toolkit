@@ -42,11 +42,15 @@ class CommandBase(Base):
         self.assertEqual(got or 0, code, f'{argv}\n{out.getvalue()}{err.getvalue()}')
         return out.getvalue() + err.getvalue()
 
-    def open(self, *extra, slug='export-invoices', code=0, source='order:message 1'):
+    def open(self, *extra, slug='export-invoices', code=0, source='order:message 1', raw=False):
         argv = ['open', '--goal', 'export the invoices', '--source', source, '--dir', self.repo]
         argv += ['--slug', slug] if slug else []
-        text = self.run_(*argv, *extra, code=code)
-        return missions.get(self.key, text.split()[1]) if not code else text
+        votes = ['--votes', 'steps', 'steps', 'steps'] if slug else []
+        text = self.run_(*argv, *extra, *votes, code=code)
+        if code or raw:
+            return text
+        made = next(line for line in text.splitlines() if line.startswith('OPENED'))
+        return missions.get(self.key, made.split()[1])
 
     def carried_feature(self):
         """A feature mission with its worktree, branch and a session that carries it."""
@@ -115,7 +119,7 @@ class OpenTest(CommandBase):
 class ListTest(CommandBase):
     def test_list_and_show_say_what_there_is_and_what_cannot_be_read(self):
         made = self.open()
-        gone = self.open(slug='other')
+        gone = self.open(slug='other', source='backlog:row 2')
         self.run_('close', gone['id'], '--why', 'dropped', '--dir', self.repo)
         text = self.run_('list', '--dir', self.repo)
         self.assertIn(made['id'], text)
@@ -218,7 +222,7 @@ class WaitTest(CommandBase):
 
 
     def test_a_job_that_runs_and_a_mission_that_is_open_are_waited_for_and_ended_ones_are_not(self):
-        made, other = self.open(), self.open('--finish', 'commit', slug=None)
+        made, other = self.open(), self.open('--finish', 'commit', slug=None, source='backlog:row 2')
         job = os.path.join(self.home, 'jobs', 'job-1')
         self.write(job, 'job.json', json.dumps({'requested_ts': time.time()}))
         for target in ('job:job-1', f'mission:{other["id"]}'):
@@ -344,7 +348,7 @@ class DoneTest(CommandBase):
 
 class CloseTest(CommandBase):
     def test_close_looks_at_the_disk_reopen_brings_it_back_and_park_sets_it_aside(self):
-        made = self.open()
+        made = self.open(source='backlog:row 1')
         self.assertIn('--why', self.run_('close', made['id'], '--dir', self.repo, code=6))
         self.run_('close', made['id'], '--why', 'he cancelled it', '--dir', self.repo)
         self.assertEqual(self.get(made)['state'], 'closed')
@@ -356,6 +360,260 @@ class CloseTest(CommandBase):
         self.assertIn('totals', json.dumps(made['history']))
         self.run_('park', made['id'], '--why', 'waits for the design', '--dir', self.repo)
         self.assertEqual(self.get(made)['state'], 'parked')
+
+
+class SetAsideTest(CommandBase):
+    """H46: an order of the developer is never set aside in silence."""
+
+    def said(self, text, cli='cli-sup', typed=True):
+        row = {'type': 'user', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()),
+               'message': {'role': 'user', 'content': text}}
+        if typed:
+            row['origin'] = {'kind': 'human'}
+        folder = os.path.join(self.home, 'projects', 'demo')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f'{cli}.jsonl'), 'a') as fh:
+            fh.write(json.dumps(row) + '\n')
+
+    def park(self, made, *extra, code=0, verb='park'):
+        return self.run_(verb, made['id'], '--why', 'behind other work', '--dir', self.repo, *extra, code=code)
+
+    def test_a_reason_of_its_own_does_not_park_an_order(self):
+        made = self.open()
+        text = self.park(made, code=2)
+        for flag in ('--his-words', '--limit', '--until'):
+            self.assertIn(flag, text)
+        self.assertEqual(self.get(made)['state'], 'open')
+        self.park(self.open(slug='other', source='backlog:row 3'))          # not an order of his: a reason is enough
+
+    def test_his_words_have_to_be_words_he_typed(self):
+        made = self.open()
+        self.said('leave the invoices for the next week, please', typed=False)
+        self.park(made, '--his-words', 'leave the invoices for the next week', code=3)
+        self.park(made, '--his-words', 'yes', code=3)
+        self.said('Leave the invoices for the next week, please.')
+        self.park(made, '--his-words', 'leave the invoices for the next week', code=3)   # not literal
+        self.park(made, '--his-words', 'Leave the invoices for the next week')
+        made = self.get(made)
+        self.assertEqual((made['state'], made['park']['by']), ('parked', 'words'))
+        self.assertIsNone(progress.park_due(made, time.time() + 10 ** 7))
+
+    def test_the_same_words_for_two_missions(self):
+        first, second = self.open(), self.open(slug='other')
+        self.said('Leave both of them for the next week.')
+        self.park(first, '--his-words', 'Leave both of them for the next week')
+        self.assertIn(first['id'], self.park(second, '--his-words', 'Leave both of them for the next week'))
+        self.assertEqual(self.get(second)['state'], 'parked')
+
+    def test_a_hard_limit_holds_it_only_while_it_is_asked(self):
+        made = self.open()
+        self.park(made, '--limit', 'ask:q-1', code=3)
+        queue = library().providers.ask_queue_module()
+        root = queue.project_root(self.repo)
+        path = queue.queue_path(root)
+        item = {'id': 'q-1', 'status': 'open', 'project': root}
+        self.write(os.path.dirname(path), os.path.basename(path), json.dumps(item) + '\n')
+        self.park(made, '--limit', 'ask:q-1')
+        self.assertIsNone(progress.park_due(self.get(made)))
+        self.write(os.path.dirname(path), os.path.basename(path), json.dumps(dict(item, status='answered')) + '\n')
+        self.assertIn('q-1', progress.park_due(self.get(made)))
+
+    def test_any_other_pause_has_an_hour_and_is_told_when_it_passes(self):
+        made = self.open()
+        self.park(made, '--minutes', str(60 * 25), code=2)                   # a pause of days is not a pause
+        self.park(made, '--until', '2001-01-01T00:00:00+00:00', code=2)
+        self.assertIn('next message', self.park(made, '--minutes', '30'))
+        made = self.get(made)
+        self.assertIsNone(progress.park_due(made))
+        self.assertNotIn('SET ASIDE', self.run_('list', '--dir', self.repo))
+        self.assertIn('passed', progress.park_due(made, time.time() + 3600))
+        self.assertIn('clock', progress.park_due(made, time.time() - 3600))  # a clock stepped back ends nothing
+        missions.update(self.key, made['id'], lambda rec: rec['park'].update(until=iso(time.time() - 60)))
+        self.assertIn(f'SET ASIDE {made["id"]}', self.run_('list', '--dir', self.repo))
+
+    def test_what_was_parked_before_this_rule_and_what_cannot_be_read(self):
+        made = self.open()
+        missions.update(self.key, made['id'], lambda rec: rec.update(state='parked'))
+        self.assertIn(f'SET ASIDE {made["id"]}', self.run_('list', '--dir', self.repo))
+        self.write(os.path.dirname(missions.path_of(self.key, made['id'])), 'm-bad00000.json', '{')
+        self.run_('park', 'm-bad00000', '--why', 'x', '--minutes', '5', '--dir', self.repo, code=5)
+
+    def test_closing_it_unproved_is_setting_it_aside_too(self):
+        made = self.open()
+        self.assertIn('--his-words', self.park(made, verb='close', code=2))
+        self.said('Drop the export of the invoices.')
+        self.park(made, '--his-words', 'Drop the export of the invoices', verb='close')
+        self.assertEqual(self.get(made)['state'], 'closed')
+
+
+class PathsTest(CommandBase):
+    """H48: a mission records what it will change and names the open ones that change the same."""
+
+    def test_an_open_mission_that_shares_a_path_is_named_first(self):
+        first = self.open('--paths', 'src/a.py', './docs/')
+        self.assertEqual(first['paths'], ['src/a.py', 'docs'])
+        for given, shared in ((os.path.join(self.repo, 'src', 'a.py'), 'src/a.py'), ('docs/x.md', 'docs/x.md'), ('.', 'src/a.py, docs')):
+            with self.subTest(given):
+                text = self.open('--paths', given, '--finish', 'commit', slug=None, code=0, raw=True)
+                self.assertLess(text.index(f'SHARES {shared} with {first["id"]}'), text.index('OPENED'))
+        text = self.open('--paths', 'src/b.py', 'doc', '--finish', 'commit', slug=None, raw=True)
+        self.assertNotIn(f'with {first["id"]}', text)               # a name that only begins alike shares nothing
+
+    def test_only_open_missions_count_and_what_cannot_be_read_is_said(self):
+        first = self.open('--paths', 'a.py', source='backlog:row 1')
+        self.run_('park', first['id'], '--why', 'later', '--dir', self.repo)
+        self.assertNotIn('SHARES', self.open('--paths', 'a.py', '--finish', 'commit', slug=None, raw=True))
+        other = self.open('--finish', 'commit', slug=None)
+        self.write(os.path.dirname(missions.path_of(self.key, first['id'])), 'm-bad00000.json', '{')
+        self.assertIn('NOT KNOWN', self.run_('step', other['id'], '--paths', 'c.py', '--dir', self.repo))
+
+    def test_the_paths_said_later_are_checked_too(self):
+        first = self.open('--paths', 'a.py')
+        second = self.open(slug='other')
+        self.assertIn(f'SHARES a.py with {first["id"]}', self.run_('step', second['id'], '--paths', 'a.py', '--dir',
+                                                                  self.repo))
+        self.assertEqual(self.get(second)['paths'], ['a.py'])
+
+
+class RejectedTest(CommandBase):
+    """H49: after two deliveries he rejected, the third is shown to him before more changes."""
+
+    def rejected(self, made, words, code=0, second=0):
+        row = {'type': 'user', 'origin': {'kind': 'human'},
+               'timestamp': time.strftime('%Y-%m-%dT%H:%M:', time.gmtime()) + f'{second:02d}.999Z',
+               'message': {'role': 'user', 'content': words}}
+        folder = os.path.join(self.home, 'projects', 'demo')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'cli-sup.jsonl'), 'a') as fh:
+            fh.write(json.dumps(row) + '\n')
+        return self.run_('reject', made['id'], '--his-words', words, '--dir', self.repo, code=code)
+
+    def delivered(self, made, code=0):
+        return self.run_('done', made['id'], '--dir', self.repo, code=code)
+
+    def finished(self):
+        made = self.open('--finish', 'file:out.txt', slug=None)
+        self.write(self.repo, 'out.txt', 'x\n')
+        return made
+
+    def test_the_third_delivery_waits_until_he_has_seen_it(self):
+        made = self.finished()
+        self.delivered(made)
+        self.rejected(made, 'That is not what I asked for.', second=1)
+        self.assertEqual(self.get(made)['state'], 'open')
+        self.rejected(made, 'That is not what I asked for.', code=3, second=1)    # one message is one rejection
+        self.delivered(made)                                                    # the second delivery needs nothing
+        self.rejected(made, 'Still wrong, the totals are missing.', second=2)
+        text = self.delivered(made, code=6)
+        self.assertIn('mission present', text)
+        self.assertIn('mission present', self.run_('close', made['id'], '--why', 'x', '--limit', 'ask:q', '--dir', self.repo,
+                                                   code=6))
+        self.run_('present', made['id'], '--what', os.path.join(self.home, 'no'), '--dir', self.repo, code=2)
+        self.run_('present', made['id'], '--what', os.path.join(self.repo, 'out.txt'), '--dir', self.repo)
+        self.delivered(made)
+        self.rejected(made, 'No, the dates are wrong as well.', second=3)       # what was shown was the one before
+        self.delivered(made, code=6)
+
+    def test_a_new_mission_of_the_same_change_does_not_start_before_it(self):
+        made = self.open(source='backlog:row 1')
+        self.rejected(made, 'That is not what I asked for.', second=1)
+        self.rejected(made, 'Still wrong, the totals are missing.', second=2)
+        self.run_('close', made['id'], '--why', 'start again', '--dir', self.repo, code=6)
+        missions.update(self.key, made['id'], lambda rec: rec.update(state='closed'))
+        self.assertIn(made['id'], self.open(code=3))
+
+    def test_words_he_did_not_type_reject_nothing(self):
+        made = self.finished()
+        self.run_('reject', made['id'], '--his-words', 'I never wrote any of this', '--dir', self.repo, code=3)
+        self.assertFalse(self.get(made).get('rejected'))
+
+
+class VoteTest(CommandBase):
+    """H50: the size of the process of a feature is voted."""
+
+    def voted(self, *votes, code=0, slug='export-invoices'):
+        argv = ['open', '--goal', 'g', '--source', 'spec:s', '--kind', 'feature', '--dir', self.repo]
+        argv += ['--slug', slug] if slug else []
+        text = self.run_(*argv, *(['--votes', *votes] if votes else []), code=code)
+        return missions.get(self.key, text.split()[1]) if not code else text
+
+    def test_a_feature_without_the_vote_of_three_or_five_does_not_open(self):
+        for votes in ((), ('steps',), ('steps', 'steps'), ('steps',) * 4, ('steps', 'steps', 'perhaps')):
+            with self.subTest(votes=votes):
+                self.assertIn('vote', self.voted(*votes, code=2))
+        self.assertEqual(missions.all(self.key), [])
+
+    def test_the_vote_is_kept_and_says_how_it_ends(self):
+        made = self.voted('steps', 'direct', 'steps')
+        self.assertEqual(made['vote'], {'votes': ['steps', 'direct', 'steps'], 'result': 'steps'})
+        self.assertIn('tasks', made['finish'])
+        made = self.voted('direct', 'direct', 'steps', 'direct', 'steps', slug=None)
+        self.assertEqual((made['vote']['result'], made['finish']), ('direct', ['integration']))
+
+    def test_support_needs_none(self):
+        self.open('--finish', 'commit', slug=None)
+
+
+class QuestionFormTest(CommandBase):
+    """The queue refuses «nothing» as what a question blocks only while a record names it as `ask:<id>`: nothing else may be
+    written for a question, or the work that waits for it would not be seen."""
+
+    def queued(self, status='open'):
+        queue = library().providers.ask_queue_module()
+        root = queue.project_root(self.repo)
+        path = queue.queue_path(root)
+        self.write(os.path.dirname(path), os.path.basename(path),
+                   json.dumps({'id': 'q-1', 'status': status, 'project': root}) + '\n')
+
+    def names_it(self, made):
+        """What the queue reads of a record, as it reads it."""
+        rec = self.get(made)
+        return 'ask:q-1' in json.dumps([rec.get(part) for part in ('goal', 'wait', 'remaining')])
+
+    def test_a_parked_order_and_a_wait_name_the_question_in_one_form(self):
+        self.queued()
+        parked, waits = self.open(), self.open(slug='other')
+        self.run_('park', parked['id'], '--why', 'a hard limit', '--limit', 'ask:q-1', '--dir', self.repo)
+        self.assertEqual(self.get(parked)['park']['limit'], 'ask:q-1')
+        self.assertTrue(self.names_it(parked))
+        self.assertIsNone(progress.park_due(self.get(parked)))
+        self.run_('wait', waits['id'], '--on', 'ask:q-1', '--minutes', '30', '--dir', self.repo)
+        self.assertEqual(self.get(waits)['wait']['id'], 'ask:q-1')
+        self.assertTrue(self.names_it(waits))
+        self.assertTrue(progress.waiting(self.get(waits)))
+        self.queued('answered')
+        self.assertFalse(progress.waiting(self.get(waits)))
+        self.assertIn('ask:q-1', progress.park_due(self.get(parked)))
+
+    def test_any_other_form_is_refused(self):
+        self.queued()
+        made = self.open()
+        for given in ('q-1', 'ASK:q-1', 'ask q-1', 'ask:ask:q-1', 'ask:q-1 and another'):
+            with self.subTest(given=given):
+                self.run_('park', made['id'], '--why', 'x', '--limit', given, '--dir', self.repo, code=3)
+        for given in ('third:q-1', 'third:ask:q-1', 'third:the answer to ask: q-1', 'ask:q-2'):
+            with self.subTest(given=given):
+                self.run_('wait', made['id'], '--on', given, '--minutes', '30', '--dir', self.repo, code=2)
+        self.assertEqual((self.get(made)['state'], self.get(made)['wait']), ('open', None))
+
+    def test_a_parked_mission_keeps_the_question_it_waits_for(self):
+        self.queued()
+        made = self.open()
+        self.run_('park', made['id'], '--why', 'a hard limit', '--limit', 'ask:q-1', '--dir', self.repo)
+        for extra in (('--clear',), ('--on', 'third:a signature', '--minutes', '30')):
+            self.run_('wait', made['id'], *extra, '--dir', self.repo, code=3)
+        self.assertTrue(self.names_it(made))
+
+    def test_a_rest_names_the_question_in_one_form_too(self):
+        made = self.open('--finish', 'proofs', 'deployment')
+        self.flow(self.repo, said='READY TO DEPLOY')
+        self.queued()
+        for given in ('q-1', 'ASK:q-1', 'ask q-1'):
+            with self.subTest(given=given):
+                self.run_('done', made['id'], '--remaining', 'the signature', given, '--where', 'x', '--dir', self.repo,
+                          code=6)
+        self.run_('done', made['id'], '--remaining', 'the signature', 'ask:q-1', '--dir', self.repo)
+        self.assertTrue(self.names_it(made))
 
 
 class AuditTest(CommandBase):

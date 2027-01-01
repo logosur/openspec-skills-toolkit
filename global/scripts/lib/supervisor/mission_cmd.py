@@ -1,5 +1,5 @@
-"""The `mission` command (supervision-hierarchy, H4, H8, H13, H14, H22): open, list, show, step, wait, done, close, reopen,
-park and audit. `register` hangs it from a parser; `python3 -m supervisor.mission_cmd` runs it by itself.
+"""The `mission` command (supervision-hierarchy, H4, H8, H13, H14, H22, H46, H47): open, list, show, step, wait, done,
+close, reopen, park, audit, and the orders of the developer (orders, order-add, order-accept). `register` hangs it from a parser; `python3 -m supervisor.mission_cmd` runs it by itself.
 
 It writes the record and looks at the disk. Who may run each command is decided by the hook (H39), which sees the subagent
 that calls; nothing here checks it. Exit 2: something is missing in the command. 3: not now. 5: a record cannot be used.
@@ -8,12 +8,13 @@ that calls; nothing here checks it. Exit 2: something is missing in the command.
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import time
 
-from . import (carriers, census, mission_progress, missions, projects, providers, settings, util, work_role, work_steps,
-               lock as lock_mod)
+from . import (carriers, census, mission_progress, missions, order_rows, projects, providers, settings, util, work_role,
+               work_steps, lock as lock_mod)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
 THIRD_PARTY_PARTS = ('deployment', 'proofs')    # what may still wait on somebody else when the work of the mission is done
@@ -22,6 +23,8 @@ ASKED_OF_HIM = ('developer', 'the developer', 'him', 'user', 'the user', 'owner'
 MIN_MESSAGE = 12
 LONG_AGO = '1970-01-01T00:00:00+00:00'
 NO_ORDER = {'at': None, 'until': None, 'message': None}
+VOTES = ('steps', 'direct')    # the three steps of the flow, or straight to the change
+PARK_MAX_S = 24 * 3600          # a pause nobody but the root decided: longer than a day is not a pause
 
 
 def _fail(code, text):
@@ -62,6 +65,64 @@ def _note(entry, rec):
     rec['history'].append({'at': util.now_iso(), **entry})
 
 
+# ------------------------------------------------------------------------------------------------- rejected deliveries
+
+def _peers(key, rec):
+    """The missions of the same change, this one included: a new record does not forget what he rejected."""
+    if not rec.get('slug'):
+        return [rec]
+    found = [one for one in missions.all(key) if one.get('slug') == rec['slug']]
+    return found if any(one['id'] == rec['id'] for one in found) else [*found, rec]
+
+
+def _not_before_he_saw_it(key, rec, code=missions.EXIT_REFUSED):
+    """H49. `shown` counts the rejections it came after, so no clock decides whether it is the last delivery he saw."""
+    peers = _peers(key, rec)
+    times = sum(len(one.get('rejected') or ()) for one in peers)
+    if times < 2 or any((one.get('shown') or {}).get('after') == times for one in peers):
+        return
+    last = max((one for one in peers if one.get('rejected')), key=lambda one: one['rejected'][-1]['at'])
+    _fail(code, f'he rejected {times} deliveries of this: the next one is shown to him before anything else changes. Show '
+                f'it, then `mission present {last["id"]} --what <file or address>`')
+
+
+def cmd_reject(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    at = _typed_by_him(args, args.his_words, _since_opened(rec))
+    if not at:
+        _fail(missions.EXIT_REFUSED, f'«{args.his_words}» is not, letter by letter, in a message he typed since this mission '
+                                     f'was opened (at least {MIN_MESSAGE} characters; --session names where)')
+    if any(at <= one['said'] for one in rec.get('rejected') or ()):
+        _fail(missions.EXIT_REFUSED, 'that message already counted as a rejection')
+
+    def change(one):
+        one['rejected'] = [*(one.get('rejected') or ()),
+                           {'at': util.now_iso(), 'said': at, 'words': order_rows.words_of(args.his_words)}]
+        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
+        one['progress']['at'] = LONG_AGO
+        _note({'what': 'rejected by him', 'words': args.his_words}, one)
+    missions.update(key, rec['id'], change)
+    print(f'REJECTED {rec["id"]}')
+    return 0
+
+
+def cmd_present(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    what = args.what.strip()
+    if not what.startswith(('http://', 'https://')) and not os.path.exists(what):
+        _fail(missions.EXIT_USAGE, f'--what: the file or the address he was shown; «{what}» is not there')
+    times = sum(len(one.get('rejected') or ()) for one in _peers(key, rec))
+
+    def change(one):
+        one['shown'] = {'at': util.now_iso(), 'what': what, 'after': times}
+        _note({'what': 'shown to him', 'shown': what}, one)
+    missions.update(key, rec['id'], change)
+    print(f'SHOWN {rec["id"]}: {what}')
+    return 0
+
+
 # ---------------------------------------------------------------------------------------------------------------- open
 
 def _workplace(args):
@@ -97,9 +158,52 @@ def _store_brief(key, mission_id, text):
     return path
 
 
-def _default_finish(project):
+def _paths(given, project, rec=None):
+    """The paths a mission will change, as the repository names them."""
+    roots = [os.path.realpath(one) for one in ((rec or {}).get('worktree'), project['checkout']) if one]
+    out = []
+    for one in given:
+        path = os.path.normpath(one.strip())
+        if os.path.isabs(path):
+            real = os.path.realpath(path)
+            root = next((top for top in roots if real == top or real.startswith(top + os.sep)), None)
+            path = os.path.relpath(real, root) if root else real
+        out.append(path)
+    return list(dict.fromkeys(out))
+
+
+def _shared(mine, theirs):
+    """The narrower of two paths when one holds the other, else None."""
+    if mine == theirs or theirs == '.' or mine.startswith(theirs + '/'):
+        return mine
+    return theirs if mine == '.' or theirs.startswith(mine + '/') else None
+
+
+def _tell_shared(key, paths, but=None):
+    """H48: name every open mission that changes one of these too."""
+    for rec in missions.all(key):
+        if rec['state'] != missions.OPEN or rec['id'] == but:
+            continue
+        both = dict.fromkeys(filter(None, (_shared(a, b) for a in paths for b in rec.get('paths') or [])))
+        if both:
+            print(f'SHARES {", ".join(both)} with {rec["id"]} ({util.clip(str(rec.get("goal")), 80)}): agree who goes first')
+    for one in missions.damaged(key):
+        print(f'NOT KNOWN whether {one} changes any of these: its record cannot be read')
+
+
+def _default_finish(project, vote):
     deploys = settings.DEPLOY_PREAUTHORISED and project['name'] not in settings.EXCLUDED_PROJECTS
-    return [part for part in FEATURE_FINISH if part != 'deployment' or deploys]
+    wanted = FEATURE_FINISH if vote == 'steps' else ('integration', 'deployment')     # direct: there is no change folder
+    return [part for part in wanted if part != 'deployment' or deploys]
+
+
+def _vote(given):
+    """H50: how big the process of a feature is gets voted by three or five agents, never chosen by one session."""
+    votes = list(given or ())
+    if len(votes) not in (3, 5) or not set(votes) <= set(VOTES):
+        _fail(missions.EXIT_USAGE, f'the vote is missing: --votes with one of {"|".join(VOTES)} for each of three or five '
+                                   'agents (the panel-de-decision skill)')
+    return {'votes': votes, 'result': max(VOTES, key=votes.count)}
 
 
 def cmd_open(args):
@@ -107,11 +211,19 @@ def cmd_open(args):
     kind = args.kind or (missions.FEATURE if args.slug else missions.SUPPORT)
     kind_of_source, _, ref = args.source.partition(':')
     finish = [one for given in args.finish or () for one in given.split(',')]
-    if not finish and kind == missions.FEATURE:
-        finish = _default_finish(project)
+    vote = _vote(args.votes) if kind == missions.FEATURE else None
+    if not finish and vote:
+        finish = _default_finish(project, vote['result'])
     place, brief = _workplace(args), _brief(args)
+    if vote:
+        place['vote'] = vote
+    _not_before_he_saw_it(key, {'id': None, 'slug': args.slug})
     owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
                                 if rec and rec['state'] == missions.OPEN), missions.ROOT)
+    paths = _paths(args.paths or (), project, place)
+    if paths:
+        _tell_shared(key, paths)
+        place['paths'] = paths
     made = missions.open_(key, goal=args.goal, source={'kind': kind_of_source, 'ref': ref}, finish=finish, kind=kind,
                           owner=owner, slug=args.slug, scope=args.scope)
     place['repo'] = project['checkout']
@@ -139,11 +251,19 @@ def cmd_list(args):
     shown = [rec for rec in missions.all(key) if args.all or rec['state'] != missions.CLOSED]
     for rec in shown:
         print(_line(rec))
+    _tell_set_aside(shown)
     for one in missions.damaged(key):
         print(f'UNREADABLE {one}: {missions.path_of(key, one)}')
     if not shown:
         print('no mission')
     return 0
+
+
+def _tell_set_aside(records):
+    for rec in records:
+        why = mission_progress.park_due(rec)
+        if why:
+            print(f'SET ASIDE {rec["id"]}, an order of his: {why}. Tell him, and give it a carrier or his words')
 
 
 def cmd_show(args):
@@ -269,11 +389,14 @@ def _step_replace(key, rec):
 
 
 def cmd_step(args):
-    _, key = _project(args)
+    project, key = _project(args)
     rec = _open_one(key, args.id)
     place, brief = _workplace(args), _brief(args)
+    if args.paths:
+        place['paths'] = _paths(args.paths, project, dict(rec, **place))
+        _tell_shared(key, place['paths'], but=rec['id'])
     if not args.what and not place and brief is None:
-        _fail(missions.EXIT_USAGE, 'say the step: order, replace, or --worktree, --branch and --brief')
+        _fail(missions.EXIT_USAGE, 'say the step: order, replace, or --worktree, --branch, --paths and --brief')
     if place or brief is not None:
         if brief is not None:
             place['brief'] = _store_brief(key, rec['id'], brief)
@@ -299,9 +422,13 @@ def _end(args):
     return _stamp(until)
 
 
-def _waitable(key, rec, kind, one):
+def _waitable(project, key, rec, kind, one):
     """A wait on what is not there, or has already ended, would hold nothing."""
-    if kind == 'mission':
+    if kind == 'third' and _names_a_question(one):
+        _fail(missions.EXIT_USAGE, f'«{one}» is a question of the queue: it is waited for as --on ask:<id>')
+    if kind == 'ask':
+        found = _queued(project, one[len('ask:'):])
+    elif kind == 'mission':
         other = None if one == rec['id'] else missions.get(key, one)
         found = bool(other and other['state'] == missions.OPEN)
     else:
@@ -365,13 +492,15 @@ def _confirm(key, args, rec):
 
 
 def cmd_wait(args):
-    _, key = _project(args)
+    project, key = _project(args)
     rec = _existing(key, args.id)
     on_rest = _put_off if args.day else _settle if args.settled else _confirm if args.confirm else None
     if on_rest:
         on_rest(key, args, rec)
         return 0
     if args.clear:
+        if rec['state'] == missions.PARKED:             # what holds it is what the queue sees it wait for
+            _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is parked: `mission reopen` takes it up again')
         missions.update(key, rec['id'], lambda one: one.update(wait=None))
         print(f'WAIT {rec["id"]} cleared')
         return 0
@@ -379,18 +508,30 @@ def cmd_wait(args):
     kind, _, one = (args.on or '').partition(':')
     if kind not in mission_progress.WAIT_KINDS or not one.strip():
         _fail(missions.EXIT_USAGE, f'--on: <{"|".join(mission_progress.WAIT_KINDS)}>:<id>')
-    wait = {'kind': kind, 'id': one.strip(), 'until': _end(args), 'at': util.now_iso()}
-    _waitable(key, rec, kind, wait['id'])
+    named = args.on if kind == 'ask' else one.strip()            # a question is recorded as `ask:<id>`, whole
+    wait = {'kind': kind, 'id': named, 'until': _end(args), 'at': util.now_iso()}
+    _waitable(project, key, rec, kind, wait['id'])
 
     def change(found):
         found['wait'] = wait
-        _note({'what': 'waits', 'on': f'{kind}:{wait["id"]}', 'until': wait['until']}, found)
+        _note({'what': 'waits', 'on': args.on, 'until': wait['until']}, found)
     missions.update(key, rec['id'], change)
-    print(f'WAIT {rec["id"]} {kind}:{wait["id"]} until {wait["until"]}')
+    print(f'WAIT {rec["id"]} {args.on} until {wait["until"]}')
     return 0
 
 
 # ---------------------------------------------------------------------------------------------------------------- done
+
+def _names_a_question(text):
+    """A question written some other way than `ask:<id>`: the queue would not see that the work waits for it."""
+    if re.search(r'(?i)\bask\s*:', text):
+        return True
+    bare = re.sub(r'(?i)^ask\s+', '', text)
+    try:
+        return bool(providers.ask_queue_module().find_items([bare]).get(bare))
+    except FileNotFoundError:       # no queue is installed: there is no question to name
+        return False
+
 
 def _queued(project, item_id):
     queue = providers.ask_queue_module()
@@ -422,6 +563,8 @@ def _rest(project, key, args, rec):
         if not _queued(project, who[4:]):
             refuse(f'{who[4:]} is not an unanswered item of the question queue of this project')
         rest['class'] = 'ask'
+    elif _names_a_question(who):
+        refuse(f'«{who}»: a question of the queue is named as ask:<id>, nothing else')
     elif who.lower() in ASKED_OF_HIM:
         refuse('what only he can give goes to the question queue first (`ask-queue add`), and is named as ask:<id>')
     else:
@@ -445,6 +588,7 @@ def cmd_done(args):
     rec = _open_one(key, args.id)
     if args.slug and args.slug != rec.get('slug'):
         rec = missions.update(key, rec['id'], lambda one: one.update(slug=args.slug))
+    _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
     rest = _rest(project, key, args, rec) if args.remaining else None
     left = mission_progress.missing(rec)
     if _unproved(dict(rec, remaining=rest), left):
@@ -461,20 +605,68 @@ def cmd_done(args):
 
 # ------------------------------------------------------------------------------------------------ close, reopen, park
 
+def _typed_by_him(args, words, since=0):
+    """When the words are literally in a message he typed, in the session that calls or the one named with --session."""
+    if len(order_rows.words_of(words)) < MIN_MESSAGE:
+        return None
+    sessions = census.session_aliases(args.session) if args.session else _caller_ids()
+    try:
+        return order_rows.said_at(words, sessions, since)
+    except OSError as exc:
+        _fail(missions.EXIT_REFUSED, f'what he wrote there could not be read: {exc}')
+
+
+def _since_opened(rec):
+    return (util.parse_ts(rec.get('opened')) or time.time()) - mission_progress.NEWER_SLACK_S
+
+
+def _held_by_him(project, args, rec):
+    """The record of why an order of his may stay aside for good: his words or a hard limit he is being asked; else None."""
+    if args.his_words:
+        if not _typed_by_him(args, args.his_words, _since_opened(rec)):
+            _fail(missions.EXIT_REFUSED, f'«{args.his_words}» is not, letter by letter, in a message he typed since this '
+                                         f'mission was opened (at least {MIN_MESSAGE} characters; --session names where)')
+        return {'by': 'words', 'words': order_rows.words_of(args.his_words)}
+    if args.limit:
+        if not args.limit.startswith('ask:') or not _queued(project, args.limit[len('ask:'):]):
+            _fail(missions.EXIT_REFUSED, f'--limit ask:<id> names a hard limit that waits in the question queue of this '
+                                         f'project; «{args.limit}» does not')
+        return {'by': 'limit', 'limit': args.limit}
+    return None
+
+
+def _of_his(rec):
+    return (rec.get('source') or {}).get('kind') == 'order'
+
+
+def _same_words(key, rec, held):
+    if held.get('by') != 'words':
+        return ''
+    others = [one['id'] for one in missions.all(key)
+              if one['id'] != rec['id'] and (one.get('park') or {}).get('words') == held['words']]
+    return f' (the same words also set aside {", ".join(others)})' if others else ''
+
+
 def cmd_close(args):
-    _, key = _project(args)
+    project, key = _project(args)
     rec = _existing(key, args.id)
     if rec['state'] == missions.CLOSED:
         _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is closed')
+    _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
     left = _unproved(rec, mission_progress.missing(rec))
     why = (args.why or '').strip()
     if left and not why:
         _fail(missions.EXIT_UNPROVED, '\n'.join([f'NOT CLOSED {rec["id"]}, not proved on disk:',
                                                  *(f' - {one}' for one in left), 'Closing it all the same takes --why.']))
+    held = _held_by_him(project, args, rec) if left and _of_his(rec) else None
+    if left and _of_his(rec) and not held:
+        _fail(missions.EXIT_USAGE, 'it is an order of his and it is not done: closing it takes --his-words "<what he wrote>" '
+                                   'or --limit ask:<id>. To pause it: `mission park` with --until')
 
     def change(one):
         one.update(state=missions.CLOSED, wait=None, order=dict(NO_ORDER))
-        _note({'what': 'why closed', 'why': why, 'unproved': left} if left else {'what': 'closed with its finish proved'}, one)
+        _note({'what': 'why closed', 'why': why, 'unproved': left, **(held or {})} if left else
+              {'what': 'closed with its finish proved'}, one)
     missions.update(key, rec['id'], change)
     print(f'CLOSED {rec["id"]}' + (f' without proof of: {"; ".join(left)}' if left else ''))
     return 0
@@ -487,7 +679,7 @@ def cmd_reopen(args):
         _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is open')
 
     def change(one):
-        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None)
+        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
         one['progress']['at'] = LONG_AGO                # due at once: the next step is an order
         _note({'what': 'reopened', 'why': args.why}, one)
     missions.update(key, rec['id'], change)
@@ -496,14 +688,33 @@ def cmd_reopen(args):
 
 
 def cmd_park(args):
-    _, key = _project(args)
+    project, key = _project(args)
     rec = _existing(key, args.id)
+    if rec['state'] == missions.CLOSED:
+        _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is closed')
+    held = _held_by_him(project, args, rec)
+    if not held and (args.until or args.minutes):
+        until = _end(args)
+        if util.parse_ts(until) > time.time() + PARK_MAX_S + 60:
+            _fail(missions.EXIT_USAGE, 'the hour at which it is taken up again is at most a day away')
+        held = {'by': 'hour', 'until': until}
+    if not held and _of_his(rec):
+        _fail(missions.EXIT_USAGE, 'it is an order of his: a reason of your own does not set it aside. Give --his-words "<what '
+                                   'he wrote>", --limit ask:<id> (a hard limit already in the question queue), or the hour at '
+                                   'which it is taken up again with --until or --minutes')
+    also = _same_words(key, rec, held or {})
+    park = dict(held or {}, at=util.now_iso(), why=args.why, times=((rec.get('park') or {}).get('times') or 0) + 1)
+
+    # the queue looks for the question in `wait`: without it there, «nothing» would be accepted as what it blocks
+    wait = {'kind': 'ask', 'id': park['limit'], 'at': park['at'], 'until': None} if park.get('by') == 'limit' else None
 
     def change(one):
-        one.update(state=missions.PARKED, wait=None, order=dict(NO_ORDER))
-        _note({'what': 'why parked', 'why': args.why}, one)
+        one.update(state=missions.PARKED, wait=wait, order=dict(NO_ORDER), park=park)
+        _note({'what': 'why parked', **park}, one)
     missions.update(key, rec['id'], change)
-    print(f'PARKED {rec["id"]}')
+    print(f'PARKED {rec["id"]}{also}')
+    if _of_his(rec) and park.get('by') == 'hour':
+        print(f'Name it in your next message to him, with the hour it is taken up again: {park["until"]}')
     return 0
 
 
@@ -537,7 +748,7 @@ def _proposal(project, row, ids, scope):
     title = ' '.join(str(row.get('title') or 'no title').split())
     argv = ['mission', 'open', '--goal', title, '--source', f'spec:{slug}' if slug else f'backlog:{title}']
     if slug:
-        argv += ['--slug', slug]
+        argv += ['--slug', slug, '--votes', '<vote>', '<vote>', '<vote>']
     elif branch and role.get('role') != work_role.SUPPORT:
         argv += ['--finish', 'integration']
     else:
@@ -590,8 +801,57 @@ def cmd_audit(args):
         if isinstance(rest, dict) and rest.get('class') == 'third' and not rest.get('confirmed'):
             print(f'CONFIRM {rec["id"]}: «{rest["what"]}» is left to «{rest["who"]}», looked up at «{rest.get("where")}»; '
                   f'once checked: mission wait {rec["id"]} --confirm')
+    _tell_set_aside(missions.all(key))
     print('NOT KNOWN asleep: sessions asleep by order (`asleep` in the project override) are not read here yet (track 7)')
     print(f'{found} without a mission. Nothing was written.')
+    return 0
+
+
+# -------------------------------------------------------------------------------------------------------------- orders
+
+def cmd_order_add(args):
+    _, key = _project(args)
+    at = _typed_by_him(args, args.words)
+    if not at:
+        _fail(missions.EXIT_REFUSED, f'those words are not, letter by letter, in a message he typed here (at least '
+                                     f'{MIN_MESSAGE} characters; --session names where)')
+    row = order_rows.add(key, args.words, at)
+    print(f'ORDER {row["id"]} {row["date"]} «{row["words"]}»')
+    print(f'Open what does it with --source order:{row["id"]}')
+    return 0
+
+
+def _carried(rec):
+    carrier = missions.carrier_of(rec)
+    return f'{rec["id"]} ({rec["state"]}{", " + carrier["kind"] + " " + carrier["id"] if carrier else ""})'
+
+
+def cmd_orders(args):
+    _, key = _project(args)
+    rows = []
+    for one in order_rows.ids(key):
+        try:
+            rows.append(order_rows.get(key, one))
+        except missions.MissionError as exc:
+            print(f'UNREADABLE {one}: {exc.text}')
+    for row in sorted(rows, key=lambda one: str(one['date'])):
+        carried = order_rows.carriers_of(key, row)
+        accepted = row['accepted']
+        print(f'{row["id"]} {row["date"]} | {order_rows.state(key, carried)} | '
+              f'{", ".join(map(_carried, carried)) or "-"} | last progress {order_rows.last_progress(carried)} | '
+              f'«{row["words"]}»' + (f' | accepted by {accepted["by"]} {accepted["at"]}' if accepted else ''))
+    for rec in order_rows.without_row(key, rows):
+        print(f'NO ROW {rec["id"]}: source «{rec["source"]["ref"]}», his words are not recorded (`mission order-add`) | '
+              f'{order_rows.state(key, [rec])}')
+    for one in missions.damaged(key):
+        print(f'UNREADABLE {one}: {missions.path_of(key, one)}')
+    return 0
+
+
+def cmd_order_accept(args):
+    _, key = _project(args)
+    row = order_rows.accept(key, args.row, _caller_ids())
+    print(f'ACCEPTED {row["id"]} by {row["accepted"]["by"]}')
     return 0
 
 
@@ -613,6 +873,7 @@ def register(sub):
     def workplace(one):
         one.add_argument('--worktree', metavar='PATH', help='the worktree where it is done')
         one.add_argument('--branch', metavar='NAME', help='its branch')
+        one.add_argument('--paths', nargs='+', metavar='PATH', help='the files and folders it will change')
         one.add_argument('--brief', metavar='FILE', help='the brief of its carrier; a copy is kept with the record')
 
     p = add('open', cmd_open, mission=False, text='record a piece of work')
@@ -622,6 +883,7 @@ def register(sub):
                    'A feature without it gets its steps, tasks, integration, deployment where authorised, and proofs')
     p.add_argument('--kind', choices=missions.KINDS, help='default: feature with --slug, support without')
     p.add_argument('--slug', help='the OpenSpec change')
+    p.add_argument('--votes', nargs='+', metavar='VOTE', help='a feature: steps or direct, from three or five agents')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')
     workplace(p)
@@ -637,7 +899,7 @@ def register(sub):
     p.add_argument('--minutes', type=int, help='order: its hour, from now (default and most: order_max_min)')
     workplace(p)
     p = add('wait', cmd_wait, text='record what holds its deadline, or put off the day of a rest')
-    p.add_argument('--on', metavar='KIND:ID', help='cloud:<run>, job:<id>, mission:<id> or third:<who>')
+    p.add_argument('--on', metavar='KIND:ID', help='cloud:<run>, job:<id>, mission:<id>, ask:<queue item> or third:<who>')
     p.add_argument('--until', help='the end of the wait, ISO time')
     p.add_argument('--minutes', type=int, help='the end of the wait, from now')
     p.add_argument('--clear', action='store_true', help='it waits no more')
@@ -653,11 +915,31 @@ def register(sub):
     p.add_argument('--where', help='needed with a third party: where it was looked up that it depends on them')
     p.add_argument('--by', metavar='ID', help='the open mission that will do what is left to the root')
     p.add_argument('--day', metavar='YYYY-MM-DD', help='when the root looks at it again (default: tomorrow)')
+    def his(one):
+        one.add_argument('--his-words', help='what he wrote that sets it aside, letter by letter')
+        one.add_argument('--session', help='the session he wrote it in (default: this one)')
+        one.add_argument('--limit', metavar='ask:ID', help='the hard limit of the question queue that holds it')
+
     p = add('close', cmd_close, text='close it after looking at the disk')
     p.add_argument('--why', help='needed when something of its finish is not proved')
+    his(p)
     add('reopen', cmd_reopen, text='it is not done after all').add_argument('--why', required=True, help='what fails')
-    add('park', cmd_park, text='set it aside').add_argument('--why', required=True)
+    p = add('park', cmd_park, text='set it aside; an order of his takes his words, a queued limit or an hour')
+    p.add_argument('--why', required=True)
+    his(p)
+    p.add_argument('--until', help='the hour it is taken up again, ISO time (at most a day away)')
+    p.add_argument('--minutes', type=int, help='the same, from now')
+    p = add('reject', cmd_reject, text='he rejected what was delivered')
+    p.add_argument('--his-words', required=True, help='what he wrote, letter by letter')
+    p.add_argument('--session', help='the session he wrote it in (default: this one)')
+    add('present', cmd_present, text='what he was shown').add_argument('--what', required=True, help='a file or an address')
     add('audit', cmd_audit, mission=False, text='sessions and locks without a mission, and one proposed for each')
+    p = add('order-add', cmd_order_add, mission=False, text='one row for an order of the developer, in his words')
+    p.add_argument('--words', required=True, help='what he wrote, letter by letter')
+    p.add_argument('--session', help='the session he wrote it in (default: this one)')
+    add('orders', cmd_orders, mission=False, text='the list of his orders, with the state read from disk')
+    p = add('order-accept', cmd_order_accept, mission=False, text='accept an order somebody else carried out')
+    p.add_argument('row', help='the id of the order')
 
 
 def run(args):

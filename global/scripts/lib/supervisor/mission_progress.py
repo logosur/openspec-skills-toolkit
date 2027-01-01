@@ -5,6 +5,7 @@ own, kept in the record each time it is read, because the flow deletes a branch 
                           the flow, a proof that stopped being pending, a result it named
   waiting(mission, now)   True while a recorded wait with an end holds its deadline
   rest_due(mission, now)  True when the day to look again at what a finished mission left to the root has come
+  park_due(mission, now)  why an order of the developer that was set aside has to be told to him, or None
   missing(mission)        the parts of its finish that nothing on disk proves, as «part (why)»
 
 What cannot be read proves nothing: the part is missing, and the print stays the one already recorded, so that a failure
@@ -17,12 +18,12 @@ import os
 import re
 import time
 
-from . import human_turns, missions, util, waits, work_steps
+from . import human_turns, missions, providers, util, waits, work_steps
 
 CHANGES = work_steps.CHANGES
 CLOCK_SLACK_S = 300             # a clock this far behind the start of a wait cannot be trusted to end it
 NEWER_SLACK_S = 60
-WAIT_KINDS = ('cloud', 'job', 'mission', 'third')
+WAIT_KINDS = ('cloud', 'job', 'mission', 'third', 'ask')
 RUN_OVER = ('done', 'mismatch', 'expired', 'local')
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 
@@ -253,6 +254,19 @@ def _print(mission):
     return f'commit={commit} tasks={ticked} steps={",".join(steps) or "-"} proofs={proved} files={",".join(files) or "-"}'
 
 
+def code_of(mission):
+    """The commit that holds the work of a mission: the tip of its branch while it has work of its own, the one kept when
+    the branch is gone, else None. Raises Unreadable."""
+    tip, work = _branch_work(mission)
+    if tip:
+        return tip if work else None
+    return (mission.get('progress') or {}).get('tip')
+
+
+def has_change(mission):
+    return bool(_change(mission))
+
+
 def fingerprint(mission):
     try:
         return _print(mission)
@@ -271,8 +285,17 @@ def _moment(value):
     return util.parse_ts(value) if isinstance(value, str) else None
 
 
+def asked(named):
+    """Whether the question `ask:<id>` still waits for him. Raises when the queue cannot be read."""
+    queue = providers.ask_queue_module()
+    item = queue.find_items([named[len('ask:'):]]).get(named[len('ask:'):])
+    return bool(item) and item.get('status') in queue.UNANSWERED
+
+
 def over(mission, kind, one):
     """Whether what is waited for has ended before its end."""
+    if kind == 'ask':
+        return not asked(one)
     if kind == 'cloud':
         state = waits.cloud_run_state(one)
         return state is None or state in RUN_OVER
@@ -308,6 +331,36 @@ def rest_due(mission, now=None):
     now = time.time() if now is None else _moment(now)
     again = _moment(rest.get('next'))
     return again is None or now is None or now >= again
+
+
+def _limit_over(named):
+    try:
+        if asked(str(named)):
+            return None
+    except Exception:               # pylint: disable=broad-except
+        return f'whether the question {named} still holds it is not known'
+    return f'the question {named} that held it no longer waits for him'
+
+
+def park_due(mission, now=None):
+    """H46. His words hold it until he says otherwise; a hard limit while its question waits; anything else until its
+    hour. `park` is {at, why, by: words|limit|hour, words|limit|until, times}."""
+    if mission.get('state') != missions.PARKED or (mission.get('source') or {}).get('kind') != 'order':
+        return None
+    park = mission.get('park')
+    if not isinstance(park, dict) or park.get('by') not in ('words', 'limit', 'hour'):
+        return 'it is parked with no words of his, no hard limit and no hour'
+    if park['by'] == 'words':
+        return None
+    if park['by'] == 'limit':
+        return _limit_over(park.get('limit'))
+    now = time.time() if now is None else _moment(now)
+    at, until = _moment(park.get('at')), _moment(park.get('until'))
+    if now is None or at is None or until is None:
+        return 'its hour cannot be read'
+    if now < at - CLOCK_SLACK_S:
+        return 'the clock is behind the moment it was parked: its hour cannot be trusted'
+    return f'its hour passed ({park["until"]})' if now >= until else None
 
 
 # ------------------------------------------------------------------------------------------------------------- missing

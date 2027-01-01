@@ -43,6 +43,11 @@ the author of the code does not prove 8.4 nor 8.6.
 | H44 Not knowing whether a carrier lives | Silent, another host process, and a moment ago, with a fixed clock | 3.3, 4.2 | pending |
 | H51 A root opens sessions only in its own project | The real hook: own folder, worktree, link, group of repositories, cloud, quoted order, order before a compaction | 3.7 | pending |
 | H13 A mission ends by proof and hands over | `done` with each part missing, with a rest and with an excuse; a hand-over with questions, holds and sessions | 2.1, 2.2, 2.3, 7.2 | pending |
+| H46 An order is never set aside in silence | Park and close with a reason only, his words typed or not, a queued limit, an hour that passes, a record from before | 2.4, 2.5 | pending |
+| H47 One row for each order | Words typed or not, each state, merged and not installed, the author accepting, the same words twice | 2.6 | pending |
+| H48 Two missions that change the same | The same file, a folder over a file, a parked one, a record that cannot be read | 2.7 | pending |
+| H49 A third delivery is seen by him | Two rejections, one message twice, words not typed, a new mission of the same change | 2.8 | pending |
+| H50 The size of the process is voted | No vote, one, two, four, a word that is not a choice, each result | 2.9 | pending |
 | H14 The root closes and archives what ended | Each reason that stops archiving | 2.3, 6.3 | pending |
 | H15 A supervisor of a scope needs a mission | `acquire --subproject` with and without a mission | 5.2, 7.2 | pending |
 | H16 The root is told, and does not rest on it | The real hook at the end of a turn: attended, ignored, ignored three times, unwritable state | 4.2, 4.3 | pending |

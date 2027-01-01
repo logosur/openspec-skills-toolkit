@@ -777,3 +777,67 @@ root SHALL deliver it or give the mission to another carrier, and say which.
 #### Scenario: The questions session was archived after his answer
 - **WHEN** the session that showed him the question no longer exists
 - **THEN** the approval is still owed by the root
+
+### Requirement: H46 An order of the developer is never set aside in silence
+A mission or a change whose source is an order of the developer SHALL be parked only with his words, or with a hard limit
+already in the question queue. Any other pause SHALL be recorded with its reason and the hour at which it is taken up
+again, at most a day away, SHALL be named in the next message to him, and SHALL be a finding when that hour passes.
+Closing it with its finish not proved SHALL take his words or such a limit. His words SHALL be checked against a message
+he typed. A question of the queue SHALL be written in the record as `ask:<id>` and in no other form, so that the queue
+sees the work that waits for it. An order with no progress on disk for `order_idle_min` SHALL be a finding, whatever state was written for it.
+
+#### Scenario: The supervisor puts it behind other work
+- **GIVEN** an open mission whose source is a message of his
+- **WHEN** the root runs `mission park` with only a reason of its own
+- **THEN** it is refused, and the text asks for his words or for an hour
+
+#### Scenario: Parked before this rule
+- **GIVEN** a parked mission of an order of his with no words, limit or hour in its record
+- **WHEN** the missions are listed
+- **THEN** it is shown as set aside, to be told to him
+
+#### Scenario: The written state says that it is going on
+- **GIVEN** an order recorded as open, whose branch has had no commit for longer than `order_idle_min`
+- **WHEN** the watcher of the root looks
+- **THEN** it gives `ORDER <id> idle` with the last commit and its hour
+
+### Requirement: H47 Each order of the developer has one row kept by a program
+Each order SHALL have a row with his literal words, its date, what carries it and its last progress. The state SHALL be
+computed from disk (`installed`, `in a branch`, `specified`, `nobody`) and SHALL NOT be typed; when what it depends on
+cannot be read it SHALL be `not known`. Only an agent that did not write the work SHALL mark a row as accepted.
+
+#### Scenario: Merged is not installed
+- **GIVEN** an order whose code is in the main branch and not in the installed files
+- **WHEN** the list is printed
+- **THEN** its state is not `installed`
+
+#### Scenario: The author accepts its own work
+- **WHEN** the session that wrote the code marks the row as accepted
+- **THEN** it is refused
+
+### Requirement: H48 Two missions that change the same are told
+`mission open` SHALL record the paths it will change and SHALL name any open mission that shares one. Paths said later,
+with `mission step`, SHALL be checked the same way.
+
+#### Scenario: The same file
+- **GIVEN** a mission on `a.py`
+- **WHEN** another names `a.py`
+- **THEN** the first is named before it opens
+
+### Requirement: H49 A third delivery is seen by him before more changes
+After two deliveries he rejected, a third SHALL be shown to him before more changes. A rejection SHALL be recorded with
+words he typed, once for each message, and SHALL follow the change into a new mission of it. Until what he was shown is
+recorded, `mission done`, `mission close` and a new mission of that change SHALL be refused.
+
+#### Scenario: Two rejections
+- **GIVEN** two rejections
+- **WHEN** a third version is ready
+- **THEN** no new change starts until it was presented
+
+### Requirement: H50 The size of the process is voted, not chosen by the session
+A mission of kind `feature` SHALL record the vote of three or five agents that says whether it follows the three steps or
+goes direct. Without it, `mission open` SHALL exit 2.
+
+#### Scenario: A session decides alone
+- **WHEN** a feature mission is opened without a recorded vote
+- **THEN** it exits 2 and names the vote as missing
