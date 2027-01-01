@@ -17,7 +17,7 @@ def lock(owner):
     """True when the supervision of this lock is asleep by order."""
     declared = entries((owner or {}).get('checkout'))
     return bool(declared) and ('*' in declared or ((owner or {}).get('subproject') or 'main') in declared
-                               or owner.get('session_id') in declared)
+                               or bool(_every_id({owner.get('session_id')} - {None}) & set(declared)))
 
 
 def holds(session, cwd=None, ids=()):
@@ -38,12 +38,21 @@ def _holds(ids, cwd):
     declared = {p: entries(p) for p in places}
     if not any(declared.values()):
         return False
+    ids = _every_id(ids)
     if any('*' in found or ids & set(found) for found in declared.values()):
         return True
     if owners:
         return any(lock(o) for o in owners)
     scope = subprojects.session_subproject(projects.resolve(cwd), next(iter(sorted(ids))), cwd)
     return (scope or 'main') in declared[cwd]
+
+
+def _every_id(ids):
+    """These ids and the other ones of their sessions: the entry may name the id of the app or the one of the conversation."""
+    import resume_cost  # scripts/lib: settings puts it on the path
+
+    records = [resume_cost.app_record_of(one) or {} for one in sorted(ids)]
+    return ids | {i for record in records for i in (record.get('sessionId'), record.get('cliSessionId')) if i}
 
 
 def _directory_of(ids):

@@ -249,6 +249,89 @@ class SpentWeekTests(World):
         self.assertEqual((None, NOW + 10 * HOUR), (event['not_before'], self.mod.switch_event.start(event)))
 
 
+class NoticeTests(World):
+    """What he is told of the supervisors: each stop once, with its reason, and none while the waves go on."""
+
+    def told(self):
+        return [n[1] for n in self.notes]
+
+    def tick(self, minutes):
+        self.clock(NOW + minutes * MIN)
+        return self.mod.supervisors_notice()
+
+    def test_waves_that_go_on_are_not_a_switch_that_is_held(self):
+        self.start(supervisors=10)
+        for n in range(5):
+            self.clock(NOW + n * 11 * MIN)
+            self.wake(self.claim(f'c{n}'))
+            self.tick(n * 11 + 1)
+        self.assertEqual([], self.notes)
+
+    def test_and_half_an_hour_after_the_last_one_it_is(self):
+        self.start(supervisors=6)
+        self.wake(self.claim())
+        self.tick(5)
+        self.pct = 70
+        self.claim('c')
+        for minutes, count in ((29, 0), (32, 1), (50, 1), (300, 1)):
+            self.tick(minutes)
+            self.assertEqual(count, len(self.notes), minutes)
+        self.assertEqual(1, self.told()[0].count('60 %'), 'the reason is said once for the four')
+        for n in range(2, 6):
+            self.assertIn(f'local_sup{n}', self.told()[0])
+
+    def test_the_same_supervisor_stopped_again_is_told_again(self):
+        self.start(supervisors=1)
+        self.tick(31)
+        self.wake(self.claim())
+        self.tick(40)
+        self.say('sup0', NOW + 60 * MIN, limit=True)
+        self.tick(70)
+        self.assertEqual(1, len(self.notes), 'not half an hour yet')
+        for minutes in (91, 101, 200):
+            self.tick(minutes)
+        self.assertEqual(2, len(self.notes))
+
+    def test_a_limit_he_was_told_of_with_its_hour_is_not_told_again_until_it_is_over(self):
+        self.pct = 100
+        self.start(supervisors=2)
+        self.mod.schedule_after_reset = self.mod.schedule_early_check = lambda *a: None
+        self.mod.note_limit('sw1', {'until': NOW + 4 * HOUR, 'what': 'five_hour'})
+        self.tick(120)
+        self.assertEqual([], self.notes)
+        self.tick(4 * 60 + 31)
+        self.assertEqual(1, len(self.notes))
+
+    def test_a_limit_nobody_told_him_of_is(self):
+        self.pct = 100
+        self.start(supervisors=2)
+        self.claim()
+        self.tick(31)
+        self.assertEqual(1, len(self.notes))
+        self.assertIn('no tiene uso', self.told()[0])
+
+    def test_the_last_resort_and_the_audit_do_not_repeat_the_same_stop(self):
+        self.start(supervisors=2)
+        self.tick(31)
+        self.mod.last_resort(self.event())
+        self.mod.audit_notify(self.event(), [self.mod.audit_supervisors(self.event()), self.mod.audit_resumed(dict(self.event(), done=True))])
+        self.assertEqual(1, len(self.notes), self.notes)
+
+    def test_neither_does_the_half_hour_after_the_last_resort(self):
+        self.start(supervisors=2, workers=1)
+        self.clock(NOW + 20 * MIN)
+        self.mod.last_resort(self.event())
+        self.tick(40)
+        self.assertEqual(1, len(self.notes), self.notes)
+        self.assertIn('3 sesiones', self.told()[0])
+
+    def test_what_was_told_as_it_was_kept_before_is_understood(self):
+        self.start(supervisors=1)
+        self.mod.save(self.mod.EVENT, dict(self.event(), audit_notified={'sw1': ['sidebar']}))
+        self.tick(31)
+        self.assertEqual({'sidebar', 'supervisors:local_sup0'}, set(self.event()['audit_notified']['sw1']))
+
+
 class StopTests(World):
     """No new wave from 60 % of the 5-hour window: for whoever asks, and until the last session of the switch is back."""
 

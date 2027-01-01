@@ -309,7 +309,7 @@ class StoppedSupervisorsTests(SwitchWorld):
         self.later(5)
         self.assertEqual([], self.mod.supervisors_notice())
         self.assertEqual([], self.notes)
-        self.later(25)
+        self.later(35)
         lines = self.mod.supervisors_notice()
         self.assertTrue(any('local_sup0' in line for line in lines), lines)
         self.mod.supervisors_notice()
@@ -317,13 +317,13 @@ class StoppedSupervisorsTests(SwitchWorld):
         self.assertIn('local_sup0', self.notes[0][1])
 
     def test_nothing_is_said_when_they_work_or_he_refused_them(self):
-        self.later(25)
+        self.later(35)
         self.settled = {f'local_sup{n}' for n in range(self.SUPERVISORS) if n != 1}
         self.mod.supervisors_notice()
         self.assertEqual([], self.notes)
 
     def test_status_says_it_and_a_closed_switch_does_not_hide_it(self):
-        self.later(25)
+        self.later(35)
         event = self.stored()
         event['done'] = True
         self.mod.save(self.mod.EVENT, event)
@@ -335,7 +335,7 @@ class StoppedSupervisorsTests(SwitchWorld):
     def test_the_watchdog_carries_it(self):
         from scripts.toolkit.tests.pieces.test_resume_approval_batch import cost
         watchdog, providers = cost.supervisor_module('watchdog'), cost.supervisor_module('providers')
-        self.later(25)
+        self.later(35)
         with mock.patch.object(providers, 'account_switch_module', return_value=self.mod):
             self.assertTrue(any('local_sup0' in line for line in watchdog.switch_lines()))
         with mock.patch.object(providers, 'account_switch_module', side_effect=OSError):

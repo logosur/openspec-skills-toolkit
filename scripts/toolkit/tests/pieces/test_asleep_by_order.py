@@ -85,8 +85,8 @@ class SwitchTests(hard.World):
         event = dict(self.event(), remote_had=['local_sup0', 'local_sup1'])
         with mock.patch.object(self.mod, 'rc_wanted', return_value=True):
             view = self.mod.rc_view(event)
-        self.assertEqual(['local_sup0'], [r['sessionId'] for r in view['owed']])
-        self.assertEqual([('local_sup1', 'dormida por orden')], [(r['sessionId'], r['why']) for r in view['out']])
+        self.assertEqual(['local_sup0', 'local_sup2'], [r['sessionId'] for r in view['owed']], 'every other supervisor has it on')
+        self.assertNotIn('local_sup1', str(view), 'neither named nor counted')
 
     def test_no_question_offers_it_nor_counts_it_and_a_yes_to_all_does_not_wake_it(self):
         self.set_piece({'after_switch_supervisors': False})
