@@ -825,7 +825,8 @@ A mission or a change whose source is an order of the developer SHALL be parked 
 already in the question queue. Any other pause SHALL be recorded with its reason and the hour at which it is taken up
 again, at most a day away, SHALL be named in the next message to him, and SHALL be a finding when that hour passes.
 Closing it with its finish not proved SHALL take his words or such a limit. His words SHALL be checked against a message
-he typed. A question of the queue SHALL be written in the record as `ask:<id>` and in no other form, so that the queue
+he typed. A limit in the queue SHALL count only when its item is admitted, and signed if it needs it (I19): an item that no dialog may
+show sets no order aside, and the refusal SHALL name what it lacks. The hour printed SHALL be his local one. A question of the queue SHALL be written in the record as `ask:<id>` and in no other form, so that the queue
 sees the work that waits for it. An order with no progress on disk for `order_idle_min` SHALL be a finding, whatever state was written for it.
 One with nothing dated on disk SHALL be told as «unknown since when», and no minutes SHALL be given for it.
 
@@ -848,6 +849,18 @@ One with nothing dated on disk SHALL be told as «unknown since when», and no m
 Each order SHALL have a row with his literal words, its date, what carries it and its last progress. The state SHALL be
 computed from disk (`installed`, `in a branch`, `specified`, `nobody`) and SHALL NOT be typed; when what it depends on
 cannot be read it SHALL be `not known`. Only an agent that did not write the work SHALL mark a row as accepted.
+An order SHALL have its row whatever its length, when it is a whole message of his, and also when he typed it inside a
+dialog. Given again, in the same words or with `mission order-add --again <row>`, it SHALL keep one row with every hour and the count, SHALL
+stop being accepted, and the watcher SHALL say it before anything else as `ORDER <row> repeated <n>` until something carries it.
+
+#### Scenario: He has to repeat it
+- **GIVEN** an order with its row, accepted or not
+- **WHEN** he gives it again and it is recorded
+- **THEN** the row has both hours, is not accepted, and the next round of the root begins with `ORDER <row> repeated 2`
+
+#### Scenario: A short one, and one inside a dialog
+- **WHEN** his whole message is «upload it», or he writes an order as the answer of a dialog
+- **THEN** each one has its row
 
 #### Scenario: Merged is not installed
 - **GIVEN** an order whose code is in the main branch and not in the installed files

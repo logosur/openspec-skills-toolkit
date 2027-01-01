@@ -61,7 +61,9 @@ class EachCallerAfterAStopTest(unittest.TestCase):
             self.seen.append(real(*args, **kwargs))
             return self.seen[-1]
 
-        for patch in (mock.patch.dict(os.environ, {'RESUME_APPROVAL_STATE': self.state}),
+        for patch in (mock.patch.dict(os.environ, {       # nothing of the machine that runs the test is read
+                'RESUME_APPROVAL_STATE': self.state, 'SUPERVISOR_SESSIONS_DIR': os.path.join(self.tmp, 'cli-sessions'),
+                'SUPERVISOR_APP_SESSIONS_GLOB': os.path.join(self.tmp, 'app', '*', '*', 'local_*.json')}),
                       mock.patch.object(cost, '_PKG', library().__name__),
                       mock.patch.object(cost, 'load', lambda: self.cfg),
                       mock.patch.object(stopped, 'stopped_info', spy),
