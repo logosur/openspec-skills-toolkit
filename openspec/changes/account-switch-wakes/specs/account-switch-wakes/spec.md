@@ -116,8 +116,10 @@ expensive resume, the admission by memory and the text of a paused project stay 
 A session that was sent a notice and did not answer SHALL be sent a second one ten minutes later (fifteen when its process was born
 after the switch and lives), and never a third. A send that the app refused is not a notice: it is tried again every ten minutes for the
 hour in which everybody is brought back. The app's answer says it, in the conversation of the sender; without one, the conversation of the
-recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice; where
-a supervisor looks after its project, she is told instead of the owner (`CUT <id> switch`) and decides. The message
+recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice, unless a supervisor hears of it (`CUT <id> switch`):
+then she decides and the owner is not told. Only the line counts: her watcher gave it out, or the function that builds it says that it
+will give it in its next pass, of a lock that beat within the day and is neither paused, asleep by order nor archived. Twenty minutes after that was first seen
+without the line, the owner is told once. Nothing else decides whose a session is. The message
 gate writes down each notice it lets go, and judges each send with the same rule as the list. `done` does not close the switch
 while a notice waits for its answer. A later cut by the limit counts anew.
 
@@ -138,7 +140,16 @@ while a notice waits for its answer. A later cut by the limit counts anew.
 #### Scenario: Two without an answer in a supervised project
 - **GIVEN** a work session whose project has a supervisor, neither archived nor asleep by order
 - **WHEN** the second one is not answered either
-- **THEN** she is told once, the audit names it as hers to decide, and the owner gets no notice of it
+- **THEN** she is told once, the audit names it as hers to decide, and the owner gets no notice of it, not even when her lock is gone later
+
+#### Scenario: There is a supervisor and she does not hear of it
+- **GIVEN** a session that her census leaves out (her questions session, one of another scope of the repository, one whose folder is
+  gone), a paused project, or a supervisor that died days ago
+- **THEN** the owner is told once, as where there is no supervisor
+
+#### Scenario: Her line is due and does not come
+- **GIVEN** a supervisor that beat within the day and whose watcher has not given the line twenty minutes after the first look
+- **THEN** the owner is told once, and she still hears when her watcher passes
 
 ### Requirement: No doubt is for ever
 A session that wrote after the switch and has not answered yet SHALL be held as one that may be working for two minutes since it wrote,
@@ -475,12 +486,13 @@ approval, so a forged record is not defended against. It can only ever wake a se
 - **THEN** the good copy is used, he is told once, and no reader fails
 
 #### Scenario: One entry of the record is not a session
-- **GIVEN** a record with an entry that is not an object, first, in the middle or last in any of its lists of sessions
+- **GIVEN** a record with an entry that is not an object or lacks one of its two ids, first, in the middle or last in any of its lists of sessions
 - **WHEN** `mine`, `status`, `audit`, the rescue or the message gate read it
 - **THEN** it counts as no entry: it lets nothing pass and holds nobody back, and the others are woken as without it
+- **AND** `status` says how many were left out, also after the record is written again without them
 
 #### Scenario: No entry of the record is a session
-- **WHEN** the record lists sessions and none of them is an object
+- **WHEN** the record lists sessions and none of them is an object with its two ids
 - **THEN** the record is damaged: the good copy is used and, without one, the gate denies and `status` says that it is damaged
 
 ### Requirement: Only the machine writes its own switch

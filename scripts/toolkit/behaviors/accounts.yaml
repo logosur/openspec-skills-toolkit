@@ -803,19 +803,28 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_hold_of_a_stopped_task
   - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_with_a_library_that_cannot_judge_the_switch_no_notice_passes
 - id: AS-BAD-ENTRY
-  statement: An entry of the record of the switch that is not a session counts as none, for every command and for the message gate; a record with no readable entry is damaged.
+  statement: An entry of the record of the switch that is not a session or does not say which one counts as none, for every command and for the message gate, and is counted; a record with no readable entry is damaged.
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_mine_names_the_good_ones_wherever_the_bad_one_is
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_every_command_says_the_same_as_without_them
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_how_many_were_left_out_is_still_known_when_it_is_written_again
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::BadEntries::test_an_object_without_its_ids
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_with_only_bad_rows_the_record_is_damaged
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_with_only_bad_rows_the_good_copy_brings_them_back
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_a_record_that_is_not_an_object
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_a_listed_one_passes_wherever_the_bad_row_is_and_one_not_listed_does_not
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_it_denies_with_only_bad_rows_or_a_record_that_is_not_an_object
 - id: AS-HERS-TO-DECIDE
-  statement: A work session that answered neither of its two notices is told to the supervisor of its project, and to the owner only where there is none.
+  statement: A work session that answered neither of its two notices is told to the supervisor whose watcher gives its line, and to the owner, once, whenever no watcher gives it.
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_where_a_supervisor_looks_after_it_only_she_is_told
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_live_supervisor_hears_once_and_he_does_not
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_live_supervisor_whose_watcher_never_says_it
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_once_she_has_heard_he_is_never_told
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_paused_project_somebody_hears
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_questions_session_somebody_hears
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_worktree_that_is_gone_somebody_hears
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_the_supervisor_of_another_scope_of_the_repository
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_it_is_named_and_the_switch_ends

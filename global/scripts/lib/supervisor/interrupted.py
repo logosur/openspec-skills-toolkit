@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from . import census, closable, lock as lock_mod, providers, transcripts, util
+from . import census, closable, lock as lock_mod, projects, providers, transcripts, util
 
 
 # A session cut by a usage limit or an API error (its transcript ends in an API error record) looks finished ("no
@@ -62,6 +62,40 @@ def resumable_cuts(cuts, now=None):
     return out
 
 
+def pair_of(cut):
+    """What one announcement is known by: a session cut again later has a new `since`."""
+    return f'{cut["id"]}@{int(cut["since"])}'
+
+
+def given(cuts):
+    """The ids of these cuts whose line a watcher has already given out, whichever project's it was (`announce_cuts`)."""
+    said = set()
+    for path in glob.glob(os.path.join(util.home(), 'cuts', '*.json')):
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        said |= set(data) if isinstance(data, dict) else set()
+    return {e['id'] for e in cuts if pair_of(e) in said}
+
+
+def hers_to_hear(owner, cuts, now=None):
+    """The ids of these account-switch cuts that the watcher of this lock announces in its next pass: what its own report and
+    census say (`closable_report`), asked about these sessions only, so nobody else has to work out whose a session is."""
+    now = time.time() if now is None else now
+    by_switch = {e['id']: e for e in cuts}
+    if not by_switch or not os.path.isdir(str(owner.get('checkout'))):
+        return set()
+    try:
+        project = projects.project_of_lock(owner)
+    except SystemExit:      # the folder is no project any more: no watcher runs there
+        return set()
+    rows = [r for r in census.collect_sessions(project, False, {}) if r['id'] in by_switch]
+    found = closable.closable_report(project, owner, rows=rows, now=now, by_switch=by_switch)[3] if rows else []
+    return {e['id'] for e in resumable_cuts([e for e in found if e['reason'] == 'switch'], now)}
+
+
 def announce_cuts(key, cuts, now=None):
     """`CUT <id> <reason>` lines (or each entry's own `line`) for the resumable cut sessions not announced yet. Each (id, since) pair is announced
     once (<home>/cuts/<key>.json, entries older than 48 h pruned): a session cut again later has a new `since`."""
@@ -78,7 +112,7 @@ def announce_cuts(key, cuts, now=None):
                 if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
         changed = False
         for e in cuts:
-            pair = f'{e["id"]}@{int(e["since"])}'
+            pair = pair_of(e)
             if pair not in data:
                 data[pair] = now
                 lines.append(e.get('line') or f'CUT {e["id"]} {e["reason"]}')

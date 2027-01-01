@@ -34,8 +34,7 @@ def switch_cuts():
     try:
         module = account_switch_module()
         event = module.load(module.EVENT, None)
-        return {row['sessionId']: {'reason': 'switch', 'since': event['at'], 'text': ''}
-                for row in [*module.found_late(event), *module.unanswered(event)]} if event else {}
+        return {cut['id']: cut for cut in module.cuts_to_tell(event)} if event else {}
     except Exception:
         return {}
 
