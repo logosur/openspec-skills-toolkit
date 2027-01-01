@@ -29,7 +29,7 @@ import safe_state
 
 MAX_OPEN_S = 7 * 86400       # since the account answers
 MAX_TOTAL_S = 14 * 86400     # since the switch, whatever the account does: the longest window of a plan and that week again
-WAITS = ("cupo", "memoria", "aprobación")   # `resume_why` of a row that still has to be woken; "denegada" is settled
+WAITS = ("cupo", "memoria", "aprobación", "reciente")   # `resume_why` of a row that may still have to be woken; "denegada" is settled
 LIMIT_TEXT = re.compile(r"hit your (weekly|session|usage|daily)? ?limit|usage limit|rate limit|límite de uso|"
                         r"se ha alcanzado tu límite|se alcanzó el límite|Usage limit reached", re.I)
 
