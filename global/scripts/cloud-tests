@@ -34,6 +34,10 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
     reboot, a closed session or a failed restart kills it and nothing else calls poll (2026-12-03: a project sat 22 h
     with a run past its deadline and seven queued behind it). So `sweep` brings it back: every ledger with a queued or
     sent run and nobody holding its pump lock gets a new pump (PUMPED), with or without the sessions API.
+  * A finished runner does not stay open (2027-01-01: the sessions list was full of them). The pump, after it reads a result,
+    archives the runners without a run but the last used one, and `sweep` archives that one too, unless a queued run can use it.
+    Only a runner with a run that gave no result waits SWEEP_GRACE_S, because it may still publish it. `status` says how many
+    sessions of the project were open at the last sweep, and which ones the cloud refused to archive ARCHIVE_REFUSED_MAX times.
   * `preflight` (top level of the recipe, or per suite): check-only shell commands run locally, under heavy-job
     `--kind typecheck`, before queuing, when the checkout is exactly the pushed tree. A failure is PREFLIGHT_FAILED
     (exit 6) and nothing is queued: it saves a runner slot for code that cannot pass (style, lint, static analysis).
@@ -160,8 +164,9 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
   stop-local [RUN...]           stop the redundant local jobs of these runs (of all in-flight runs without RUN)
   brief                         the runner brief (what the cloud session is told; BRIEF_VERSION says which one)
   pump                          (hidden) keeps the queue moving until nothing is queued or sent
-  sweep [--dry-run]             archives in the cloud the runners of every project that nobody needs any more: replaced,
-                                used up, failed or one too many, idle and quiet for 3 h, no run waiting; restarts the pump of every
+  sweep [--dry-run]             archives in the cloud the runners of every project that nobody needs any more: idle, with every
+                                result read and no queued run that can use them, or quiet for 3 h when they have a run
+                                without a result; restarts the pump of every
                                 project that has a queued or sent run and no live pump (the supervisor-watchdog timer
                                 runs it every 10 min; ARCHIVED / WOULD_ARCHIVE / PUMPED / WOULD_PUMP / SKIP_PUMP / SKIP /
                                 WARN lines, always exit 0)
@@ -1089,6 +1094,7 @@ def settle(proj, data, now, fresh=None, limit=_UNSET):
                 e['finished'] = now
             else:
                 e['redispatched'] = 1
+                e['silent_session'] = e.get('session')   # it may still publish: `sweep` waits for it longer
                 e['state'] = 'queued'
                 e['queued_at'] = now
                 for k in ('session', 'dispatched', 'deadline'):
@@ -2959,7 +2965,7 @@ def cmd_pump(args):
         lk.flush()
         interval = int(os.environ.get('CLOUD_TESTS_PUMP_INTERVAL', 60))
         end = time.time() + PUMP_MAX_S
-        failures = 0
+        failures, closing, last_looks, absent = 0, False, PUMP_LAST_LOOKS, set()
         while time.time() < end:
             if script_replaced(me, born):
                 print('pump restarts: the script was replaced', flush=True)
@@ -2978,6 +2984,7 @@ def cmd_pump(args):
                     lim = data.get('limit')
                 if start_oldest_here(proj):
                     print('started a queued run on this machine', flush=True)
+                closing = archive_read_runners(proj, absent)
                 if lim and pending:  # a long limit (the weekly one) must not outlast the pump: it stays until after it
                     end = max(end, lim['until'] + 3600)
                 failures = 0
@@ -2988,7 +2995,9 @@ def cmd_pump(args):
                     return
                 pending = True
             if not pending:
-                return
+                last_looks -= 1
+                if not closing or last_looks < 0:   # the next sweep archives the one that is still ending its turn
+                    return
             time.sleep(interval)
 
 
@@ -3306,6 +3315,12 @@ def cmd_status(args):
         if data.get('launch_backoff_until', 0) > now:
             print(f"launch_backoff_min={int((data['launch_backoff_until'] - now) / 60) + 1}")
         print(f"queued={len(queued_ids(data))}")
+        seen = data.get('open_sessions')
+        if seen:
+            print(f"cloud_sessions_open={seen['open']} with_a_run={seen['working']} at={hhmm(seen['at'])}")
+        for k, v in (data.get('archive_refused') or {}).items():
+            if v['times'] >= ARCHIVE_REFUSED_MAX:
+                print(f"NOT_ARCHIVED session_{k}: the cloud refused {v['times']} times (HTTP {v['http']})")
         print(measures(data, now))
         for rid, e in sorted(data['runs'].items(), key=lambda kv: kv[1]['created'])[-15:]:
             print('  ' + describe(rid, e, now, data))
@@ -4108,7 +4123,9 @@ def cmd_brief(args):
 API_BASE = os.environ.get('CLOUD_TESTS_API', 'https://api.anthropic.com')
 API_FAKE = os.environ.get('CLOUD_TESTS_API_FAKE')  # self-test: a JSON file {"sessions": [...]}
 CREDENTIALS = os.environ.get('CLOUD_TESTS_CREDENTIALS', os.path.expanduser('~/.claude/.credentials.json'))
-SWEEP_GRACE_S = int(os.environ.get('CLOUD_TESTS_SWEEP_GRACE_S', str(3 * 3600)))
+SWEEP_GRACE_S = int(os.environ.get('CLOUD_TESTS_SWEEP_GRACE_S', str(3 * 3600)))   # one that may still publish a result
+ARCHIVE_REFUSED_MAX = 3   # refusals of one archive before `status` says it
+PUMP_LAST_LOOKS = 3       # how many times more the pump looks, with nothing else to do, for a runner that is ending its turn
 RUNNER_ENV_KIND = 'anthropic_cloud'  # a real cloud session; never 'bridge' (the Remote Control mirror of a local one)
 
 
@@ -4274,14 +4291,37 @@ def rename_targets(data, sessions, now, archiving=()):
     return out
 
 
-def sweep_targets(data, sessions, now):
+def read_sessions(data):
+    """The ids of the cloud sessions that have nothing left to publish: every run they had has its result in the ledger. One that
+    was silent in a run that nobody has finished since is not among them."""
+    read, owing = set(), set()
+    for e in data['runs'].values():
+        if e.get('state') in ('done', 'mismatch'):
+            read.add(sid_key(e.get('session')))
+        else:
+            owing |= {sid_key(e.get('session')), sid_key(e.get('silent_session'))}
+    return read - owing - {''}
+
+
+def warm_sessions(data, now, keep_last):
+    """The ids of the runners without a run that stay open: all that can take one while something is queued for them, else, with
+    `keep_last`, the last used one. The pump keeps it, because a new runner takes 1.7 minutes more than a used one (medians of 383
+    and 2875 runs), and the sweep does not, so it stays for ten minutes at most, the time between two sweeps."""
+    read = read_sessions(data)
+    free = [sid_key(r.get('session')) for r in runners(data) if runner_usable(r, now) and sid_key(r.get('session')) in read]
+    return set(free if queued_ids(data) and not data.get('limit') else free[:1] if keep_last else ())
+
+
+def sweep_targets(data, sessions, now, only_read=False):
     """The cloud sessions this ledger proves are its runners and that nobody needs any more. A session qualifies only if
     its id is in the ledger (the runner, a retired one or a run's session), it is a real cloud session, still active,
-    not working, quiet for SWEEP_GRACE_S (a runner cut by a limit may still publish its result: 2026-11-19), no sent run
-    waits on it, and it is not the usable current runner (a current one that failed or is used up does go)."""
-    r = data.get('runner') or {}   # of several without a run, the last used is the one that stays
+    not working and no sent run waits on it. One whose results are all read goes at once, unless it is kept warm
+    (`warm_sessions`). Any other may still publish (cut by a limit: 2026-11-19), so it has to be quiet for SWEEP_GRACE_S;
+    with `only_read`, the step of the pump, it is left alone."""
+    r = data.get('runner') or {}
     proven = own_sessions(data)
     busy = {sid_key(e.get('session')) for e in data['runs'].values() if e.get('state') == 'sent'}
+    read, warm = read_sessions(data), warm_sessions(data, now, keep_last=only_read)
     current = sid_key(r.get('session'))
     repo = (data.get('repo') or '').lower()
     out = []
@@ -4292,9 +4332,12 @@ def sweep_targets(data, sessions, now):
         if s.get('environment_kind') != RUNNER_ENV_KIND or s.get('status') != 'active' \
                 or s.get('worker_status') == 'running':
             continue
-        if now - iso_epoch(s.get('last_event_at') or s.get('updated_at') or '') < SWEEP_GRACE_S:
-            continue
-        if k == current and runner_usable(r, now) and s.get('status_bucket') != 'failed':
+        failed = s.get('status_bucket') == 'failed'
+        if k in read:
+            if k in warm and not failed:
+                continue
+        elif only_read or now - iso_epoch(s.get('last_event_at') or s.get('updated_at') or '') < SWEEP_GRACE_S \
+                or k == current and runner_usable(r, now) and not failed:
             continue
         urls = [str(x.get('url', '')).lower() for x in (s.get('config') or {}).get('sources') or [] if isinstance(x, dict)]
         if repo and any(urls) and not any(repo in u for u in urls):
@@ -4370,6 +4413,80 @@ def revive_pumps(dry_run):
             print(f'WARN pump {key}: {err}')
 
 
+def archive_runners(key, sessions, now, dry_run=False, only_read=False):
+    """Archives the runners of this ledger that nobody needs (`sweep_targets`) among `sessions`, the active ones of the cloud, and
+    returns them. Each is marked dead under the lock before the call, so no run can be sent to it meanwhile. A refused one is tried
+    again the next time, and the ledger counts the refusals for `status`."""
+    with ledger_by_key(key) as data:
+        if not isinstance(data.get('runs'), dict):
+            return []
+        targets = sweep_targets(data, sessions, now, only_read)
+        going = {sid_key(s['id']) for s in targets}
+        for r in runners(data) if not dry_run else ():
+            if sid_key(r.get('session')) in going:
+                r['dead'] = True  # failed, used up or spare: a later run launches a fresh one
+    done, refused = [], {}
+    try:
+        for s in targets:
+            line = (f"{key} {s['id']} bucket={s.get('status_bucket')} last={str(s.get('last_event_at'))[:16]} "
+                    f"title={json.dumps((s.get('title') or '')[:60], ensure_ascii=False)}")
+            if dry_run:
+                print(f'WOULD_ARCHIVE {line}')
+                continue
+            code, _ = api_call('POST', f"/v1/code/sessions/{s['id']}/archive", {})
+            if code in (200, 404, 409):  # archived now, already gone, already archived
+                print(f'ARCHIVED {line}')
+                done.append(s['id'])
+                with open(os.path.join(STATE_DIR, 'sweep.log'), 'a') as f:
+                    f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} ARCHIVED {line} http={code}\n")
+            else:
+                print(f'WARN {line} HTTP {code}: not archived; next time')
+                refused[sid_key(s['id'])] = code
+    finally:
+        if not dry_run:
+            with ledger_by_key(key) as data:
+                note_archives(data, sessions, done, refused, now, only_read)
+    return targets
+
+
+def note_archives(data, sessions, done, refused, now, only_read):
+    """What `status` says afterwards: the archived ones, how many times each archive was refused and, after a whole sweep, how many
+    sessions of the project are still open."""
+    if done:
+        data['archived'] = (data.get('archived') or [])[-(100 - len(done)):] + [{'session': sid, 'at': now} for sid in done]
+    gone = {sid_key(sid) for sid in done}
+    still = {sid_key(s.get('id')) for s in sessions} & own_sessions(data) - gone
+    counted = {k: v for k, v in (data.get('archive_refused') or {}).items() if k in still or only_read and k not in gone}
+    for k, code in refused.items():
+        counted[k] = {'times': counted.get(k, {}).get('times', 0) + 1, 'http': code}
+    if counted or data.get('archive_refused'):
+        data['archive_refused'] = counted
+    if not only_read:
+        data['open_sessions'] = {'at': now, 'open': len(still), 'working': len({sid_key(x) for x in sessions_at_work(data)} & still)}
+
+
+def archive_read_runners(proj, absent):
+    """The step of the pump after it reads results: the runners that have nothing left to do go now, not with the next sweep. The
+    sessions are asked for only when there is one to archive, and not again for those the list does not have (`absent`: archived
+    by hand, or of another account). True while one of them is still ending its turn."""
+    now = time.time()
+    with ledger(proj) as data:
+        known = {sid_key(x.get('session')) for x in runners(data) + (data.get('retired') or [])}
+        gone = {sid_key(x.get('session')) for x in data.get('archived') or []} | absent
+        idle = known & read_sessions(data) - warm_sessions(data, now, keep_last=True) - gone
+    if not idle:
+        return False
+    try:
+        sessions = [s for s in active_cloud_sessions() if sid_key(s.get('id')) in idle]
+        absent |= idle - {sid_key(s['id']) for s in sessions}
+        if sessions:
+            archive_runners(proj.key, sessions, now, only_read=True)
+        return any(s.get('worker_status') == 'running' for s in sessions)
+    except (ApiUnavailable, OSError, ValueError) as err:
+        print(f'SKIP archive: {err}', flush=True)
+        return False
+
+
 def cmd_sweep(args):
     """Restarts the dead pumps and archives the project runners nobody needs (see sweep_targets) across every ledger.
     The pumps come first and do not depend on the sessions API. Never fails the caller."""
@@ -4384,38 +4501,9 @@ def cmd_sweep(args):
         forget_old_waits(now)
     if sessions is None:
         return
-    log = os.path.join(STATE_DIR, 'sweep.log')
     for key in ledger_keys():
         try:
-            with ledger_by_key(key) as data:
-                if not isinstance(data.get('runs'), dict):
-                    continue
-                targets = sweep_targets(data, sessions, now)
-                for r in runners(data) if not args.dry_run else ():
-                    if sid_key(r.get('session')) in {sid_key(s['id']) for s in targets}:
-                        r['dead'] = True  # failed, used up or spare: a later run launches a fresh one
-            done = []
-            for s in targets:
-                line = (f"{key} {s['id']} bucket={s.get('status_bucket')} last={str(s.get('last_event_at'))[:16]} "
-                        f"title={json.dumps((s.get('title') or '')[:60], ensure_ascii=False)}")
-                if args.dry_run:
-                    print(f'WOULD_ARCHIVE {line}')
-                    continue
-                code, _ = api_call('POST', f"/v1/code/sessions/{s['id']}/archive", {})
-                if code in (200, 404, 409):  # archived now, already gone, already archived
-                    print(f'ARCHIVED {line}')
-                    done.append(s['id'])
-                    with open(log, 'a') as f:
-                        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} ARCHIVED {line} http={code}\n")
-                elif code in (401, 403):
-                    print(f'SKIP the cloud refused the archive (HTTP {code}); next tick')
-                    return
-                else:
-                    print(f'WARN {line} HTTP {code}')
-            if done:
-                with ledger_by_key(key) as data:
-                    data['archived'] = (data.get('archived') or [])[-(100 - len(done)):] + \
-                        [{'session': sid, 'at': now} for sid in done]
+            targets = archive_runners(key, sessions, now, args.dry_run)
             with ledger_by_key(key) as data:
                 renames = rename_targets(data, sessions, now, archiving=targets)
             for s, want in renames:
@@ -5039,7 +5127,7 @@ def self_test():
                      'brief_version': BRIEF_VERSION, 'kit_sha': kit_sha()},
           'retired': [{'session': 'session_RET'}], 'results_seen': None,
           'runs': {'a': {'state': 'done', 'session': 'session_DONE'}, 'b': {'state': 'sent', 'session': 'session_BUSY'},
-                   'c': {'state': 'expired', 'session': 'session_RUNNING'}, 'd': {'state': 'done', 'session': 'session_NEW'},
+                   'c': {'state': 'expired', 'session': 'session_RUNNING'}, 'd': {'state': 'expired', 'session': 'session_NEW'},
                    'e': {'state': 'done', 'session': 'session_BRIDGE'}, 'f': {'state': 'done', 'session': 'session_OTHER'}}}
     with open(os.path.join(senv['CLOUD_TESTS_STATE'], 'sw-1.json'), 'w') as f_:
         json.dump(sl, f_)
@@ -5062,7 +5150,7 @@ def self_test():
     check('sweep: the usable current runner is never archived', 'cse_CUR' not in arch, p.stdout)
     check('sweep: a runner a sent run waits on is never archived', 'cse_BUSY' not in arch, p.stdout)
     check('sweep: a working runner is never archived', 'cse_RUNNING' not in arch, p.stdout)
-    check('sweep: a runner quiet for less than the grace is kept (it may still publish)', 'cse_NEW' not in arch, p.stdout)
+    check('sweep: a runner whose run ended without a result, quiet for less than the grace, is kept (it may still publish)', 'cse_NEW' not in arch, p.stdout)
     check('sweep: a bridge (Remote Control) session is never archived', 'cse_BRIDGE' not in arch, p.stdout)
     check('sweep: an id from the ledger on another repository is left alone', 'cse_OTHER' not in arch, p.stdout)
     check('sweep: a session the ledgers do not prove is left alone, whatever its title', 'cse_STRANGER' not in arch, p.stdout)
