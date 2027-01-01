@@ -20,6 +20,7 @@ class HisAnswerTest(recovered.RecoveredBase):
     def test_an_older_answer_that_is_recorded_late_does_not_replace_the_last_one(self):
         # he said yes in the dialog an hour ago; twenty minutes ago he wrote no in another session, which recorded it at once
         self.left(*self.dialog((recovered.Q, 'Yes, publish it'), ids=(self.item,), minutes=60))
+        self.talk(self.typed('I have seen the page. No, do not publish it.', 20))
         self.run_cli('answer', self.item, '--text', 'No, do not publish it')
         self.run_cli('answer', self.item, '--text', 'Yes, publish it')          # the slow session wakes up and records its dialog
         self.assertEqual(self.stored()['answer'], 'No, do not publish it')

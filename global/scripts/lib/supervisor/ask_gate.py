@@ -379,10 +379,14 @@ def repeated(payload, session):
             path = transcripts.session_files(session, payload.get('cwd'))[0]
         if mine and path:
             for stamp, question, answer in answered.answered_questions(path, time.time() - answered.ASK_GATE_DUP_HOURS * 3600):
-                if interruptions.is_later(answer) or any(interruptions.is_no_answer(one, answer) for one in waiting):
+                later = interruptions.is_later(answer)
+                if later and time.time() - stamp >= answered.LATER_S or any(interruptions.is_no_answer(one, answer) for one in waiting):
                     continue
                 old = answered.norm_question(question)
                 if any(answered.similar_questions(new, old) for _, new in mine):
+                    if later:
+                        ask_gate_log(session, 'deny-later', ASK_TOOL, f'he put it off {int(time.time() - stamp)} s ago')
+                        return answered.deny_later(question, stamp)
                     ask_gate_log(session, 'deny-duplicate', ASK_TOOL,
                                  f'same question answered {int(time.time() - stamp)} s ago')
                     return answered.deny_duplicate(question, stamp, answer)

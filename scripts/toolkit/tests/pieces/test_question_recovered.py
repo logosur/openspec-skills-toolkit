@@ -115,11 +115,37 @@ class RecoveredTest(RecoveredBase):
         self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))
         self.assertIn('(no items)', self.due())
 
-    def test_an_answer_recorded_by_hand_stays_as_it_was_written(self):
-        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))
+    def test_what_he_typed_afterwards_is_his_answer(self):
+        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)), self.typed('Blue, and bigger', 30))
         self.assertEqual(self.run_cli('answer', self.item, '--text', 'Blue, and bigger').returncode, 0)
         self.assertEqual(self.stored()['answer'], 'Blue, and bigger')
+        self.assertAlmostEqual(self.minutes_ago(self.stored()['answered_ts']), 30, delta=1)
         self.assertNotIn('recovered_from', self.stored())
+
+    def test_what_is_recorded_by_hand_and_he_never_said_is_kept_apart(self):
+        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))
+        done = self.run_cli('answer', self.item, '--text', 'Blue, and bigger')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('The blue one', done.stderr)
+        self.assertEqual(self.stored()['answer'], 'The blue one')
+        self.assertEqual([one['answer'] for one in self.stored()['reported_apart']], ['Blue, and bigger'])
+        listed = self.run_cli('list', '--project', self.project).stdout
+        self.assertIn('Blue, and bigger', listed)
+
+    def test_a_piece_of_what_he_typed_that_says_the_contrary_is_not_his(self):
+        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)), self.typed('Do not put the red one', 30))
+        self.run_cli('answer', self.item, '--text', 'put the red one')
+        self.assertEqual(self.stored()['answer'], 'The blue one')
+
+    def test_what_nobody_can_find_answers_what_has_no_answer_and_says_it(self):
+        self.left(self.typed('hello', 200))
+        done = self.run_cli('answer', self.item, '--text', 'The green one')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('not proved', done.stderr)
+        self.assertIn('not proved', self.run_cli('pending', self.item).stdout)
+        self.left(self.typed('hello', 200), *self.dialog((Q, 'The blue one'), ids=(self.item,), minutes=10))
+        self.due()
+        self.assertEqual(self.stored()['answer'], 'The blue one')
 
     def test_showing_it_again_is_refused_while_its_session_is_alive_too(self):
         self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))

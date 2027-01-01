@@ -367,6 +367,8 @@ def judge(event, queue, now=None):
             since = 'de antes de este mes' if proof_to_check(item, now) == 'period' else f'de hace más de {PROOF_H} horas'
             wrong.append(f'la prueba de {one} es {since}: compruébala otra vez y, si sigue valiendo, '
                          f'`~/.claude/scripts/ask-queue recheck {one} --tried …`')
+        elif item.get('put_off'):
+            wrong.append(f'él dejó {one} para más tarde: no se le enseña antes de las {item["put_off"][11:16]}')
         elif card and item.get('card_shown'):
             return 'card-repeated', f'{one} ya se le enseñó así al final de un turno y no la ha contestado; sigue abierta en la cola'
         else:

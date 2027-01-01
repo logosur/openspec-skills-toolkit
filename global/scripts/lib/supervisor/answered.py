@@ -170,6 +170,17 @@ def deny_answered(done):
                                               'permissionDecisionReason': reason}})
 
 
+LATER_S = 3600          # how long what he puts off is not shown again
+
+
+def deny_later(question, stamp):
+    when = datetime.fromtimestamp(stamp + LATER_S).strftime('%H:%M')
+    return json.dumps({'hookSpecificOutput': {
+        'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason':
+            f'Sigue con lo que no dependa de ella: el desarrollador dejó para más tarde «{util.clip(question, 160)}», y no se le vuelve a '
+            f'enseñar antes de las {when}. Entonces sale sola entre las pendientes (`~/.claude/scripts/ask-queue list --due`).'}})
+
+
 def deny_duplicate(question, stamp, answer):
     when = datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M')
     told = f'su respuesta fue «{util.clip(answer)}»' if answer else 'consta su respuesta en esta misma conversación'

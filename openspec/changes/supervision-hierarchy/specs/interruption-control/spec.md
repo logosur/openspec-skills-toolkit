@@ -323,11 +323,14 @@ text, or one that `resume-approval` printed for that batch, with its figures of 
 - **WHEN** it is written again with `reword`, signed, and the dialog shows the new text
 - **THEN** it opens; with the new text only in the dialog it does not
 
-### Requirement: I19 What cannot be proved is signed by another
-An item of reason `datum` or `asked`, and any item written again, SHALL be shown, and count as due, only once another agent
+### Requirement: I19 Every question is signed by another
+An item of any reason SHALL be shown, and count as due, only once another agent
 has signed it with `ask-queue sign <id> --why`: the root in a supervised project, and a subagent other than who added it in
-the rest or when the root added it. Who added and who signs SHALL be taken from the event of the hook that saw the command,
-never from its text; without that event there is no signature. Whoever signs SHALL be shown the whole item and the only
+the rest or when the root added it. The only exception is the batch of an expensive resume that `resume-approval` wrote: a
+program asks it, by his order. The signature covers the question, its default, its proof and its options: a dialog SHALL offer
+exactly the signed options, besides the default and «Preguntarme más tarde», with no description that was not signed. Who added
+and who signs SHALL be taken from the event of the hook that saw that same command with that same text, never from a former
+one; without that event there is no signature, and the refusal SHALL say how to write the command. Whoever signs SHALL be shown the whole item and the only
 criterion: he is asked only when neither the session nor its subagents can determine whether they can go on safely, and
 fear of doing it wrong is no reason. A `datum` SHALL say which sources were read, each with its path or command; `asked`,
 his literal words, found in the conversation: whether they ask to be asked is for who signs, and no list of phrases SHALL
@@ -338,7 +341,18 @@ The signature SHALL NOT be another place where his questions are lost. An unsign
 watcher in the same round, to sign it or to decide it; after `sign_wait_min` (60) minutes it SHALL be the first line of the watcher, with its age, and
 at once when it blocks an order of his. When the root is dead, asleep or paused, any subagent other than who added it SHALL
 be able to sign, as in a project without a root. An unsigned item that blocks an order of his SHALL count as due once a
-round has told it, so that it never waits more than one.
+round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
+lists it SHALL say that it has no second reader.
+
+#### Scenario: Only read
+- **GIVEN** a subagent that printed an item and did not sign it
+- **WHEN** the session that added it runs `sign` in a way that the hook does not recognise
+- **THEN** it is refused, and the text says how to write it
+
+#### Scenario: Other options
+- **GIVEN** an item signed with the options «leave it off» and «spend 20 euros»
+- **WHEN** its dialog offers «spend 900 euros»
+- **THEN** it is denied with the signed options
 
 #### Scenario: A question whoever works can settle
 - **WHEN** an item of reason `datum` asks «shall I go on?», «do I merge it?» or «is it all right like this?»
@@ -385,15 +399,36 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 - **THEN** it is refused: who can do that by himself decides it, records it and goes on
 
 ### Requirement: I21 His answer is never lost
+An answer is his only when a conversation has it as his: the result of a dialog, or a message he typed with that sentence.
+Its hour is the hour he gave it. The newest of those SHALL be the answer of the item, whoever records it, whatever is stored,
+and also when the item was answered already while its dialog was open elsewhere. A text that is not found as his is «reported»: it
+answers an item that has no answer, never replaces one of his, and is listed as not proved; when it contradicts one of his, both
+SHALL be on the item and the watcher SHALL say it once. An option that he chose in a dialog SHALL NOT be taken for no answer.
 An answer of his that arrives when the item was answered or closed SHALL replace the former one, and both SHALL be kept with
 their hours; the watcher SHALL say it once, and that the default has to be undone when it had been applied. What lists
-the questions that are due SHALL tell to offer the fixed option «Preguntarme más tarde» in the dialog: choosing it, or dismissing the dialog, is no answer. What he writes in a dialog in his own
+the questions that are due SHALL tell to offer the fixed option «Preguntarme más tarde» in the dialog: choosing it, or dismissing the dialog, is no answer: the item is open again 60 minutes later,
+for the next partial batch, though its session is alive, and no dialog SHALL show it before. What he writes in a dialog in his own
 words SHALL count as his answer until another agent, who signs the item after reading them (I19), says that they are none.
 
 #### Scenario: He answers twice
 - **GIVEN** an item closed with its default
 - **WHEN** his answer is recorded
 - **THEN** the item is `answered` with it, the former end is kept with its hour, and the next round of the root says so
+
+#### Scenario: Recorded late
+- **GIVEN** his yes in a dialog an hour ago, and his no typed twenty minutes ago
+- **WHEN** the session of the dialog records the yes now
+- **THEN** the answer is still no, and the yes is kept
+
+#### Scenario: He never said it
+- **GIVEN** his no in a dialog
+- **WHEN** a session records «yes, go on with it», which is in no conversation as his
+- **THEN** the answer is still no, and the next round of the root names both
+
+#### Scenario: He put it off
+- **GIVEN** an item that blocks his order, answered «Preguntarme más tarde» in a session that is alive
+- **WHEN** the same question is opened two minutes later, and when the due ones are listed two hours later
+- **THEN** it is denied, and then it is due
 
 #### Scenario: «I do not know yet, ask me later»
 - **GIVEN** those words as his answer to a dialog
