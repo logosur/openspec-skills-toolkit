@@ -11,7 +11,6 @@ import re
 import subprocess
 import tempfile
 import time
-import unittest
 
 from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate, unreadable
 from scripts.toolkit.tests.pieces.test_background_attacks import answers, both, chain, heard
@@ -498,34 +497,21 @@ class RecordTest(ShareBase):
 
 
 class CertainTest(ShareBase):
-    def test_an_end_nobody_saw_waits_for_its_reader(self):
-        """Until every end that was written is read (GAPS W-77), one that nobody saw is recorded and wakes nobody."""
-        def scenario(w):
-            lost = w.command('lost', NEW).run()
-            w.say('cli-a', 'espero')
-            w.run(40, lambda m: lost.end() if m == 5 else None)
-            return both(w, 'orden lost'), [(r['e'], r['how']) for r in events(w) if r.get('id') == 'lost' and r.get('how')]
-        self.assertEqual(self.replay(scenario), (([], []), [('ended', 'lost'), ('case', 'lost'), ('notice', 'lost')]))
-
-    @unittest.expectedFailure                   # GAPS W-77: an end nobody saw is only recorded for now
-    def test_r16_8_an_end_nobody_saw(self):
-        def scenario(w):
-            lost = w.command('lost', NEW).run()
-            w.say('cli-a', 'espero')
-            w.run(40, lambda m: lost.end() if m == 5 else None)
-            return both(w, 'orden lost'), [w.case_exit('lost', '--exit', 'not-needed', '--reason', reason, by='cli-sup')[0]
-                                           for reason in ('ya no hace falta', 'la captura de facturas se retiró del menú ayer')]
-        told, closed = self.replay(scenario)
-        self.assertEqual((told, closed), simulate(self, scenario))
-        self.assertTrue(told[0] and told[1], told)
-        self.assertEqual(closed, [2, 0])
-
     def test_r16_8_ends_without_a_result(self):
         def scenario(w):
+            lost = w.command('lost', NEW).run()
             failed = w.helper('failed', 'comparar las capturas')
             w.say('cli-a', 'espero')
-            w.run(40, lambda m: w.provider_error(failed) if m == 5 else None)
-            return both(w, 'ayudante failed'), w.case_exit('failed', '--exit', 'replaced', '--by', 'nobody')[0]
+
+            def script(minute):
+                if minute == 5:
+                    lost.end()
+                    w.provider_error(failed)
+            w.run(40, script)
+            closed = [w.case_exit('lost', '--exit', 'not-needed', '--reason', reason, by='cli-sup')[0]
+                      for reason in ('ya no hace falta', 'la captura de facturas se retiró del menú ayer')]
+            closed.append(w.case_exit('failed', '--exit', 'replaced', '--by', 'nobody')[0])
+            return {name: both(w, name) for name in ('orden lost', 'ayudante failed')}, closed
 
         def restarted(w):
             w.command('cut', NEW).run()
@@ -534,8 +520,9 @@ class CertainTest(ShareBase):
             return both(w, 'orden cut'), 'orden cut' in w.gate()
         told, closed = self.replay(scenario)
         self.assertEqual((told, closed), simulate(self, scenario))
-        self.assertTrue(told[0] and told[1], told)
-        self.assertEqual(closed, 2)
+        for name, (session, supervisor) in told.items():
+            self.assertTrue(session and supervisor, name)
+        self.assertEqual(closed, [2, 0, 2])
         cut = self.replay(restarted)
         self.assertEqual(cut, simulate(self, restarted))
         self.assertTrue(cut[0][0] and cut[0][1] and cut[1], cut)
@@ -862,11 +849,11 @@ class CheckTest(ShareBase):
             written(w, more=more)
             before = len(events(w))
             asks(w)
-            failed = w.helper('failed', 'comparar las capturas')
+            lost = w.command('lost', NEW).run()
             code, text, figures = check(w, *PROVOKED)
             w.say('cli-a', 'espero')
-            w.run(26, lambda m: w.provider_error(failed) if m == 2 else None)
-            return code, switched_on(w), text, figures, len(events(w)) >= before, bool(heard(w, 'supervisor', 'ayudante failed'))
+            w.run(26, lambda m: lost.end() if m == 2 else None)
+            return code, switched_on(w), text, figures, len(events(w)) >= before, bool(heard(w, 'supervisor', 'orden lost'))
         return self.replay(scenario)
 
     def test_r16_4_over_a_ceiling(self):
@@ -948,9 +935,8 @@ class CheckTest(ShareBase):
             w.run(45, script)
             code, text, figures = check(w, *PROVOKED)
             return code, switched_on(w), text, figures, heard(w, 'supervisor', 'orden other'), w.case_time(10)
-        # with the limits switched on before: while they record, an end nobody saw is told to nobody for now (GAPS W-77)
-        code, on, text, figures, other, seen = simulate(self, scenario)
-        self.assertEqual((code, on, len(figures['false'])), (1, True, 1), text)
+        code, on, text, figures, other, seen = self.replay(scenario)
+        self.assertEqual((code, on, len(figures['false'])), (1, False, 1), text)
         self.assertEqual(figures['false'][0]['id'], 'early')
         self.assertIn('1 aviso seguro falso', text)
         self.assertIn(seen, text)

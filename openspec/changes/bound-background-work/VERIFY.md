@@ -23,7 +23,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R0e | R0.2, R0.9, R0.12 | passed |
 | R1 | R1.2, R1.3 | passed |
 | R1b | R1.1, R1.5 | passed |
-| R1c | R1.6, R1.8, R1.9 | passed |
+| R1c | R1.6, R1.8, R1.9, R1.14, R1.15, R1.16 | passed; the last three in `test_background_written_ends` |
 | R1d | R1.7, R1.10, R1.11, R1.13 | passed |
 | R1e | R1.12 | passed |
 | R2 | R2.6, R2.7 | passed |
@@ -59,9 +59,9 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R15 | R1.4, R15.1 | passed; R15.1 second delivery |
 | R15b | R15.2 | passed |
 | R16 | R16.1, R16.2 | passed |
-| R16a | R16.8 to R16.12, R16.23 to R16.25 | passed, but for an end nobody saw (R16.8): an expected failure until GAPS W-77 is corrected |
+| R16a | R16.8 to R16.12, R16.23 to R16.25 | passed |
 | R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | passed |
-| R16c | R16.13, R16.14 | passed; R16.13 with the limits switched on, as while they record nothing of that kind is told until GAPS W-77 is corrected |
+| R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
 | R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
 | R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` and `test_background_refuted_joined`; R16.48: `AssignmentTest` and, by another agent, `test_background_refuted_clock` | passed, in the simulated machine; the table is below |
@@ -359,3 +359,15 @@ text (R0b), below a `timeout` or an `env` of its own in the cases with a limit o
 The new cases were run against the library without the change. The helper that finished and got another piece was told at 360 and not at 660; the one that its own
 command or helper wakes for ever was told to nobody in 24 hours; the three damaged records gave 660 and not 400; and the watcher with its limit in front was told to its
 session, its supervisor and the owner. The case of work that only names a watcher passes in both.
+
+The ends nobody saw (R1c, GAPS W-77). Each row that the first afternoon had recorded as `lost` was read again with the library of this change, on the real
+threads cut at the minute of the notice, and with it every other command of that day:
+
+| What was recorded | Commands | What is read now |
+|---|---|---|
+| an end nobody saw | 29 | 24 have their end in their thread: 19 a result, 5 an order of stopping them |
+| | | 5 cannot be told from a thread, and are told by the processes: 3 were alive as watchers, 2 were the copy of a shell |
+| a result, or an end that said nothing | 191 | the same, but for 3 that an order of stopping ended, which are cut; 6 have no answer in the replay, because their thread was written in the same second as the record or the replay took another order for theirs |
+
+None of the 29 was real. Of the 13 tests, 10 fail with the library as it was, one of them in the other direction: a command that printed a lot, was moved to the
+background and died was taken for a good end. The other three are of ends that were told and still are.

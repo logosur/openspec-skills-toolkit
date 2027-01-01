@@ -141,6 +141,12 @@ wait; or, for a helper, its title, or an order alike to that of one the same ses
 A try SHALL count as cut, whatever its exit code, when its end left no notice and no record; when it ended while its review was owed without
 news since then; or when, without a test in it, it failed with the same error as the try before.
 
+An end that was written SHALL be read wherever the CLI writes it: the notice, by the name of the task or of its call; the result of the call, in the
+thread of whoever launched it, also when the call was written after the command began or waited for its turn; and the answer to the order of stopping
+it. Only what was asked and answered is the conversation: a line of any other kind, known or not, SHALL NOT hide an end. A turn that went on without a
+result that can be read saw the end. A command whose process is there has not ended, whatever it turned into, and the copy of itself that a shell makes
+is not another command.
+
 #### Scenario: R1.6 Killed inside a pipe
 
 - **GIVEN** a command `x | tail` past its review whose inner process is killed, so that it ends with 0 and prints nothing
@@ -158,6 +164,26 @@ news since then; or when, without a test in it, it failed with the same error as
 - **GIVEN** a command past its review whose process is gone, without a notice nor a result
 - **WHEN** the watchers look
 - **THEN** it is an open case, and no result is recorded
+
+#### Scenario: R1.14 The end is written
+
+- **GIVEN** a command of a turn seen once; its result; and after it a copy of its call, in a line of a kind that is known and in one that is not
+- **WHEN** the watchers look for as long as the turn goes on
+- **THEN** it ended with its code and nobody is told, and so with a call written after its command began, one that waited for an equal one, and one
+  that its session stopped
+
+#### Scenario: R1.15 It is there and out of the list
+
+- **GIVEN** an order that prepares something and stays as the watcher of its session, and the copy that a shell makes of itself for a pipe
+- **WHEN** the first leaves the list and the second ends
+- **THEN** neither is an end, and nobody is told
+
+#### Scenario: R1.16 Nobody saw it, with words that look like an end
+
+- **GIVEN** a background command that dies unseen, after which its call is copied, or another command prints that it was stopped; and one moved to the
+  background by its time limit that dies
+- **WHEN** 40 minutes pass
+- **THEN** its session and its supervisor are told, also while the change only records
 
 ### Requirement: R1d It ended and said nothing
 

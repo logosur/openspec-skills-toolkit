@@ -114,7 +114,7 @@ def ledger(cwd, now=None, machine=None):
 
 # ---------------------------------------------------------------- how a task ended
 
-def outcome(session, cwd, rec, machine, ended, main, now):
+def outcome(session, cwd, rec, machine, ended, main, now, helpers):
     """(how, exit code, when) of a task that is not listed any more, or None while that is not known. `how` is one of
     `result`, `neither`, `cut`, `lost`, `left`, `environment`, `failed`, `unhealed` and `owner` (D1)."""
     cli = machine.cli_pids.get(session)
@@ -142,7 +142,7 @@ def outcome(session, cwd, rec, machine, ended, main, now):
             if how:
                 return how[0], 0, how[1]
         return ('environment', None, gone_at(rec, now)) if cli is None else None
-    return command_outcome(rec, machine, main, cli, now)
+    return command_outcome(rec, machine, main, cli, now, helpers, ended)
 
 
 def gone_at(rec, now):
@@ -150,16 +150,36 @@ def gone_at(rec, now):
     return min(now, rec.get('looked', now) + 60)
 
 
-def command_outcome(rec, machine, main, cli, now):
-    parent, text = rec.get('parent') or main, ''
+def launched_by(rec, call, main):
+    """What a command is, from the call that launched it: whose, and whether its thread waits for it."""
+    rec['call'] = call
+    if call:
+        rec['parent'] = call['path'] if call['path'] != main else ''
+        rec['turn'] = bool(rec['parent']) and not call['ask']
+
+
+def command_outcome(rec, machine, main, cli, now, helpers, ended):
     if rec.get('loose') and (cli is not None or rec.get('alone')):
         return 'neither', None, now
-    told = goals.notice([p for p in {main, parent} if p], rec['id'])
-    if told is None and parent:
-        seen = worklist.call_end(parent, rec['command'], rec['start'] - 60)
-        told, text = (seen and (seen[0], '', seen[1])), seen[2] if seen else ''
+    text = ''
+    if not (rec.get('call') or {}).get('ask'):  # now its call is written, and which of several equal ones it was
+        launched_by(rec, worklist.order_of(rec['command'], rec['start'], main, list(helpers))[0] or rec.get('call') or {}, main)
+    call = rec['call']
+    told = goals.notice([p for p in dict.fromkeys((main, rec.get('parent'))) if p], rec['id'], call.get('id'))
+    restarted = cli is None or machine.snap.procs[cli]['start'] > rec.get('cli', 0) + 1
+    if told is None and call and not call['ask']:
+        item, at, went_on = worklist.answered(call)
+        seen, text = (stalls.result_of(item), worklist.said(item)) if item else (None, '')
+        if seen and worklist.moved(text, rec['id']):
+            rec['turn'], text = False, ''       # nobody waits for it
+        elif seen:
+            told = (None, 'stopped', at) if seen['refused'] else (seen['code'] or 1 if seen['error'] else 0, '', at)
+        elif went_on and not restarted:         # a turn does not go on without a result: it is written in a way not known here
+            told = None, '', rec.get('looked', now)
+        elif (helpers.get(call['path']) or {}).get('id') in ended:      # with a helper ends what it was waiting for
+            told = None, 'stopped', rec.get('looked', now)
     if told is None:
-        if cli is None or machine.snap.procs[cli]['start'] > rec.get('cli', 0) + 1:
+        if restarted:
             return 'environment', None, gone_at(rec, now)
         gone = rec.setdefault('gone', now)
         return ('lost', None, rec.get('looked', gone)) if now - gone >= SEEN_LATE_S else None
@@ -196,8 +216,7 @@ def judged(rec, found, view_clock, code, thread):
     return 'result' if told or seen.get('advanced') or programs.only_way_out(rec['command']) else 'neither'
 
 
-# 'lost' waits here until every end that was written is read: until then it is recorded and wakes nobody
-SURE = ('environment', 'failed', 'unhealed')
+SURE = ('lost', 'environment', 'failed', 'unhealed')
 WHAT = {'lost': 'su proceso ya no está y nadie ha visto cómo acabó', 'cut': 'cortada', 'environment': 'cortada con su sesión o por '
         'el proveedor', 'failed': 'acabó sin resultado', 'unhealed': 'acabó por un error que repetirla no arregla',
         'left': 'acabó y dejó algo en marcha', 'neither': 'acabó sin decir nada'}
@@ -205,7 +224,7 @@ WHAT = {'lost': 'su proceso ya no está y nadie ha visto cómo acabó', 'cut': '
 
 def end(session, cwd, state, rec, table, machine, ended, main, now):
     """Record in the ledger how a task that left the list ended. False while it is not known."""
-    seen = outcome(session, cwd, rec, machine, ended, main, now)
+    seen = outcome(session, cwd, rec, machine, ended, main, now, state['helpers'])
     if seen is None:
         return False
     how, code, at = seen
@@ -261,8 +280,6 @@ def new_record(session, state, task, table, machine, now):
                        and abs(r['start'] - task['start']) < 5 and r.get('pid') == task['commands'][0][0]), None)
         if before:
             return dict(before, id=task['id'])
-        if task['parent'] and machine.cli_pids.get(session):
-            rec['turn'] = worklist.in_turn(task['parent'], task['command'], task['start'] - 60)
     cli = machine.cli_pids.get(session)
     if cli is not None:
         rec['cli'] = machine.snap.procs[cli]['start']
@@ -386,7 +403,10 @@ def look(session, cwd, state, table, now, machine):
     for name, rec in list(state['tasks'].items()):      # first what ended: what begins now may go on with it
         if name in here or rec['type'] == 'command' and (rec['command'], rec.get('pid')) in here:
             continue
-        if not end(session, cwd, state, rec, table, machine, ended, main, now):
+        if rec['type'] == 'command' and not rec.get('loose') and worklist.alive(machine.snap, rec):
+            if not worklist.not_work(session, machine.snap, rec):
+                live[name] = rec                # it is there and out of the list: that is not an end
+        elif not end(session, cwd, state, rec, table, machine, ended, main, now):
             live[name] = rec
     for task in tasks:
         rec = state['tasks'].get(task['id'])
@@ -400,6 +420,8 @@ def look(session, cwd, state, table, now, machine):
             rec['start'] = task['start']
         rec.update(output=task['output'], command=task['command'], parent=task.get('parent', ''), path=task.get('path', ''),
                    pid=task['commands'][0][0] if task['commands'] else 0)
+        if task.get('call'):
+            launched_by(rec, task['call'], main)
         live[task['id']] = task['rec'] = rec
         if rec['type'] == 'command' and not rec['loose']:
             goals.take_over(table, rec['goal'], rec, programs.program_of(task['command']), programs.clock_wait(task['command']))

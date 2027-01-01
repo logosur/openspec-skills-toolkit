@@ -3,6 +3,7 @@ its detached jobs and its cloud runs. And what each record says about how a help
 import contextlib
 import glob
 import json
+import math
 import os
 import re
 import time
@@ -14,6 +15,10 @@ TASK_FILE = re.compile(r'/tasks/([\w-]+)\.output$')
 TAIL_BYTES = 4 << 20
 STILL_S = 50                    # a closing text may be followed by a call of the same answer
 SAW_END_S = 15 * 60             # a wait for a job that finished longer ago than this waits for nothing
+QUEUED_S = 3600                 # the calls of one answer run one after another: how long the last may wait for its turn
+START_S = 2                     # the start of a process, as the machine tells it, and the time of its call differ by less
+WRITTEN_S = 60                  # the call that launched a command is written by then, or is in no thread
+MOVED = re.compile(r'^Command [^\n]*background[^\n]*\bID: (\w+)', re.M)
 HEALS = re.compile(r'limit|overload|connect|timeout|server|unavailable|internal|unknown|5\d\d|429', re.I)
 _TAILS = {}
 
@@ -230,44 +235,95 @@ def stdout_of(snap, pid):
     return path if path.startswith('/') and not path.startswith('/dev/') else ''
 
 
-def in_turn(path, command, since):
-    """True unless the call that launched `command` in this thread asked to run it in the background."""
+def turns(path, since):
+    """(record, time) of what was asked and answered in a thread after a moment, the newest first. Only the two kinds of line
+    that are the conversation: the CLI also writes copies of them and marks of its own, and another day it may add more."""
+    window, read = human_turns.Horizon(since), 0
     for line in human_turns.readable(path):
-        ts = transcripts._line_ts(line)
-        if ts is not None and ts < since:
-            break
-        if b'"tool_use"' not in line:
+        read += len(line)
+        verdict = window.reads(line, transcripts._line_ts(line))
+        if verdict == 'stop' or read > stalls.LAUNCH_MAX_BYTES:
+            return
+        if verdict == 'skip' or b'"assistant"' not in line and b'"tool_result"' not in line:
             continue
         try:
-            items = transcripts.content_items(json.loads(line))
+            record = json.loads(line)
         except ValueError:
             continue
-        for item in items:
+        if isinstance(record, dict) and record.get('type') in ('assistant', 'user') and not record.get('isCompactSummary'):
+            yield record, util.parse_ts(record.get('timestamp'))
+
+
+def order_in(path, command, start, back):
+    """{path, id, ask, at, answer} of the call of this thread that launched a process begun at `start`, or None. One that had its
+    result before that moment launched another, and one asked much earlier waited for the calls before it. Of equal calls in one
+    answer, which take turns, it is the first to end after that moment."""
+    ends, fits, wanted = {}, [], command.strip()
+    for record, at in turns(path, start - back):
+        for item in transcripts.content_items(record):
             args = item.get('input') if isinstance(item.get('input'), dict) else {}
-            if str(args.get('command', '')).strip() == command.strip():
-                return not args.get('run_in_background')
-    return True
+            if item.get('type') == 'tool_result':
+                ends.setdefault(item.get('tool_use_id'), at)
+            elif item.get('type') == 'tool_use' and str(args.get('command', '')).strip() == wanted:
+                ended, asks = ends.get(item.get('id'), math.inf), bool(args.get('run_in_background')) or item.get('name') != 'Bash'
+                if at is not None and start - back <= at <= start + START_S and ended is not None and ended >= start - START_S:
+                    before = not asks and ended < start + START_S       # the one that left its turn to this one
+                    fits.append(((before, ended, at), {'path': path, 'id': item.get('id') or '', 'at': at, 'ask': asks,
+                                                       'answer': record['message'].get('id')}))
+    return min(fits, key=lambda f: f[0])[1] if fits else None
 
 
-def origin_of(command, start, main, paths, cache, mark):
-    """'' for a command of the thread of the session, or the path of the helper that launched it."""
-    if mark not in cache:
-        wanted, unread = {command.strip()}, False
-        cache[mark] = ''
-        for path in [main] + sorted(paths, key=util.file_mtime, reverse=True):
-            try:
-                if path:
-                    with open(path, 'rb'):
-                        pass
-                if path and stalls.launched(path, wanted, start - 60):
-                    cache[mark] = '' if path == main else path
-                    break
-            except OSError:
-                unread = True
-        else:
-            if unread:                          # it may be of the one that could not be read: asked again at the next look
-                return cache.pop(mark)
+def order_of(command, start, main, paths):
+    """(the call that launched a command, whether a thread could not be read)."""
+    unread, threads = False, []
+    for path in filter(None, [main] + sorted(paths, key=util.file_mtime, reverse=True)):
+        try:
+            with open(path, 'rb'):
+                threads.append(path)
+        except OSError:
+            unread = True
+    for back in (60, QUEUED_S):
+        for path in threads:
+            found = util.file_mtime(path) >= start - back and order_in(path, command, start, back)
+            if found:
+                return found, unread
+    return None, unread
+
+
+def known_order(command, start, main, paths, cache, mark):
+    """The call that launched a live command, or {}. The CLI writes the call after it starts the command: until it is there, or
+    while a thread cannot be read, each look asks again."""
+    if not isinstance(cache.get(mark), dict):
+        found, unread = order_of(command, start, main, paths)
+        if found is None and (unread or time.time() - start < WRITTEN_S):
+            cache.pop(mark, None)
+            return {}
+        cache[mark] = found or {}
     return cache[mark]
+
+
+def answered(order):
+    """(the result of a call or None, its time, whether its thread went on without one that can be read)."""
+    went_on = False
+    for record, at in turns(order['path'], order['at']):
+        if record['type'] == 'assistant':
+            went_on = went_on or (record.get('message') or {}).get('id') != order['answer']
+        for item in transcripts.content_items(record):
+            if item.get('type') == 'tool_result' and item.get('tool_use_id') == order['id']:
+                return item, at, True
+    return None, None, went_on
+
+
+def said(item):
+    """The text of a result."""
+    content = item.get('content')
+    return content if isinstance(content, str) else ' '.join(str(c.get('text') or '') for c in content or [] if isinstance(c, dict))
+
+
+def moved(text, name):
+    """True when a result says that its command goes on in the background: by its name, as another result may print the same words
+    of another command. A command known by its process has no name."""
+    return any(':' in name or found == name for found in MOVED.findall(text))
 
 
 def process_id(snap, pid):
@@ -275,24 +331,41 @@ def process_id(snap, pid):
     return f'{pid}:{int(snap.procs[pid]["start"] - snap.boot)}'
 
 
-def command_task(snap, pid, command, cwd, parent=''):
+def command_task(snap, pid, command, cwd, order=None, main=None):
     output = stdout_of(snap, pid)
     named = TASK_FILE.search(output)
     start = snap.procs[pid]['start']
     return {'id': named.group(1) if named else process_id(snap, pid), 'type': 'command',
             'title': stalls.head(command, 80), 'command': command, 'cwd': snap.cwd(pid) or cwd, 'start': start,
-            'commands': [(pid, command)], 'output': output, 'parent': parent}
+            'commands': [(pid, command)], 'output': output, 'call': order or {},
+            'parent': order['path'] if order and order['path'] != main else ''}
+
+
+def a_fork(snap, pid, command):
+    """True for the copy of itself that a shell makes for a pipe or a `$( )`: it has the same text and is the same order."""
+    return any(waits.bash_tool_command(snap.procs[p]['argv']) == command for p in snap.ancestors(pid) - {pid} if p in snap.procs)
+
+
+def alive(snap, rec):
+    """True while the process of a recorded command is there."""
+    proc = snap.procs.get(rec.get('pid'))
+    return bool(proc and proc['argv']) and abs(proc['start'] - rec['start']) <= START_S
+
+
+def not_work(session, snap, rec):
+    """True for a command that turned into a watcher of the supervision, or into a wait for a job that is followed by itself."""
+    return programs.only_watcher(session, rec['pid'], snap) or bool(programs.waited_job(rec['command']))
 
 
 def commands(session, cwd, snap, cli, main, paths, origins):
     """The commands below the process of a session, those that only wait for a job apart: (tasks, waits)."""
     out, waiting, marks = [], [], set()
     for pid, command in waits.commands_under(snap, cli):
-        if programs.only_watcher(session, pid, snap):
+        if programs.only_watcher(session, pid, snap) or a_fork(snap, pid, command):
             continue
         start, mark = snap.procs[pid]['start'], process_id(snap, pid)
         marks.add(mark)
-        task = command_task(snap, pid, command, cwd, origin_of(command, start, main, paths, origins, mark))
+        task = command_task(snap, pid, command, cwd, known_order(command, start, main, paths, origins, mark), main)
         target = programs.waited_job(command)
         (waiting if target else out).append(dict(task, target=target))
     for mark in set(origins) - marks:
@@ -431,33 +504,6 @@ def tasks_of(session, cwd, now, machine, state):
         if task['target'][1] not in followed and waits_for_nothing(task['target'], cwd, snap, now):
             out.append(dict(task, nothing=True))
     return out + loose(session, cwd, snap, covered) + works, ended, main
-
-
-def call_end(path, command, since):
-    """(exit code, time, text) of the result of a command that a thread ran in its own turn, or None without one."""
-    results = {}
-    for line in human_turns.readable(path):
-        ts = transcripts._line_ts(line)
-        if ts is not None and ts < since:
-            break
-        if b'"tool_result"' not in line and b'"tool_use"' not in line:
-            continue
-        try:
-            items = transcripts.content_items(json.loads(line))
-        except ValueError:
-            continue
-        for item in items:
-            if item.get('type') == 'tool_result':
-                results.setdefault(item.get('tool_use_id'), (item, ts))
-            elif item.get('type') == 'tool_use' and str((item.get('input') or {}).get('command', '')).strip() == command.strip():
-                item, ts = results.get(item.get('id'), (None, None))
-                seen = stalls.result_of(item) if item else None
-                if not seen or seen['background'] or seen['refused']:
-                    return None
-                content = item.get('content')
-                text = content if isinstance(content, str) else ' '.join(str(c.get('text') or '') for c in content or [])
-                return (seen['code'] or 1 if seen['error'] else 0), ts, text
-    return None
 
 
 # ---------------------------------------------------------------- the queues
