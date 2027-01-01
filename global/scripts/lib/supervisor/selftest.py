@@ -3075,11 +3075,18 @@ def cmd_self_test(args):
     def bare_dialog(mins, question, tid='toolu_q8'):
         return [a_tool(mins + 0.1, name='AskUserQuestion', tid=tid, questions=[{'question': question}]), u_result(mins, tid=tid)]
 
+    def he_answers(of, script, item_id, said):
+        """He types an answer in a conversation of its own, and its session records it."""
+        folder = os.path.join(tmp, 'typed')
+        write_jsonl(os.path.join(folder, 'any', f'cli-{item_id}.jsonl'), [u_text(-0.1, said, origin={'kind': 'human'}, uuid=item_id)])
+        subprocess.run([sys.executable, script, 'answer', item_id, '--message', item_id], capture_output=True, text=True,
+                       env=dict(of, SUPERVISOR_PROJECTS_DIR=folder, CLAUDE_CODE_SESSION_ID=f'cli-{item_id}'))
+
     here = u_text(2, 'sigue', origin={'kind': 'human'})
     q_voice = aq_item('¿Grabo las voces del vídeo de portada?')
     q_open = aq_item('¿Pago el dominio nuevo?')
     q_closed = aq_item('¿Borro la rama vieja?')
-    aq('answer', q_voice, '--text', 'Sí, grábalas con la voz de la locución')
+    he_answers(env, aq_bin, q_voice, 'Sí, grábalas con la voz de la locución')
     aq('close', q_closed, '--note', 'ya no aplica')
     r = ag_ask([old_human, here] + busy, tool_input=ask_in('¿Voz sí o voz no?', [q_voice]))
     reason = verdict(r).get('permissionDecisionReason', '')
@@ -4386,7 +4393,7 @@ def cmd_self_test(args):
     aq = lambda *a: subprocess.run([sys.executable, qenv['ASK_QUEUE_BIN'], *a], capture_output=True, text=True, env=qenv)
     qid = aq('add', '--project', qrepo, '--question', '¿Una?', '--default', 'Esperar', '--why', 'prueba',
              '--blocks', 'nada').stdout.strip()
-    aq('answer', qid, '--text', 'Sí')
+    he_answers(qenv, qenv['ASK_QUEUE_BIN'], qid, 'Sí')
     first, second = qwait('4'), qwait('1')
     check('questions session: ANSWERED on guard with the questions session in --exclude, once per answer',
           bool(qid) and len(first) == 1 and first[0].startswith(f'ANSWERED local_qbox contestadas {qid} (')

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.tests.pieces import test_ask_queue
@@ -41,7 +42,7 @@ class QuestionBase(test_ask_queue.Base):
         return datetime.fromtimestamp(time.time() - minutes * 60, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
     def typed(self, text, minutes=90):
-        return {'type': 'user', 'timestamp': self.stamp(minutes), 'origin': {'kind': 'human'},
+        return {'type': 'user', 'uuid': str(uuid.uuid4()), 'timestamp': self.stamp(minutes), 'origin': {'kind': 'human'},
                 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
 
     def call(self, name, args, tid, minutes=60):
@@ -284,8 +285,8 @@ class ResumeTest(QuestionBase):
             done = self.put('--reason', 'cost', *flags, question='Wake b?', project=other)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, first), done.stderr)
         self.assertEqual(len(self.listing()), 1)
-        self.run_cli('answer', first, '--text', 'no')
         self.batch(first, [], status='answered')
+        self.assertEqual(self.run_cli('answer', first, '--text', 'no').returncode, 0)
         self.assertEqual(self.put('--reason', 'cost', '--target', 'local_b', question='Wake b?', project=other).returncode, 2)
 
     def test_a_target_with_his_yes_or_in_a_paused_project_is_refused(self):

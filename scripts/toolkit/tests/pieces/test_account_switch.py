@@ -26,7 +26,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
-from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
+from scripts.toolkit.tests.pieces.test_ask_queue import he_answers, sign_stored
 from scripts.toolkit.tests.pieces._no_units import no_units
 
 SCRIPT = os.environ.get('ACCOUNT_SWITCH_SCRIPT') or str(REPO_ROOT / 'global/scripts/account-switch')
@@ -1398,7 +1398,7 @@ class AccountSwitchTest(unittest.TestCase):
             sign_stored(self.queue, 'datum')     # only an item with a reason and a signature may be marked as asked
             self.ask('asked', item, '--to', to)
         if status == 'answered':
-            self.ask('answer', item, '--text', 'si')
+            self.assertEqual(he_answers(self.env(), item, 'si').returncode, 0)
         if status == 'closed':
             self.ask('close', item)
         return item
@@ -2767,6 +2767,7 @@ class AccountSwitchTest(unittest.TestCase):
         rule = (REPO_ROOT / 'global/rules/cambio-de-cuenta.md').read_text(encoding='utf-8')
         self.assertIn('la supervisora que recibe el aviso (`sidebar-plan --claim`)', rule)
         self.assertNotIn('Bypass permissions con `account-switch sidebar-plan`', rule)
+        self.assertRegex(rule, r'nadie lo hace en 30 min, se le avisa a él con la orden que las aplica')
         for name in ('account-switch-resume', 'reanimar-supervisoras'):
             task = (REPO_ROOT / f'global/scheduled-tasks/{name}/SKILL.md').read_text(encoding='utf-8')
             self.assertIn('las aplica una supervisora', task)

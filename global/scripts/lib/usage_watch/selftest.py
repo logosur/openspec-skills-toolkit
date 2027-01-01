@@ -278,7 +278,7 @@ def cap_checks(root: str, script: str) -> tuple[list[str], int]:
         r = call('wait', '--session', ROLE_APP, '--timeout', '1', '--interval', '0.1')
         check('cap: four unanswered questions hold every FINDING back', r.stdout == 'TIMEOUT 1s\n')
         qid = (read_store(cfg)[ids[0]].get('queue') or {}).get('id')
-        call('answer', qid, '--text', 'no', tool='ask-queue', env={'CLAUDE_CODE_HOST_SESSION_ID': 'local_dev'})
+        home.answer(tools['ask-queue'], qid, 'no', 'local_dev', ROLE_CLI)
         r = call('wait', '--session', ROLE_APP, '--timeout', '3', '--interval', '0.1')
         check('cap: one answer frees one slot, for the largest saving, and the ANSWER is not held back',
               r.stdout.splitlines() == [f'FINDING {ids[4]} large-context session:s4', f'ANSWER {ids[0]}'])
@@ -334,7 +334,7 @@ def answer_checks(root: str, script: str) -> tuple[list[str], int]:
         def respond(k, text):
             call('ask', ids[k], '--question', 'Do it?')
             qid = (finding(k).get('queue') or {}).get('id')
-            call('answer', qid, '--text', text, tool='ask-queue', env={'CLAUDE_CODE_HOST_SESSION_ID': 'local_dev'})
+            home.answer(tools['ask-queue'], qid, text, 'local_dev', ROLE_CLI)
             return call('decide', ids[k])
 
         r = respond('a', 'Apply, and also condense the queries into agents')
@@ -421,7 +421,7 @@ def role_checks(root: str, script: str) -> tuple[list[str], int]:
 
         def answer(fid, text, by):
             qid = (findings()[fid].get('queue') or {}).get('id')
-            call('answer', qid, '--text', text, tool='ask-queue', env={'CLAUDE_CODE_HOST_SESSION_ID': by})
+            home.answer(tools['ask-queue'], qid, text, by, ROLE_CLI)
 
         # the walk: new -> asked -> authorized -> applied (a one-use ticket) -> measured
         scenarios.role_fire(home, NOW)

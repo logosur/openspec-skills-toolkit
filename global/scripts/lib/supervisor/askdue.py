@@ -215,21 +215,22 @@ def _changed_lines(project, now):
         queue = providers.ask_queue_module()
         scope = subprojects.queue_scope(project)
         items = [i for i in queue.read_items(queue.queue_path(queue.project_root(project['checkout']))) if queue.in_scope(i, scope)]
-        doubts = [(i, i['doubt']) for i in items if i.get('doubt') and i.get('status') in interruptions.UNANSWERED]
         items = [i for i in items if i.get('status') == 'answered']
         items = [i for i in items if i.get('changed_ts') and i.get('formerly') and util.age_seconds(i['changed_ts']) < RECOVERED_FOR_S]
     except (Exception, SystemExit):
         return []
-    return cloud.announce_once(project['key'], 'askapart', [(f'{i["id"]}@{one["ts"]}', (
-        f'ASKDUE reported {i["id"]} (contestó «{util.clip(i.get("answer"))}» el {i["answered_ts"][:16].replace("T", " ")}, y '
-        + (f'un mensaje suyo posterior dice «{util.clip(one.get("text"))}»' if one.get('why') == 'newer' else
-           f'después se apuntó «{util.clip(one.get("text"))}», que no está en ninguna conversación')
-        + f'. No se aplica ninguna de las dos: sigue con «{util.clip(i.get("default"))}», deshaz lo que se aplicó y preséntasela otra vez)'))
-        for i, one in doubts], float('inf'), now) + cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
+    return cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
         f'ASKDUE changed {i["id"]} (él la ha contestado ahora: «{util.clip(i.get("answer"))}». Antes '
         + (f'constaba «{util.clip(i["formerly"][-1].get("answer"))}»' if i['formerly'][-1].get('answer')
            else f'se cerró sin él, con «{util.clip(i.get("default"))}» por defecto')
-        + ': si eso ya se aplicó, deshazlo y aplica lo que ha contestado)')) for i in items], float('inf'), now)
+        + f': si eso ya se aplicó, deshazlo. {_apply(i)})')) for i in items], float('inf'), now)
+
+
+def _apply(item):
+    if not item.get('later_unread'):
+        return 'Aplica lo que ha contestado'
+    return (f'No la apliques todavía: después escribió {len(item["later"])} mensaje(s) que nadie ha leído. `ask-queue answer {item["id"]}` los '
+            'enseña y dice cómo confirmarlo')
 
 
 def _former_lines(project, now):
@@ -244,13 +245,13 @@ def _former_lines(project, now):
         return []
     told = cloud.announce_once(project['key'], 'askrecovered', [(i['id'], (
         f'ASKDUE recovered {i["id"]} (él ya la contestó el {i["answered_ts"][:16].replace("T", " ")} en {i["recovered_from"]} y nadie '
-        f'lo había apuntado: «{util.clip(i["answer"])}». Ya consta; aplícala y no se la preguntes otra vez)'))
+        f'lo había apuntado: «{util.clip(i["answer"])}». Ya consta: no se la preguntes otra vez. {_apply(i)})'))
         for i in items if i.get('status') == 'answered' and i.get('recovered_ts')
         and util.age_seconds(i['recovered_ts']) < RECOVERED_FOR_S], float('inf'), now)
     return told + (cloud.announce_once(project['key'], 'askunread', [(','.join(sorted(unread)), (
         f'ASKDUE unread {len(unread)} {",".join(unread)} (preguntadas en una sesión que ya no está, y no se sabe si las contestó: '
         f'{"; ".join(dict.fromkeys(unread.values()))}. No salen como pendientes. Mira tú esa conversación: si contestó, '
-        '`ask-queue answer <id> --text "<sus palabras>"`; si no, márcala con `ask-queue asked <id> --to <sesión de preguntas>` y '
+        '`ask-queue answer <id> --message <id de su mensaje>`; si no, márcala con `ask-queue asked <id> --to <sesión de preguntas>` y '
         'preséntasela)'))], ASKDUE_REANNOUNCE_S, now) if unread else [])
 
 

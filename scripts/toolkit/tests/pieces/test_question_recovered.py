@@ -115,38 +115,6 @@ class RecoveredTest(RecoveredBase):
         self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))
         self.assertIn('(no items)', self.due())
 
-    def test_what_he_typed_afterwards_is_his_answer(self):
-        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)), self.typed('Blue, and bigger', 30))
-        self.assertEqual(self.run_cli('answer', self.item, '--text', 'Blue, and bigger').returncode, 0)
-        self.assertEqual(self.stored()['answer'], 'Blue, and bigger')
-        self.assertAlmostEqual(self.minutes_ago(self.stored()['answered_ts']), 30, delta=1)
-        self.assertNotIn('recovered_from', self.stored())
-
-    def test_what_is_recorded_by_hand_and_he_never_said_is_kept_apart(self):
-        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))
-        done = self.run_cli('answer', self.item, '--text', 'Blue, and bigger')
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('The blue one', done.stderr)
-        self.assertEqual(self.stored()['answer'], 'The blue one')
-        self.assertEqual([one['answer'] for one in self.stored()['reported_apart']], ['Blue, and bigger'])
-        listed = self.run_cli('list', '--project', self.project).stdout
-        self.assertIn('Blue, and bigger', listed)
-
-    def test_a_piece_of_what_he_typed_that_says_the_contrary_is_not_his(self):
-        self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)), self.typed('Do not put the red one', 30))
-        self.run_cli('answer', self.item, '--text', 'put the red one')
-        self.assertEqual(self.stored()['answer'], 'Do not put the red one')
-
-    def test_what_nobody_can_find_answers_what_has_no_answer_and_says_it(self):
-        self.left(self.typed('hello', 200))
-        done = self.run_cli('answer', self.item, '--text', 'The green one')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('not proved', done.stderr)
-        self.assertIn('not proved', self.run_cli('pending', self.item).stdout)
-        self.left(self.typed('hello', 200), *self.dialog((Q, 'The blue one'), ids=(self.item,), minutes=10))
-        self.due()
-        self.assertEqual(self.stored()['answer'], 'The blue one')
-
     def test_showing_it_again_is_refused_while_its_session_is_alive_too(self):
         self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)))
         self.gone({})
@@ -171,63 +139,158 @@ class RecoveredTest(RecoveredBase):
             self.assertIn('The blue one', json.loads(done.stdout)['hookSpecificOutput']['permissionDecisionReason'])
 
 
-class DoubtTest(RecoveredBase):
-    """What he said in a dialog an hour ago, and something that says another thing since."""
-    def record(self, text, session='cli-one'):
+class SourceTest(RecoveredBase):
+    """An answer is the result of its dialog, or a message of his named by its id: never the text that an agent passes (I21)."""
+    def record(self, *flags, text='what the agent says', session=CLI):
         self.env['CLAUDE_CODE_SESSION_ID'] = session
-        self.env.pop('CLAUDE_CODE_HOST_SESSION_ID', None)
-        return self.run_cli('answer', self.item, '--text', text)
+        return self.run_cli('answer', self.item, '--text', text, *flags)
 
-    def said(self, answer, *typed, question=Q):
-        self.left(*self.dialog((question, answer), ids=(self.item,)), *(self.typed(*one) for one in typed))
+    def says(self, *typed, answer=None):
+        """His conversation where it was asked: a dialog of an hour ago, when he answered it, and what he typed: (text, minutes)."""
+        records = [self.typed(*one) for one in typed]
+        self.left(*(self.dialog((Q, answer), ids=(self.item,)) if answer else ()), *records)
+        return [one['uuid'] for one in records]
 
-    def ends(self):
+    def raw(self):
+        with open(self.store()) as fh:
+            return fh.read()
+
+    def refused(self, *flags, told=(), **more):
+        before, done = self.raw(), self.record(*flags, **more)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertNotIn('Traceback', done.stderr)
+        for one in told:
+            self.assertIn(one, done.stderr)
+        self.assertEqual(self.raw(), before)
+        return done.stderr
+
+    def test_the_dialog_is_the_answer_whatever_the_agent_writes(self):
+        for text in ('He said no', 'The blue one', ''):
+            self.edit(status='asked', answer=None, source=None, answered_by=None)
+            self.says(answer='The blue one')
+            self.assertEqual(self.record(text=text).returncode, 0)
+            self.assertEqual((self.stored()['status'], self.stored()['answer']), ('answered', 'The blue one'))
+            self.assertAlmostEqual(self.minutes_ago(self.stored()['answered_ts']), 60, delta=1)
+            self.assertNotIn('He said no', self.raw())
+
+    def test_the_only_message_after_it_was_shown_is_taken_whole(self):
+        self.says(('hello', 170), ('Blue.\nAnd bigger, please', 30))
+        self.assertEqual(self.record(text='Blue').returncode, 0)
+        self.assertEqual(self.stored()['answer'], 'Blue.\nAnd bigger, please')
+
+    def test_several_messages_are_listed_and_one_is_named(self):
+        first, second = self.says(('Blue, and bigger', 30), ('And how is the other page?', 30))
+        self.refused(told=(first, second, 'Blue, and bigger', '--message'))
+        self.assertEqual(self.record('--message', first, '--read-up-to', second).returncode, 0)
+        self.assertEqual(self.stored()['answer'], 'Blue, and bigger')
+
+    def test_what_he_said_in_the_chat_without_a_dialog_is_always_named(self):
+        self.edit(status='open', asked_ts=None, asked_to=None, asked_not_opened=None)
+        message, = self.says(('Blue', 30))
+        self.refused(told=(message,))
+        self.assertEqual(self.record('--message', message[:12]).returncode, 0)
+        self.assertEqual(self.stored()['answer'], 'Blue')
+
+    def test_what_he_typed_afterwards_is_read_before_it_is_recorded(self):
+        one, two = self.says(('Mejor no publicar todavía, hay un error.', 20), ('Otra cosa: el menú.\nCambia el color', 10), answer='Publicar')
+        for flags in ((), ('--read-up-to', one), ('--read-up-to', 'zzz')):
+            self.refused(*flags, told=('Mejor no publicar todavía, hay un error.', 'Otra cosa: el menú.\nCambia el color', two))
+        self.assertEqual(self.record('--read-up-to', two).returncode, 0)
         item = self.stored()
-        return item['status'], item['answer'], bool(item.get('doubt'))
+        self.assertEqual((item['answer'], [m['id'] for m in item['later']]), ('Publicar', [one, two]))
+        self.assertNotIn('later_unread', item)
+        self.assertIn('Mejor no publicar', self.run_cli('list', '--project', self.project).stdout)
 
-    def test_a_paraphrase_ends_with_his_exact_words_from_the_same_session(self):
-        self.said('The blue one')
-        done = self.record('he wants the blue one')
-        self.assertEqual(done.returncode, 2)
-        self.assertIn('«The blue one»', done.stderr)
-        self.assertIn('exact words', done.stderr)
-        self.assertEqual(self.ends(), ('open', 'The blue one', True))
-        self.assertEqual(self.record('The blue one', session='cli-two').returncode, 2)
-        self.assertEqual(self.ends(), ('open', 'The blue one', True))
-        self.assertEqual(self.record('The blue one').returncode, 0)
-        self.assertEqual(self.ends(), ('answered', 'The blue one', False))
+    def test_the_later_of_two_sources_stands_in_any_order(self):
+        for named_first in (True, False):
+            with self.subTest(named_first=named_first):
+                self.edit(status='asked', answer=None, source=None, answered_by=None, formerly=None, later=None)
+                message, = self.says(('No, stop it', 20), answer='Publish it')
+                if not named_first:
+                    done = self.record('--read-up-to', message)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.record('--message', message).returncode, 0)
+                self.assertEqual(self.record('--message', message).returncode, 0)       # again: nothing changes
+                item = self.stored()
+                self.assertEqual((item['answer'], [one['answer'] for one in item['formerly']]), ('No, stop it', ['Publish it']))
 
-    def test_while_it_is_in_doubt_it_is_due_and_its_default_goes_on(self):
-        self.said('Publish it')
-        done = self.record('do it all and pay')
-        self.assertIn('go on with the default', done.stderr)
-        self.assertNotIn('Apply his', done.stderr)
-        self.assertIn('due now (1)', self.due())
+    def test_a_message_from_before_the_dialog_does_not_replace_it(self):
+        message, = self.says(('Publish it', 100), answer='No')
+        self.assertEqual(self.record('--message', message).returncode, 0)
+        item = self.stored()
+        self.assertEqual((item['answer'], item['formerly'][0]['answer']), ('No', 'Publish it'))
 
-    def test_his_newer_answer_ends_it(self):
-        self.said('Publish it')
-        self.record('do it all and pay')
-        self.said('Publish it', ('Leave it for Monday', 5))
-        self.assertEqual(self.record('Leave it for Monday').returncode, 0)
-        self.assertEqual(self.ends(), ('answered', 'Leave it for Monday', False))
+    def test_without_a_source_nothing_changes(self):
+        self.says(('hello', 170))
+        self.refused(text='He said no')
+        self.refused('--message', 'no-such-message')
+        self.says(('hello', 170), answer='Publish it')
+        self.assertEqual(self.record().returncode, 0)
+        before = self.raw()
+        self.record(text='He said no', session='cli-slow')
+        self.assertEqual(self.raw(), before)
 
-    def test_a_newer_message_with_those_words_and_more(self):
-        self.said('Publish it', ('Wait, do not publish it yet', 10))
-        self.assertEqual(self.record('Publish it').returncode, 2)
-        self.assertEqual(self.ends(), ('open', 'Publish it', True))
-        self.assertEqual(self.record('Publish it').returncode, 2)
-        self.record('do not publish it yet')
-        self.assertEqual(self.ends(), ('answered', 'Wait, do not publish it yet', False))
+    def test_a_damaged_line_is_skipped_and_counted(self):
+        self.says(('hello', 170))
+        with open(self.path, 'a') as fh:
+            fh.write('{"toolUseResult":{"answers":{\n')
+        self.refused(told=('1 damaged',))
 
-    def test_what_he_answered_after_that_message_is_not_in_doubt(self):
-        self.left(self.typed('Publish it', 50), self.typed('Wait, do not publish it yet', 45), *self.dialog((Q, 'Yes, all of it'), ids=(self.item,), minutes=30))
-        self.assertEqual(self.record('Publish it').returncode, 2)
-        self.assertEqual(self.ends(), ('answered', 'Yes, all of it', False))
+    def test_a_conversation_that_cannot_be_read_is_told_and_tried_again(self):
+        self.says(answer='Publish it')
+        os.rename(self.path, self.path + '.kept')
+        os.mkdir(self.path)
+        self.refused(told=('cannot be read',))
+        os.rmdir(self.path)
+        os.rename(self.path + '.kept', self.path)
+        self.assertEqual(self.record().returncode, 0)
+        self.assertEqual(self.stored()['answer'], 'Publish it')
 
-    def test_a_no_in_a_message_about_another_thing_is_not_his_answer(self):
-        self.said('No', ('This does not work, no idea why', 10), ('No idea why it fails', 8))
-        self.assertEqual(self.record('No').returncode, 0)
-        self.assertEqual(self.ends(), ('answered', 'No', False))
+    def test_a_conversation_that_is_not_here_leaves_a_note_for_the_final_batch(self):
+        for where in ('elsewhere', 'an old client'):
+            with self.subTest(where):
+                self.edit(reported=None, status='asked')
+                self.says(('hello', 170))
+                if where == 'elsewhere':
+                    os.unlink(self.path)
+                else:
+                    old = self.typed('Blue', 30)
+                    del old['origin']
+                    self.left(old)
+                for _ in range(2):
+                    done = self.record(text='He chose blue')
+                    self.assertEqual(done.returncode, 2)
+                item = self.stored()
+                self.assertNotIn('answer', item)
+                self.assertEqual([(one['by'], one['text']) for one in item['reported']], [(CLI, 'He chose blue')])
+                self.assertIn('(no items)', self.due())
+                listed = self.run_cli('list', '--project', self.project).stdout
+                self.assertIn('not proven', listed)
+                self.assertIn('He chose blue', listed)
+                self.edit(status='open', asked_ts=None)
+                self.assertIn('(no items)', self.due())
+
+    def test_a_recovered_answer_is_not_ready_while_nobody_read_what_came_after(self):
+        message, = self.says(('better not yet', 20), answer='Publish')
+        self.assertIn('(no items)', self.due())
+        self.assertEqual(self.stored()['status'], 'answered')
+        for said in (self.run_cli('pending', self.item).stdout, self.run_cli('list', '--project', self.project).stdout):
+            self.assertIn('not ready to apply', said)
+        self.assertIn('better not yet', self.run_cli('list', '--project', self.project).stdout)
+        self.refused(told=('better not yet',))
+        self.assertEqual(self.record('--read-up-to', message).returncode, 0)
+        self.assertEqual((self.stored()['answer'], self.stored().get('later_unread')), ('Publish', None))
+        self.assertNotIn('not ready', self.run_cli('pending', self.item).stdout)
+
+    def test_only_an_answered_batch_closes_its_item_without_a_dialog(self):
+        self.edit(resume=True)
+        for status in (None, 'open'):
+            if status:
+                self.batch(self.item, ['local_a'], status)
+            self.refused(told=('resume-approval',))
+        self.batch(self.item, [], 'answered')
+        self.assertEqual(self.record(text='2 approved').returncode, 0)
+        self.assertEqual((self.stored()['status'], self.stored()['answer']), ('answered', '2 approved'))
 
 
 if __name__ == '__main__':

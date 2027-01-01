@@ -157,7 +157,9 @@ def deny_answered(done):
     for item_id, item in done:
         if item.get('status') == 'answered':
             parts.append(f'{item_id} (respondida el {str(item.get("answered_ts") or "?")[:16].replace("T", " ")} con '
-                         f'«{util.clip(item.get("answer"))}»)')
+                         f'«{util.clip(item.get("answer"))}»'
+                         + (', y sin leer lo que escribió después: no la apliques hasta que lo enseñe `ask-queue answer`'
+                            if item.get('later_unread') else '') + ')')
         else:
             note = f': {util.clip(item.get("note"))}' if item.get('note') else ''
             parts.append(f'{item_id} (cerrada el {str(item.get("closed_ts") or "?")[:16].replace("T", " ")}{note})')

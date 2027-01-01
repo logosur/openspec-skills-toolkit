@@ -136,7 +136,7 @@ class ReopenedTest(GoneBase):
         self.asked(item)
         self.gone({OLD: True})
         self.assertEqual(self.status(item), 'open')
-        self.assertEqual(self.run_cli('answer', item, '--text', 'The blue one').returncode, 0)
+        self.assertEqual(self.answer(item, 'The blue one').returncode, 0)
         self.assertEqual(self.run_cli('pending', item).stdout.split('\t')[1], 'answered')
         self.assertEqual(self.items()[0]['answer'], 'The blue one')
         self.assertIn('(no items)', self.due())
@@ -144,7 +144,7 @@ class ReopenedTest(GoneBase):
     def test_answered_and_open_items_are_left_as_they_are(self):
         item, other = self.admitted(question='One?'), self.admitted(question='Another?')
         self.asked(item)
-        self.run_cli('answer', item, '--text', 'yes')
+        self.answer(item, 'yes')
         self.gone({OLD: True})
         self.looked_up()
         self.assertEqual([self.status(item), self.status(other)], ['answered', 'open'])

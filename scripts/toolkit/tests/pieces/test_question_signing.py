@@ -169,7 +169,7 @@ class AnswerTest(SigningBase):
     def test_his_later_answer_replaces_the_default_and_is_told(self):
         item_id = self.asks()
         self.run_cli('close', item_id, '--note', 'the gap was left')
-        self.assertEqual(self.run_cli('answer', item_id, '--text', '611 111 111').returncode, 0)
+        self.assertEqual(self.answer(item_id, '611 111 111').returncode, 0)
         item = self.item()
         self.assertEqual((item['status'], item['answer'], item['formerly'][0]['note']), ('answered', '611 111 111', 'the gap was left'))
         self.assertTrue(item['formerly'][0]['closed_ts'])
@@ -181,12 +181,12 @@ class AnswerTest(SigningBase):
     def test_the_same_answer_twice_is_one(self):
         item_id = self.asks()
         for _ in range(2):
-            self.run_cli('answer', item_id, '--text', 'yes')
+            self.answer(item_id, 'yes')
         self.assertNotIn('formerly', self.item())
 
     def test_ask_me_later_closes_nothing(self):
         item_id = self.asks()
-        self.assertEqual(self.run_cli('answer', item_id, '--text', 'Preguntarme más tarde').returncode, 2)
+        self.assertEqual(self.answer(item_id, 'Preguntarme más tarde').returncode, 2)
         self.assertEqual(self.item()['status'], 'open')
 
 

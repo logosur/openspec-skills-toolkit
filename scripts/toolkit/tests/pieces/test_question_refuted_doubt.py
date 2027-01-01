@@ -15,9 +15,9 @@ class WholeMessageTest(recovered.RecoveredBase):
         """He chose an option in the dialog of this item, in the session where it was asked."""
         self.left(*self.dialog((Q, answer), ids=(self.item,), minutes=minutes))
 
-    def record(self, text, session=queue.SESSION):
+    def record(self, text, *flags, session=queue.SESSION):
         self.env['CLAUDE_CODE_SESSION_ID'] = session
-        return self.run_cli('answer', self.item, '--text', text)
+        return self.run_cli('answer', self.item, '--text', text, *flags)
 
     def applied(self):
         item = self.stored()
@@ -62,7 +62,7 @@ class WholeMessageTest(recovered.RecoveredBase):
     def test_the_same_wrong_record_does_not_open_again_what_he_answered_twice(self):
         self.chosen(minutes=60)
         self.record('He said no', session='cli-slow')
-        self.assertEqual(self.applied(), 'nothing')
+        self.assertEqual(self.applied(), 'Publish it')
         self.left(*self.dialog((Q, 'Publish it'), ids=(self.item,), minutes=60),
                   *self.dialog((Q, 'Publish it'), ids=(self.item,), minutes=0, tid='toolu_2'))
         self.record('Publish it')
@@ -80,21 +80,23 @@ class WholeMessageTest(recovered.RecoveredBase):
 
     def test_a_conversation_with_a_damaged_line_still_takes_his_answer(self):
         self.chosen()
+        typed = self.typed('Publish it', 20)
         with open(os.path.join(self.transcripts, 'any', queue.SESSION + '.jsonl'), 'w') as fh:
-            fh.write(json.dumps(self.typed('Publish it', 20)) + '\n')
+            fh.write(json.dumps(typed) + '\n')
             fh.write('{"toolUseResult":{"answers":{' + '\n')
-        done = self.record('Publish it')
+        done = self.record('Publish it', '--read-up-to', typed['uuid'])
         self.assertEqual((done.returncode, self.applied()), (0, 'Publish it'), done.stderr[-300:])
 
 
     def test_a_conversation_too_long_to_read_still_takes_his_answer(self):
         self.chosen()
-        path = self.talk(self.typed('Publish it', 20))
+        typed = self.typed('Publish it', 20)
+        path = self.talk(typed)
         line = json.dumps({'type': 'assistant', 'timestamp': self.stamp(10), 'message': {'role': 'assistant', 'content': 'x' * (1 << 20)}})
         with open(path, 'a') as fh:
             for _ in range(98):
                 fh.write(line + '\n')
-        done = self.record('Publish it')
+        done = self.record('Publish it', '--read-up-to', typed['uuid'])
         self.assertEqual((done.returncode, self.applied()), (0, 'Publish it'), done.stderr[-300:])
 
 

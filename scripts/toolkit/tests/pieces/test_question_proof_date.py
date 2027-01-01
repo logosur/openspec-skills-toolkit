@@ -108,7 +108,7 @@ class ProofDateTest(QuestionBase):
         self.assertEqual(self.run_cli('recheck', bare, '--tried', 'looked in the notes').returncode, 2, 'it has no reason')
         item = self.admitted(question='Another one?')
         self.assertEqual(self.run_cli('recheck', item, '--tried', 'nothing').returncode, 2)
-        self.run_cli('answer', item, '--text', 'yes')
+        self.answer(item, 'yes')
         self.assertEqual(self.run_cli('recheck', item, '--tried', 'looked in the notes').returncode, 2)
         self.assertEqual({i['id']: i['status'] for i in self.items()}[item], 'answered')
 

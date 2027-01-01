@@ -396,8 +396,6 @@ def repeated(payload, session):
                 if later and time.time() - stamp >= answered.LATER_S or any(interruptions.is_no_answer(one, answer) for one in waiting):
                     continue
                 old = answered.norm_question(question)
-                if any(in_doubt(one, old, stamp) for one in waiting):
-                    continue
                 if any(answered.similar_questions(new, old) for _, new in mine):
                     if later:
                         ask_gate_log(session, 'deny-later', ASK_TOOL, f'he put it off {int(time.time() - stamp)} s ago')
@@ -408,13 +406,6 @@ def repeated(payload, session):
     except Exception:
         ask_gate_error(f'{session[:8]} {ASK_TOOL} backstop\n' + traceback.format_exc().rstrip())
     return ''
-
-
-def in_doubt(item, old, stamp):
-    """True when what he answered then to the question of this item is not applied, because something says another thing (I21)."""
-    doubt = item.get('doubt') or {}
-    return bool(doubt) and stamp <= (util.parse_ts(doubt.get('ts')) or 0) + 1 \
-        and answered.similar_questions(answered.norm_question(item.get('question')), old)
 
 
 def his_yes(items, session):

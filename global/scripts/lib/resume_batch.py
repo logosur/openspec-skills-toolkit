@@ -254,6 +254,11 @@ def open_batches(batches=None):
             if isinstance(b, dict) and b.get('status') == 'open'}
 
 
+def is_answered(item_id):
+    """True when the batch of this queue item is answered here: then, and only then, `ask-queue` closes it without a dialog."""
+    return any(isinstance(b, dict) and b.get('status') == 'answered' and item_id in (bid, b.get('item')) for bid, b in _batches().items())
+
+
 def _open_for(batches, project):
     """{id: batch} of the open batches of one project, the oldest first: one, or several left by an older version."""
     return dict(sorted(((bid, b) for bid, b in open_batches(batches).items() if b.get('project') == project),

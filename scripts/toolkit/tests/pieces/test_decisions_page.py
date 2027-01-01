@@ -139,7 +139,7 @@ class PageTest(QuestionBase):
         self.assertEqual(self.page(), '', 'nothing new')
         self.decide()
         self.assertIn('Which colour', self.page(), 'it still waits')
-        self.run_cli('answer', harmless, '--text', 'red')
+        self.answer(harmless, 'red')
         self.assertNotIn('Which colour', self.page())
 
     def test_texts_are_escaped_and_the_queue_does_not_take_a_decision_for_a_question(self):

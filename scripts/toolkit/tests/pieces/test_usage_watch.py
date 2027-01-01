@@ -27,6 +27,7 @@ import unittest
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/usage-watch')
 LIB = str(REPO_ROOT / 'global/scripts/lib')
@@ -1784,8 +1785,7 @@ class RoleBase(Base):
         return json.loads(r.stdout)
 
     def answer(self, qid, text, by=DEV):
-        env = {'CLAUDE_CODE_HOST_SESSION_ID': by} if by else {}
-        r = self.tool('ask-queue', 'answer', qid, '--text', text, env=env)
+        r = self.home.answer(str(REPO_ROOT / 'global/scripts/ask-queue'), qid, text, by, ROLE_CLI)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def findings(self):
@@ -1991,7 +1991,7 @@ class AskTest(RoleBase):
         r = subprocess.run([sys.executable, alone, 'ask', fid, '--question', 'Should it change?'], capture_output=True,
                            text=True, env=dict(self.home.env(now=NOW), **ROLE_ENV), timeout=120)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-        self.assertIn('that sentence is not in the file --rule names', r.stderr)
+        self.assertIn('esa frase no está en el fichero de --rule', r.stderr)
         self.assertEqual(self.finding(fid)['state'], 'new')
         self.ask(fid)   # with the rule in place the same finding is asked, in the same item
         items = self.queue(self.finding(fid)['project_root'])
@@ -2012,6 +2012,7 @@ class DecideTest(RoleBase):
 
     def test_queue_item_still_open_or_asked(self):
         self.assertEqual(self.decide().returncode, 3)
+        sign_stored(self.home.queue)                # only a signed item may be marked as asked (I19)
         self.assertEqual(self.tool('ask-queue', 'asked', self.qid).returncode, 0)
         r = self.decide()
         self.assertEqual(r.returncode, 3)
@@ -2024,7 +2025,7 @@ class DecideTest(RoleBase):
         f = self.finding(self.fid)
         self.assertEqual(f['state'], 'authorized')
         last = f['history'][-1]
-        self.assertEqual((last['state'], last['answer'], last['answered_by']), ('authorized', ' Apply. ', DEV))
+        self.assertEqual((last['state'], last['answer'], last['answered_by']), ('authorized', 'Apply.', DEV))      # the blanks around a message he typed are dropped
 
     def test_any_other_answer_rejects(self):
         self.answer(self.qid, C.DEFAULTS['no_default'])

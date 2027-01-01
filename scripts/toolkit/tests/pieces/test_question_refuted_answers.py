@@ -18,8 +18,9 @@ class LastWordTest(recovered.RecoveredBase):
         self.left(*self.dialog((Q, yes), ids=(self.item,), minutes=60))
         self.due()                                              # the yes is recovered with its hour
         self.assertEqual(self.stored()['answer'], yes)
-        self.talk(self.typed(typed, 20))
-        return self.run_cli('answer', self.item, '--text', recorded)
+        message = self.typed(typed, 20)
+        self.talk(message)
+        return self.run_cli('answer', self.item, '--message', message['uuid'], '--text', recorded)
 
     def test_a_no_of_one_word(self):
         self.last_word('No', 'No')
@@ -39,13 +40,13 @@ class LastWordTest(recovered.RecoveredBase):
         self.assertTrue(item['answer'] != 'Publish it' or item.get('reported_apart') or done.returncode, done.stdout + done.stderr)
 
     def test_a_short_no_that_was_recorded_is_not_undone_by_reading_an_older_yes(self):
-        self.talk(self.typed('No', 20))
-        self.run_cli('answer', self.item, '--text', 'No')
+        message = self.typed('No', 20)
+        self.talk(message)
+        self.run_cli('answer', self.item, '--message', message['uuid'])
         self.left(*self.dialog((Q, 'Publish it'), ids=(self.item,), minutes=60))
         self.due()
         self.assertEqual(self.stored()['answer'], 'No')
 
-    @unittest.expectedFailure        # GAPS Q6
     def test_words_he_typed_about_another_matter(self):
         self.left(*self.dialog((Q, 'Do not publish it'), ids=(self.item,), minutes=60))
         self.due()
@@ -137,11 +138,12 @@ class NobodyTest(third.ToldBase):
         self.assertIn(item_id, self.told(queue.SESSION))
         self.assertTrue(item_id in self.due_ids() or item_id in self.told(queue.SESSION), 'told once, and never again')
 
-    def test_without_a_root_it_is_due_at_once_whoever_queued_it(self):
+    def test_without_a_root_it_waits_what_a_signed_one_waits_whoever_queued_it(self):
         item_id = self.asks()
         self.edit(session='cli-gone', host_session=None)
-        self.assertEqual(self.due_ids(), [])
         self.assertIn(item_id, self.told('cli-other'))
+        self.assertEqual(self.due_ids(), [])            # it has blocked work for a minute, signed or not
+        self.edit(ts=queue.iso(50))
         self.assertEqual(self.due_ids(), [item_id])
         self.assertIn('Sin un segundo lector', self.told('cli-third'))
 

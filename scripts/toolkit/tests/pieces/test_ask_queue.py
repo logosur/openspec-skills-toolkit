@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -26,6 +27,29 @@ LOCK_SCRIPT = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 # variables that could point a piece at the developer's real state or carry the session running the tests
 SCRUB_PREFIXES = ('ASK_QUEUE', 'ASK_GATE', 'SUPERVISOR_', 'PROJECT_PAUSE', 'CROSS_PROJECT_GATE_', 'ACCOUNT_SWITCH',
                   'CLOUD_TESTS_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR')
+
+
+def he_typed(projects, text, session, minutes=0):
+    """Write in the conversation of a session a message that he typed, as the application does, and return its id."""
+    folder = os.path.join(projects, 'any')
+    os.makedirs(folder, exist_ok=True)
+    message = str(uuid.uuid4())
+    stamp = datetime.fromtimestamp(time.time() - minutes * 60, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+    with open(os.path.join(folder, session + '.jsonl'), 'a') as fh:
+        fh.write(json.dumps({'type': 'user', 'uuid': message, 'timestamp': stamp, 'origin': {'kind': 'human'}, 'message': {
+            'role': 'user', 'content': [{'type': 'text', 'text': text}]}}, separators=(',', ':')) + '\n')
+    return message
+
+
+def he_answers(env, item_id, text, *flags, typed=None):
+    """He types an answer in a conversation of its own, and its session records it: again the same message, when `typed` has it."""
+    session, message = (typed or {}).get((item_id, text)) or ('cli-' + uuid.uuid4().hex[:12], None)
+    if not message:
+        message = he_typed(env.get('SUPERVISOR_PROJECTS_DIR') or os.path.join(env['HOME'], '.claude/projects'), text, session)
+    if typed is not None:
+        typed[item_id, text] = session, message
+    return subprocess.run([sys.executable, SCRIPT, 'answer', item_id, '--message', message, *flags], capture_output=True, text=True,
+                          env={**env, 'CLAUDE_CODE_SESSION_ID': session})
 
 
 def sign_stored(state, reason=None):
@@ -89,6 +113,10 @@ class Base(unittest.TestCase):
         r = self.run_cli(*cmd)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
+
+    def answer(self, item_id, text, *flags):
+        self.typed_answers = getattr(self, 'typed_answers', {})
+        return he_answers(self.env, item_id, text, *flags, typed=self.typed_answers)
 
     def admit(self, reason='datum'):
         sign_stored(self.state, reason)
@@ -156,7 +184,7 @@ class AskQueueTest(Base):
         self.assertTrue(any(n.startswith('.hidden-') for n in names), names)
         self.assertEqual(sorted(i['question'] for i in self.listing()), ['dos', 'normal', 'tres', 'uno'])
         self.assertEqual(len(self.listing('--open')), 4)
-        self.assertEqual(self.run_cli('answer', first, '--text', 'sí').returncode, 0)
+        self.assertEqual(self.answer(first, 'sí').returncode, 0)
         self.assertEqual(self.run_cli('close', second, '--note', 'no hace falta').returncode, 0)
         self.admit()
         self.assertEqual(self.run_cli('asked', third, '--to', 'x').returncode, 0)
@@ -170,7 +198,7 @@ class AskQueueTest(Base):
     def test_answer_and_close_change_status_and_open_filter(self):
         proj = self.mkdir('p')
         first, second, third = self.add(proj, 'uno'), self.add(proj, 'dos'), self.add(proj, 'tres')
-        self.assertEqual(self.run_cli('answer', first, '--text', 'sí, paga').returncode, 0)
+        self.assertEqual(self.answer(first, 'sí, paga').returncode, 0)
         self.assertEqual(self.run_cli('close', second, '--note', 'ya no hace falta').returncode, 0)
         by_id = {i['id']: i for i in self.listing('--project', proj)}
         self.assertEqual((by_id[first]['status'], by_id[first]['answer']), ('answered', 'sí, paga'))
@@ -230,7 +258,7 @@ class AskQueueTest(Base):
         self.assertEqual((item['question'], item['why']), ('  pago   el PLAN pro ', 'ahora cuesta más'))
         self.run_cli('asked', first)
         self.assertEqual(self.add(proj, 'Pago el plan pro'), first)  # an asked item still counts
-        self.run_cli('answer', first, '--text', 'sí')
+        self.answer(first, 'sí')
         self.assertNotEqual(self.add(proj, '¿Pago el plan Pro?'), first)  # answered: a new question is a new item
         self.assertEqual(len(self.listing('--project', proj)), 2)
 
@@ -260,7 +288,7 @@ class AskQueueTest(Base):
         rid2 = self.run_cli('add', '--project', repo, '--question', 'radical dos', '--default', 'A', '--why', 'w',
                             '--blocks', 'b', '--radical').stdout.strip()
         self.assertEqual({i['id'] for i in self.listing('--project', repo, '--radical')}, {rid, rid2})
-        self.run_cli('answer', rid2, '--text', 'ok')
+        self.answer(rid2, 'ok')
         self.assertEqual([i['id'] for i in self.listing('--project', repo, '--radical', '--open')], [rid])
         self.admit()
         self.run_cli('asked', rid, '--to', 'x')
@@ -285,7 +313,7 @@ class AskQueueTest(Base):
     def test_asked_marks_status_and_counts(self):
         proj = self.mkdir('p')
         a, b, done = self.add(proj, 'uno'), self.add(proj, 'dos'), self.add(proj, 'tres')
-        self.run_cli('answer', done, '--text', 'ok')
+        self.answer(done, 'ok')
         self.admit()
         r = self.run_cli('asked', a, b, done, '--to', 'local_mb')
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -303,7 +331,7 @@ class AskQueueTest(Base):
         o, a, ans, cl = (self.add(proj, t) for t in ('o', 'a', 'ans', 'cl'))
         self.admit()
         self.run_cli('asked', a)
-        self.run_cli('answer', ans, '--text', 'sí,\ngrábalas')
+        self.answer(ans, 'sí,\ngrábalas')
         self.run_cli('close', cl)
         r = self.run_cli('pending', o, a, ans, cl, 'ghost')
         self.assertEqual(r.returncode, 0)
@@ -318,7 +346,7 @@ class AskQueueTest(Base):
         fresh, asked_now, asked_old, done = (self.add(proj, t) for t in ('fresh', 'asked now', 'asked old', 'done'))
         self.admit()
         self.run_cli('asked', asked_now, asked_old)
-        self.run_cli('answer', done, '--text', 'ok')
+        self.answer(done, 'ok')
         (name,) = [n for n in os.listdir(self.state) if n.endswith('.jsonl')]
         path = os.path.join(self.state, name)
         with open(path) as fh:
@@ -339,9 +367,9 @@ class AskQueueTest(Base):
         proj = self.mkdir('p')
         a, b = self.add(proj, 'uno'), self.add(proj, 'dos')
         self.run_cli('asked', a, b)
-        self.assertEqual(self.run_cli('answer', a, '--text', 'sí').returncode, 0)
+        self.assertEqual(self.answer(a, 'sí').returncode, 0)
         self.assertEqual(self.run_cli('close', b, '--note', 'n').returncode, 0)
-        r = self.run_cli('answer', a, '--text', 'sí')
+        r = self.answer(a, 'sí')
         self.assertEqual(r.returncode, 0)
         self.assertIn('already answered', r.stderr)
         self.run_cli('close', a)
@@ -517,7 +545,7 @@ class AskQueuePromptHookTest(AdmittedBase):
         repo = self.make_repo('repo')
         qid = self.add(repo)
         answered = self.add(repo, 'ya contestada')
-        self.run_cli('answer', answered, '--text', 'ok')
+        self.answer(answered, 'ok')
         r = self.hook(repo)
         self.assertEqual(r.returncode, 0)
         out = json.loads(r.stdout)['hookSpecificOutput']
@@ -610,7 +638,7 @@ class AskQueuePromptHookTest(AdmittedBase):
         first = self.add(repo)
         second = self.add(repo, 'otra pregunta distinta')
         self.hook(repo)
-        self.run_cli('answer', first, '--text', 'ok')
+        self.answer(first, 'ok')
         self.assertEqual(self.hook(repo).stdout, '')
         self.assertEqual([l[2] for l in self.log_lines()], ['inject-own:2', 'skip-seen:1'])
 
@@ -808,7 +836,7 @@ class AskQueuePromptHookTest(AdmittedBase):
         qid = self.add(repo, session='local_worker')  # queued with the app id
         self.session_record('worker', 'local_worker', repo)  # the CLI session cli-worker is local_worker
         self.assertIn(qid, self.hook(repo, self.human(repo, session='cli-worker')).stdout)
-        self.assertEqual(self.run_cli('answer', qid, '--text', 'ok').returncode, 0)
+        self.assertEqual(self.answer(qid, 'ok').returncode, 0)
         # the CLI id changed (a fork, a resume) but the app record still says local_worker
         qid2 = self.add(repo, 'otra', session='cli-old')
         self.app_record('local_worker', 'cli-new', repo, 'trabajo')
@@ -918,7 +946,7 @@ class OriginRecordTest(Base):
         proj = self.mkdir('p')
         qid = self.add(proj)
         self.env.update(CLAUDE_CODE_SESSION_ID='cli-1', CLAUDE_CODE_HOST_SESSION_ID='local_1')
-        self.assertEqual(self.run_cli('answer', qid, '--text', 'sí').returncode, 0)
+        self.assertEqual(self.answer(qid, 'sí').returncode, 0)
         self.assertEqual(self.item(qid)['answered_by'], 'local_1')
 
 
@@ -1011,6 +1039,18 @@ class BlockingDueTest(AdmittedBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return {i['id']: i for i in json.loads(r.stdout)}
 
+    def test_items_without_the_new_field_follow_the_age_rule_and_keep_working(self):
+        proj = self.mkdir('p')
+        self.add(proj, 'nueva')
+        old = {'id': 'q-old', 'ts': '2000-01-01T10:00:00+01:00', 'project': os.path.realpath(proj), 'session': '',
+               'question': 'Antigua', 'default': 'd', 'why': 'w', 'blocks': 'el despliegue', 'status': 'open', 'answer': None}
+        with open(self.queue_file(), 'a') as fh:
+            fh.write(json.dumps(old) + '\n')
+        self.assertEqual(set(self.due('--project', proj)), set())       # without a reason nobody shows it to him (I2)
+        self.admit()
+        self.assertEqual(set(self.due('--project', proj)), {'q-old'})
+        self.assertEqual(self.run_cli('pending', 'q-old').stdout.split(), ['q-old', 'open'])
+
     def due_text(self, *args):
         r = self.run_cli('list', '--due', *args)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1058,7 +1098,7 @@ class BlockingDueTest(AdmittedBase):
                                '--blocks', 'todo', '--radical', '--order', 'ya').stdout.strip()
         self.admit()
         self.run_cli('asked', asked)
-        self.run_cli('answer', answered, '--text', 'sí')
+        self.answer(answered, 'sí')
         self.run_cli('close', closed)
         for qid in (asked, answered, closed, radical):
             self.edit(qid, ts=hours_ago(100))

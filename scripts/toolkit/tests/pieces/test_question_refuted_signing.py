@@ -20,8 +20,9 @@ class HisAnswerTest(recovered.RecoveredBase):
     def test_an_older_answer_that_is_recorded_late_does_not_replace_the_last_one(self):
         # he said yes in the dialog an hour ago; twenty minutes ago he wrote no in another session, which recorded it at once
         self.left(*self.dialog((recovered.Q, 'Yes, publish it'), ids=(self.item,), minutes=60))
-        self.talk(self.typed('I have seen the page. No, do not publish it.', 20))
-        self.run_cli('answer', self.item, '--text', 'No, do not publish it')
+        message = self.typed('I have seen the page. No, do not publish it.', 20)
+        self.talk(message)
+        self.run_cli('answer', self.item, '--message', message['uuid'], '--text', 'No, do not publish it')
         self.run_cli('answer', self.item, '--text', 'Yes, publish it')          # the slow session wakes up and records its dialog
         self.assertEqual(self.stored()['answer'], 'I have seen the page. No, do not publish it.')
 
@@ -147,7 +148,7 @@ class SignerTest(ToldBase):
 
     def test_the_option_that_he_chose_is_an_answer_whoever_says_otherwise(self):
         item_id = self.asks('--option', 'Yes', '--option', 'No')
-        self.run_cli('answer', item_id, '--text', 'No')
+        self.answer(item_id, 'No')
         self.sign(item_id, '--not-answer', 'No', why='nobody here can determine it')
         self.assertEqual((self.item()['status'], self.item().get('answer')), ('answered', 'No'))
 
@@ -252,20 +253,23 @@ class ApartTest(ToldBase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_the_root_is_told_once_of_a_text_that_contradicts_his_answer(self):
+    def test_the_root_is_told_once_that_nobody_read_what_he_typed_after_an_answer(self):
         self.root()
         question = 'Which phone goes on the page?'
         item_id = self.asks()
         done = self.result('toolu_d', 'ok', minutes=0)
         done['toolUseResult'] = {'questions': [{'question': question}], 'answers': {question: 'None of them'}}
         self.edit(ts=queue.iso(1))
-        self.talk(self.call('AskUserQuestion', {'questions': [{'question': question}]}, 'toolu_d', 1), done)
-        self.assertEqual(self.run_cli('answer', item_id, '--text', 'The one of the shop').returncode, 2)
+        shown = '20000000-0000-4000-8000-000000000000'
+        self.edit(status='asked', asked_to=shown, asked_ts=queue.iso(1))
+        self.talk(self.call('AskUserQuestion', {'questions': [{'question': question}]}, 'toolu_d', 1), done,
+                  self.typed('The one of the shop', -1), session=shown)
+        self.assertEqual(self.run_cli('pending', item_id).stdout.split('\t')[1], 'answered')
         self.assertEqual(self.item()['answer'], 'None of them')
-        first, again = ([line for line in lines if 'ASKDUE reported' in line] for lines in (self.told_by_watch(), self.told_by_watch()))
+        first, again = ([line for line in lines if 'ASKDUE recovered' in line] for lines in (self.told_by_watch(), self.told_by_watch()))
         self.assertEqual(len(first), 1)
         self.assertIn('None of them', first[0])
-        self.assertIn('The one of the shop', first[0])
+        self.assertIn('No la apliques todavía', first[0])
         self.assertEqual(again, [])
 
 

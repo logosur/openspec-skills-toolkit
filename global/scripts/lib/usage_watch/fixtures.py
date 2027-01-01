@@ -9,6 +9,9 @@ import itertools
 import json
 import os
 import subprocess
+import sys
+import time
+import uuid
 
 from . import config as C
 
@@ -102,6 +105,14 @@ class Home:
         if now is not None:
             env['USAGE_WATCH_NOW'] = iso(now)
         return env
+
+    def answer(self, ask_queue, item_id, text, by, session):
+        """He types an answer in the conversation of `session`, and the session `by` records it in the queue."""
+        typed, message = os.path.join(self.root, 'typed'), str(uuid.uuid4())
+        Transcript(os.path.join(typed, 'any', session + '.jsonl'), session).user(time.time() + 1, text, 'human', message)
+        env = dict(self.env(), SUPERVISOR_PROJECTS_DIR=typed, **({'CLAUDE_CODE_HOST_SESSION_ID': by} if by else {}))
+        return subprocess.run([sys.executable, ask_queue, 'answer', item_id, '--message', message], capture_output=True, text=True,
+                              env=env, timeout=120)
 
     def config(self, **values) -> str:
         os.makedirs(self.config_dir, exist_ok=True)

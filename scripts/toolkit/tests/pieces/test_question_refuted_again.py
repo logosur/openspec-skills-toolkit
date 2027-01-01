@@ -17,8 +17,8 @@ class NeededAgainTest(refuted.RefuteBase):
         for status, command in (('answered', ('answer', '--text', '600 000 000')), ('closed', ('close', '--note', 'the default'))):
             with self.subTest(status):
                 item_id = self.admitted(question=f'Which phone goes on the {status} page?')
-                self.run_cli(command[0], item_id, *command[1:])
-                done = self.run_cli('answer', item_id, '--text', '611 111 111')
+                self.answer(item_id, command[2]) if command[0] == 'answer' else self.run_cli(command[0], item_id, *command[1:])
+                done = self.answer(item_id, '611 111 111')
                 kept = '611 111 111' in json.dumps(self.items())
                 self.assertTrue(kept or done.returncode, done.stderr)       # exit 0 and the old answer stays: nobody is told
 

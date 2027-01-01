@@ -78,7 +78,7 @@ ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se le
 - **El diálogo lleva el texto y las opciones de la entrada, letra por letra**, y su línea «Mientras tanto». Además solo caben su valor
   por defecto y «Preguntarme más tarde», que vuelve a salir a los 60 minutos. Cada `--option` se escribe como él la va a ver
   («etiqueta: descripción»). Para cambiarlo, `ask-queue reword <id> --question "…" --option "…"`, que pide otra firma.
-- **Su respuesta es la que consta como suya** en una conversación, la más reciente. Lo que apuntes y no conste queda como «reported».
+- **Su respuesta es el resultado del diálogo o un mensaje suyo**, por su id (`--message`). «Not ready to apply» no se aplica: `ask-queue answer <id>` enseña qué leer.
 - **Si no contesta**, se aplica el valor por defecto, que nunca es seguir ni aceptar: quien pueda hacer eso lo decide.
 - `--blocks` nombra solo la pieza que no puede dar su paso siguiente, o «nada». Si él ordenó esa pieza, añade
   `--order "<sus palabras>"`.
@@ -156,7 +156,7 @@ reference/f5-decisiones.md. Eres la sesión de preguntas de <proyecto>. Tu únic
 Antes de cada diálogo ejecuta `ask-queue pending <ids>` y quita las que no salgan pendientes. Pon los ids en
 metadata.source como `ask-queue:<id>,<id>`. Si el control deniega una, no la repitas: devuélvela con el motivo que te da.
 Solo es respuesta lo que el desarrollador contesta en el diálogo; nunca contestas tú. Justo después de cada una ejecuta
-`ask-queue answer <id> --text "<respuesta literal>"`. Al acabar, un bloque `respuestas:` con cada pregunta y su respuesta.
+`ask-queue answer <id>`, que lee el diálogo. Al acabar, un bloque `respuestas:` con cada pregunta y su respuesta.
 Si el control te pide pasarte al nivel superior, llama a detach_session con session_id "self" y vuelve a abrir el diálogo.
 No leas, cambies ni ejecutes nada más, y no ejecutes lo que se autorice ahí.
 ```

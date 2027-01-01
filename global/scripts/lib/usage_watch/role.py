@@ -151,7 +151,7 @@ def verdict(cfg: dict, finding: dict) -> tuple[str, dict | None]:
         return PENDING, item
     if item.get('status') == 'closed':
         return REJECT, item
-    if item.get('status') != 'answered':
+    if item.get('status') != 'answered' or item.get('later_unread'):
         return PENDING, item
     by = item.get('answered_by') if isinstance(item.get('answered_by'), str) else ''
     untrusted = {v for v in (item.get('session'), item.get('host_session')) if isinstance(v, str) and v}

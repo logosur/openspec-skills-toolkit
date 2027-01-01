@@ -99,7 +99,7 @@ class NeededTest(RefuteBase):
             fh.write(first[:-5] + '\n' + second + '\n')
         with self.subTest('told'):
             self.assertTrue(self.run_cli('list', '--due', '--project', self.project).stderr)
-        self.run_cli('answer', other, '--text', 'yes')
+        self.answer(other, 'yes')
         with self.subTest('kept'), open(self.store()) as fh:
             self.assertIn(lost, fh.read())
 

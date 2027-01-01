@@ -344,7 +344,8 @@ be able to sign, as in a project without a root. An unsigned item that blocks an
 round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
 lists it SHALL say that it has no second reader. Without a live root this SHALL hold for
 every one that blocks work, with an order or without it, whoever added it and whether that session is still there: any session of
-the project in which he writes is told, and the one that is due SHALL stay so until he answers it or puts it off. Two signed questions
+the project in which he writes is told, and the one that is due SHALL stay so until he answers it or puts it off. The clock is the
+one of I6 for both: without an order, `ask_due_after_h`; no unsigned item SHALL be due before the same one signed. Two signed questions
 SHALL NOT go in one question of a dialog that has options.
 
 #### Scenario: Only read
@@ -402,18 +403,22 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 - **THEN** it is refused: who can do that by himself decides it, records it and goes on
 
 ### Requirement: I21 His answer is never lost
-An answer is his only when a conversation has it as his: the result of a dialog, or a message he typed. What is stored SHALL be his
-whole message with the hour he gave it, never the extract that an agent passes: that text only serves to find the message. The
-messages that are equal to it go first, the newest of them; without one, the newest that has it as a run of whole words, and a text
-of one word SHALL open the message. The newest of his answers SHALL be the answer of the item, whoever records it, whatever is stored,
-and also when the item was answered already while its dialog was open elsewhere. A text that is not found as his is «reported»: it
-answers an item that has no answer, never replaces one of his, and is listed as not proved; the command SHALL say so at that moment,
-show his answer when there is one, and ask for his exact words. «Already answered» SHALL be said only of the same text.
+An answer SHALL be recorded by where he gave it, and never by its words. There are two sources, both read by the machine: the result
+of the dialog that carried the item, and one message he typed, named by its id and stored whole with its hour. The text that an agent
+passes is a note: it is never compared nor stored as his. Without a name, the dialog counts; if there is none, the only message he typed
+in that conversation after the question was shown; if he typed several, the command SHALL refuse and list them, and nothing is
+presented to him again. What he said without a dialog is always named. Without a source the record SHALL be refused and change nothing.
 
-When a text that no conversation has is recorded beside an answer of his, or a newer message of his has the words of that answer, two
-or more, and others, neither SHALL be applied: the item is open again with both, its default goes on, it SHALL be presented again, and
-the watcher SHALL say it once. That ends with a newer answer of his, or, when nothing newer of his is there, when the same session that
-recorded the text records his exact words. An option that he chose in a dialog SHALL NOT be taken for no answer.
+What he typed in that conversation after the source SHALL be printed whole, and nothing is recorded until the session names the last of
+those messages with `--read-up-to`; they stay with the answer. An answer that the machine recovers by itself keeps them as not read:
+he is not asked again, and until a session confirms it `ask-queue list`, `pending` and the line of the watcher SHALL say that it is not
+ready to apply. Of two sources, the later by his hour SHALL stand, in any order of recording, and the other is kept.
+
+A damaged line of a conversation SHALL be skipped and counted. When the conversation cannot be read, the item stays as it is and the
+reason is told. When it is not on this machine, or does not say which records he typed, what the session reports SHALL be kept as a
+note, not proven, with who and when: the item leaves the partial batch and waits for the final one, which shows the note. The batch
+of a resume is the only item that closes without a source, and only when `resume-approval` has it as answered.
+
 An answer of his that arrives when the item was answered or closed SHALL replace the former one, and both SHALL be kept with
 their hours; the watcher SHALL say it once, and that the default has to be undone when it had been applied. What lists
 the questions that are due SHALL tell to offer the fixed option «Preguntarme más tarde» in the dialog: choosing it, or dismissing the dialog, is no answer: the item is open again 60 minutes later,
@@ -427,19 +432,23 @@ words SHALL count as his answer until another agent, who signs the item after re
 - **THEN** the item is `answered` with it, the former end is kept with its hour, and the next round of the root says so
 
 #### Scenario: Recorded late
-- **GIVEN** his yes in a dialog an hour ago, and his no typed twenty minutes ago
-- **WHEN** the session of the dialog records the yes now
+- **GIVEN** his yes in a dialog an hour ago, and his no typed twenty minutes ago and recorded
+- **WHEN** the session of the dialog records its yes now
 - **THEN** the answer is still no, and the yes is kept
 
 #### Scenario: He never said it
-- **GIVEN** his no in a dialog
-- **WHEN** a session records «yes, go on with it», which is in no conversation as his
-- **THEN** the answer is still no, it is not applied, the next round of the root names both, and he is asked again
+- **GIVEN** his «Publish it» in a dialog, recorded
+- **WHEN** another session records «He said no»
+- **THEN** nothing changes, and he is not asked again
 
-#### Scenario: A paraphrase
-- **GIVEN** «The blue one» in a dialog, and «he wants the blue one» recorded, which no conversation has
-- **WHEN** the same session records «The blue one»
-- **THEN** the item is answered with it, and he is not asked again
+#### Scenario: He changed his mind after the dialog
+- **GIVEN** «Publish» in a dialog whose session is gone, and «better not yet» typed after it
+- **WHEN** the machine recovers the answer
+- **THEN** it is given as not ready to apply, with that message, until a session confirms that it read it
+
+#### Scenario: The conversation is on another machine
+- **WHEN** a session reports «he chose blue» for a question shown where nobody can read
+- **THEN** it is refused as an answer and kept as a note, and the final batch shows the question with it
 
 #### Scenario: He put it off
 - **GIVEN** an item that blocks his order, answered «Preguntarme más tarde» in a session that is alive

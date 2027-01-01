@@ -117,7 +117,7 @@ def instructions(root, ids, session):
     csv = ','.join(ids)
     return (f'Antes del AskUserQuestion, ejecuta `~/.claude/scripts/ask-queue asked {joined} --to {session}` para que '
             f'ninguna otra sesión las vuelva a preguntar. Pon `ask-queue:{csv}` en `metadata.source` del diálogo. '
-            f'Justo después de su respuesta, ejecuta `~/.claude/scripts/ask-queue answer <id> --text "<respuesta>"` '
+            f'Justo después de su respuesta, ejecuta `~/.claude/scripts/ask-queue answer <id>` '
             f'por cada una (así no se le repiten), y aplica lo que decida. «Preguntarme más tarde» no es una respuesta: no la apuntes. Si responde que no le importa, regístralo '
             f'como respuesta con el valor por defecto. Si su mensaje es otra cosa urgente, atiéndelo primero y '
             f'deja las preguntas para después (siguen sin preguntar).')
@@ -166,8 +166,8 @@ def build_context(root, items, session, kind='own'):
                      f'Por qué le toca al desarrollador: {item.get("why")} | Bloquea: {item.get("blocks")}'
                      + (f' | Opciones: {" / ".join(item["options"])}' if item.get('options') else '')
                      + (' | Sin un segundo lector' if item.get('sign_told') and not item.get('signed') else '')
-                     + (f' | En duda: contestó «{item.get("answer")}», y después consta «{item["doubt"]["text"]}»; no se aplica ninguna'
-                        if item.get('doubt') else ''))
+                     + ''.join(f' | Sin probar: según la sesión {one["by"] or "que la apuntó"}, ya contestó «{one["text"]}» ({one["ts"][:16]})'
+                               for one in item.get('reported') or []))
     if kind == 'own':
         lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
                      'La pregunta lleva una línea «Mientras tanto: …» que diga qué sigue en marcha.')
@@ -454,7 +454,7 @@ def decide_admitted(items, payload, root, role, lock, queue, lock_module):
         kind, chosen = 'questions', items
     else:
         alone = [i for i in items if not item_origin(i) & mine and unread_and_due(i, queue)]
-        kind, chosen = 'own', [i for i in items if item_origin(i) & mine or i in alone]
+        kind, chosen = 'own', [i for i in items if (item_origin(i) & mine or i in alone) and not i.get('reported')]
     if not chosen:
         return f'skip-foreign:{len(items)}', ''
     ids = [i['id'] for i in chosen]

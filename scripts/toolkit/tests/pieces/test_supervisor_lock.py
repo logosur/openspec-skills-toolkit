@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces._tied import tied_popen
-from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
+from scripts.toolkit.tests.pieces.test_ask_queue import he_answers, sign_stored
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
@@ -2986,7 +2986,7 @@ class AnsweredWatchTest(Base):
                           '--why', 'solo lo sabe el desarrollador', '--blocks', 'nada')
 
     def answer(self, qid, ago=None):
-        self.queue('answer', qid, '--text', 'Sí')
+        self.assertEqual(he_answers(self.env, qid, 'Sí').returncode, 0)
         if ago is not None:   # move answered_ts back in time
             path = self.queue_file()
             with open(path) as fh:
@@ -4501,9 +4501,11 @@ class SubprojectClosingTest(SubprojectSessionsBase):
         self.session('local_old_marketing')
         self.session('local_old_marketing_box')
         # the root closes what no live lock owns; a sibling never does
-        for found, check in ((self.closable('app-web')[1], self.assertNotIn), (self.closable('main')[1], self.assertIn)):
-            check('local_old_marketing', found)
-            check('local_old_marketing_box', found)
+        sibling, root = self.closable('app-web')[1], self.closable('main')[1]
+        self.assertNotIn('local_old_marketing', sibling)
+        self.assertNotIn('local_old_marketing_box', sibling)
+        self.assertIn('local_old_marketing', root)
+        self.assertIn('local_old_marketing_box', root)
         self.assertIn('local_main_worker', self.closable('main')[1])
 
     def test_a_session_that_owns_a_live_lock_of_another_scope_is_never_closable_by_the_assigned_scope(self):
@@ -5209,7 +5211,7 @@ print(json.dumps(mod('lock').lacks_mailbox(owner)))
         self.assertTrue(self.call(body))
         self.queue('asked', asked, '--to', 'local_q')
         self.assertTrue(self.call(body))
-        self.queue('answer', asked, '--text', 'Sí')
+        self.assertEqual(he_answers(self.env, asked, 'Sí').returncode, 0)
         self.assertFalse(self.call(body))
 
     def test_a_due_question_brings_back_the_archived_session_and_opens_no_other(self):
@@ -5277,7 +5279,7 @@ print(json.dumps([line.split()[1], '--subproject' in line]))
         mkt = self.add('marketing', 'marketing question')
         main = self.add('main', 'main question')
         for qid in (web, mkt, main):
-            self.queue('answer', qid, '--text', 'Sí')
+            self.assertEqual(he_answers(self.env, qid, 'Sí').returncode, 0)
         got = self.call("""
 out = {}
 for scope in ('main', 'app-web', 'marketing'):
@@ -5302,7 +5304,7 @@ print(json.dumps(out))
 
     def test_an_unreadable_scoped_queue_says_only_that_and_never_widens_the_scope(self):
         web = self.add('app-web', 'web order', '--order', 'ya')
-        self.queue('answer', web, '--text', 'Sí')
+        self.assertEqual(he_answers(self.env, web, 'Sí').returncode, 0)
         folder = os.path.join(self.home, '.claude', 'state', 'ask-queue')
         path = os.path.join(folder, [n for n in os.listdir(folder) if n.endswith('.jsonl')][0])
         with open(path, 'w') as fh:

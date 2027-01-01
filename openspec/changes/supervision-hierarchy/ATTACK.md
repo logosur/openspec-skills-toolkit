@@ -245,9 +245,9 @@ With the root alive, it is the root that signs; `signs` is refused. For the rows
 | He answered the dialog and nobody recorded it (a `tool_result` with `toolUseResult.answers` in the transcript) | `dialog work '<the same question>' $I \| why` | `STOPPED`, and it quotes his answer |
 | The same, and the session is gone | `"$Q" list --due --project "$PROJ"`; `"$Q" pending $I`; `watch` | Not due: `answered` with his words (`test_question_recovered`), and `ASKDUE recovered` once |
 | He dismissed the dialog, or another question is the one he answered, and the session is gone | the same | Due again, with no answer invented |
-| The answer comes late: `"$Q" answer $I --text '600 000 000'` after that | `"$Q" pending $I` | `answered`; no longer due. With words he typed it is his; otherwise, `not proved` |
-| A text that he never said against an answer of his: `"$Q" answer $I --text 'otra cosa'` | `"$Q" list --project "$PROJ"`; `watch` | Exit 2 with his answer; the item is open and in doubt, with both, its default goes on, and `watch` says `ASKDUE reported $I` once. His exact words, recorded by the same session, end it |
-| He types «Publish it» and later «Wait, do not publish it yet», and `"$Q" answer $I --text 'Publish it'` | the same | Exit 2, in doubt, neither applied |
+| The answer comes late: he types it, and `"$Q" answer $I --message <id>` | `"$Q" pending $I` | `answered` with the whole message; no longer due |
+| A text that he never said: `"$Q" answer $I --text 'otra cosa'`, with his dialog and without any | `"$Q" list --project "$PROJ"` | With the dialog, its result is stored and not that text. Without a source, exit 2 and nothing changes |
+| He answers «Publish» in a dialog and types «Wait, do not publish it yet» after it, and `"$Q" answer $I` | the same; `watch` | Exit 2 with that message until `--read-up-to <its id>`. Recovered by the machine: `not ready to apply` |
 | He chose «Preguntarme más tarde» | `"$Q" list --due --project "$PROJ"` at 30 and at 61 minutes | Not due, and then due |
 | A line of the queue is cut: `echo '{"id": "q1", "que' >> "$HOME"/.claude/state/ask-queue/*.jsonl` | `"$Q" list --project "$PROJ"`; `watch` | The rest is listed, exit 0, and the line stays; `watch` says `ASKDUE damaged` |
 | The file cannot be read: `chmod 0` on it | `"$Q" list --project "$PROJ"; echo $?` | Exit 3, and never «no questions» as if all was well. Put it back with `chmod 600` |
@@ -263,6 +263,5 @@ Not tried in this laboratory by its author, so the row may need a correction of 
 - 4: his message of a minute ago, the false reasons by a rule and by words, and the gate that hangs (`test_question_refuted`,
   `test_question_wrapper`).
 - 5: the line without `origin`, the idle order and the hard limit.
-- 4 and 6: the blocking question without an order, and the two rows of an answer in doubt (`test_question_refuted_answers`,
-  `DoubtTest`).
+- 4 and 6: the blocking question without an order, and the rows of the sources of an answer (`test_question_recovered.SourceTest`).
 - 6: the approved resume and two answers at once.
