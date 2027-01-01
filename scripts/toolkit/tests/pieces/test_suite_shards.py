@@ -329,6 +329,31 @@ class RunnerTests(Tree):
         self.assertIn('did not load (1): ', listed.stderr)
         self.assertIn('test_gone', listed.stderr)
 
+    def test_only_the_files_it_is_given_run_and_the_guard_asks_for_all_of_their_tests(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_ok2.py', PASSING)
+        self.put('tests/test_bad.py', FAILING)
+        done = self.run_runner('tests/test_ok.py', './tests/test_ok2.py', 'tests/test_ok.py', timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('suite-shards: 2 shards, ', done.stdout)
+        self.assertIn('guard ok: the shards ran the 6 tests discover finds in these files', done.stdout)
+        cut = 'import os, unittest\nclass A(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): os._exit(0)\n'
+        self.put('tests/test_ok2.py', cut)
+        done = self.run_runner('tests/test_ok.py', 'tests/test_ok2.py', timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertRegex(done.stdout, r'GUARD never ended \(\d\): .*test_ok2\.A\.test_b')
+
+    def test_a_file_it_is_given_that_discover_does_not_load_stops_it_by_name(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/loose/test_x.py', PASSING)     # a folder that is not a package
+        self.put('other/test_y.py', PASSING)
+        for name in ('tests/test_gone.py', 'tests/loose/test_x.py', 'other/test_y.py', 'tests', 'tests/__init__.py'):
+            with self.subTest(name):
+                done = self.run_runner('tests/test_ok.py', name, timeout=60)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(name, done.stderr)
+                self.assertNotIn('Ran ', done.stdout)
+
     def test_more_shards_than_files_run_one_shard_per_file(self):
         self.put('tests/test_ok.py', PASSING)
         done = self.run_runner(timeout=60, shards_n=8)
@@ -386,6 +411,25 @@ class RunnerTests(Tree):
         done = self.run_runner(timeout=60, shards_n=0)
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn('guard ok: the shards ran the 3 tests discover finds', done.stdout)
+
+
+class AffectedRunTests(unittest.TestCase):
+    """What the recipe of this repository does with the tests that a change reaches."""
+
+    def setUp(self):
+        self.repo = Path(__file__).resolve().parents[4]
+        self.affected = json.loads((self.repo / '.claude' / 'cloud-tests.json').read_text(encoding='utf-8'))['affected']
+
+    def test_they_run_in_parts_with_few_at_a_time_because_it_also_runs_on_the_machine_of_whoever_asks(self):
+        words = self.affected['run'].split()
+        self.assertEqual(words[:3], ['python3', 'scripts/cloud/suite_shards.py', 'run'])
+        self.assertEqual((words[-1], words[words.index('--shards') + 1]), ('{tests}', '0'))
+        self.assertIn(int(words[words.index('--workers') + 1]), (2, 3))
+
+    def test_every_file_that_can_be_chosen_is_one_that_discover_loads(self):
+        chosen = {p.relative_to(self.repo).as_posix() for pattern in self.affected['tests'] for p in self.repo.glob(pattern)}
+        self.assertTrue(chosen)
+        self.assertEqual(chosen - set(shards.discover_files(self.repo, 'scripts/toolkit/tests')), set())
 
 
 class FullSuiteScriptTests(Tree):
