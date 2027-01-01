@@ -141,3 +141,4 @@ class Gate(gate.CrossProjectGateTest):
 for case in (Program, Gate):
     for name in [n for n in dir(case) if n.startswith('test_') and n not in vars(case)]:
         setattr(case, name, None)
+del case       # a second name of the class is a second time its tests, and the count of the suite would not match its list

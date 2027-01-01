@@ -24,6 +24,7 @@ NOT_DATA = {
     'CLAUDE_CODE_ENTRYPOINT': 'which program this is', 'CLAUDE_CODE_SESSION_ID': 'which session this is',
     'PATH': 'where programs are', 'PYTEST_CURRENT_TEST': 'says that this is a test',
     'NOTICE_BIN': 'who shows a notice', 'NOTICES_HOME': 'where the notices keep theirs',
+    'XDG_RUNTIME_DIR': 'where the numbers of the plain notices are; a rehearsal keeps them in its own folder and reaches no desktop',
     'CLAUDE_TOOLKIT_OVERRIDE': 'where a setting is written, not read', 'RESUME_APPROVAL_NOW': 'a clock',
     'TOOLKIT_MACHINE_RAM_GIB': 'the size of the machine', 'TOOLKIT_MACHINE_THREADS': 'the size of the machine',
 }
