@@ -94,7 +94,7 @@ class DialogPresenceBase(TitlesBase):
         whole = os.path.join(self.gate_dir, 'why', session + '.txt')
         if out and f'`cat {whole}`' in out['permissionDecisionReason']:      # I11: a short denial names the file with the whole one
             with open(whole) as fh:
-                out['permissionDecisionReason'] = fh.read()
+                out['permissionDecisionReason'] = fh.read().rstrip('\n')
         return out
 
     def decisions(self):

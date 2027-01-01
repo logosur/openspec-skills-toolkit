@@ -84,8 +84,9 @@ class NeededTest(RefuteBase):
 
     def test_an_unreadable_queue_is_not_an_empty_one(self):
         item_id = self.admitted('--order', 'publish it today')
-        os.chmod(self.store(), 0)
-        self.addCleanup(os.chmod, self.store(), 0o600)
+        store = self.store()
+        os.rename(store, store + '.aside')
+        os.mkdir(store)                 # a mode of 0 stops nobody who runs as root
         for command in (('list', '--due', '--project', self.project), ('list', '--open'), ('pending', item_id)):
             with self.subTest(command=command[0]):
                 done = self.run_cli(*command)

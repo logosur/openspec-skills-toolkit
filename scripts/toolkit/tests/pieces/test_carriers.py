@@ -7,11 +7,17 @@ import subprocess
 import time
 from unittest import mock
 
+from scripts.toolkit.tests.pieces._tied import tied_popen
 from scripts.toolkit.tests.pieces.test_work_role import RoleBase, library
 
 library()
 carriers, missions, census, work_role, lock_mod = (importlib.import_module(f'{library().__name__}.{name}') for name in
                                                    ('carriers', 'missions', 'census', 'work_role', 'lock'))
+
+
+def _arguments(pid):
+    with open(f'/proc/{pid}/cmdline', 'rb') as fh:
+        return fh.read()
 
 
 class CarrierBase(RoleBase):
@@ -301,10 +307,13 @@ class WaitTest(CarrierBase):
 
     def running(self, command):
         """The command as the shell tool runs it, under the process of the session, which is this one."""
-        proc = subprocess.Popen(['bash', '-c', f': shell-snapshots; eval {shlex.quote(command)} ; :'], cwd=self.tmp,
-                                stdout=subprocess.DEVNULL, start_new_session=True)
+        proc = tied_popen(['bash', '-c', f': shell-snapshots; eval {shlex.quote(command)} ; :'], cwd=self.tmp,
+                          stdout=subprocess.DEVNULL)
         self.addCleanup(proc.wait)
         self.addCleanup(os.killpg, proc.pid, 9)
+        until = time.monotonic() + 10
+        while not _arguments(proc.pid) and time.monotonic() < until:
+            time.sleep(0.01)                    # the kernel writes its arguments a moment after Popen returns
 
     def gone(self, **fields):
         rec = missions.update(self.key, self.rec['id'], lambda one: one.update(fields)) if fields else self.get(self.rec)

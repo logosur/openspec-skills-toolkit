@@ -157,14 +157,16 @@ class SignerTest(ToldBase):
         path = next(os.path.join(self.state, n) for n in os.listdir(self.state) if n.endswith('.jsonl'))
         with open(path, 'a') as fh:
             fh.write('{"id": "q20270101-dam\n')
-        os.chmod(path, 0)
+        os.rename(path, path + '.aside')
+        os.mkdir(path)                  # a mode of 0 stops nobody who runs as root
         for command in (('sign', item_id, '--why', 'nobody here can determine it'), ('reword', item_id, '--question', 'Which one?'),
                         ('answer', item_id, '--text', 'yes')):
             self.seen(*command, agent='another')
             done = self.run_cli(*command)
             self.assertTrue(done.returncode, command)
             self.assertNotIn('Traceback', done.stderr)
-        os.chmod(path, 0o600)
+        os.rmdir(path)
+        os.rename(path + '.aside', path)
         self.assertEqual(self.sign(item_id).returncode, 0)
         with open(path) as fh:
             self.assertIn('q20270101-dam', fh.read())

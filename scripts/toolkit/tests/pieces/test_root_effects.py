@@ -265,7 +265,7 @@ class EffectTest(EffectBase):
     def test_a_carrier_that_works_at_the_same_time(self):
         """Decision of the coordinator: a fact that names who was there, in the round and the report, and the root is not woken."""
         rec = self.carried()
-        self.subagent('a1')
+        self.subagent('a1', ago_s=0)            # after the process of its session, which is this one
         self.run_it('date > src/y && git add src/y && git commit -qm y', cwd=self.tree)
         event = self.begin('./tools/long')
         self.run_it('git merge -q --no-ff -m join fix/y && git commit -q --allow-empty -m version && git push -q origin main')
