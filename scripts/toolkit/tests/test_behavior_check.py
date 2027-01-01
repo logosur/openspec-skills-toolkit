@@ -405,6 +405,29 @@ class RunAndSelection(Repo):
                     del __import__('sys').modules[name]
             self.assertFalse(bc.run_tests([f'{self.test_rel}::Probe::test_two'], self.root))
 
+    def test_the_contract_tests_of_several_files_run_in_parts_and_one_bad_part_is_red(self):
+        other, last = (f'{self.test_rel[:-3]}_{name}.py' for name in ('other', 'last'))
+        body = 'import os, unittest\nclass P(unittest.TestCase):\n    def test_a(self): %s\n'
+        ids = [f'{self.test_rel}::Probe::test_one', f'{other}::P::test_a', f'{last}::P::test_a']
+        self.write(last, body % 'pass')
+        for how, ok, said in (('pass', True, '3 of 3 files passed'), ('self.fail("no")', False, '(failed)'),
+                              ('self.skipTest("x")', False, '(failed)'),
+                              ('os._exit(0)', False, 'left before its tests ended (exit 0)')):
+            with self.subTest(how):
+                self.write(other, body % how)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(bc.run_in_parts(ids, self.root), ok)
+                self.assertIn(said, out.getvalue())
+                self.assertEqual(err.getvalue().count('=== '), 3, err.getvalue())
+                if not ok:
+                    self.assertIn(f'2 of 3 files passed their contract tests: not {other} (', out.getvalue())
+
+    def test_run_goes_in_parts(self):
+        with mock.patch.object(bc, 'run_in_parts', return_value=False) as parts:
+            self.assertEqual(self.cli('run', '--all')[0], 1)
+        self.assertEqual(len(parts.call_args.args[0]), 3)
+
     def test_run_reads_how_the_tests_ended_in_a_run_that_was_recorded(self):
         record, name = self.tmp / 'record.json', f'{self.pkg}.test_probe.Probe.'
         passed = {name + test: 'passed' for test in ('test_one', 'test_two', 'test_inherited')}
