@@ -113,6 +113,20 @@ class IdleTest(OrdersBase):
         when = time.strftime('%H:%M', time.localtime(self.now - 130 * 60))
         self.assertEqual(self.orders(), [f'ORDER {rec["id"]} idle 130 min: sin avance en disco desde las {when}'])
 
+    def test_an_order_without_any_date_is_unknown_and_never_a_number(self):
+        for opened, progress in ((None, None), ('soon', ''), ('1970-01-01T00:00:00+00:00', '1970-01-01T00:02:00+00:00')):
+            rec = self.mission(worktree=False)
+            self.change(rec, opened=opened, progress={'print': '', 'at': progress})
+            said = [line for line in self.lines() if rec['id'] in line and not line.startswith('MISSION')]
+            self.assertEqual(said, [f'ORDER {rec["id"]} idle unknown since when: nada suyo en disco tiene fecha; mira qué hay '
+                                    'hecho y déjalo escrito en su misión'], (opened, progress))
+            os.remove(missions.path_of(self.key, rec['id']))
+
+    def test_one_date_is_enough_to_count_from_it(self):
+        rec = self.aged(self.mission(worktree=False), 130)
+        self.change(rec, opened=None)
+        self.assertIn(f'ORDER {rec["id"]} idle 130 min', self.orders()[0])
+
 
 if __name__ == '__main__':
     unittest.main()

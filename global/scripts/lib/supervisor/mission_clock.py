@@ -40,6 +40,13 @@ def _span(seconds):
     return f'{int(seconds // 60)} min'
 
 
+def dated(stamp):
+    """The moment of a stamp of a record, or None when it has none: absent, unreadable, or of the first day of the clock, which
+    is how «due at once» is written and what a machine without its hour writes. Without a date nobody knows since when."""
+    at = util.parse_ts(stamp)
+    return at if at and at >= 86400 else None
+
+
 def _hour(epoch):
     return time.strftime('%H:%M', time.localtime(epoch))
 
@@ -163,7 +170,6 @@ def clock(key, rec, now=None):
     """{opened, worked, waiting, lost, ran, cause, resets}: seconds, with what was waited for; `ran` is the last moment
     something ran and `cause` is what it has been doing since."""
     now = time.time() if now is None else now
-    opened = util.parse_ts(rec.get('opened')) or now
     work, waited = [], []
     for path in _paths(rec):
         of_work, of_waits = _read_spans(path, now)
@@ -173,6 +179,7 @@ def clock(key, rec, now=None):
     waited += _recorded_wait(rec, now)
     waited += [(util.parse_ts(item.get('ts')) or now, now, 'his approval') for item in approvals(key, rec, checkout)] \
         if checkout else []
+    opened = dated(rec.get('opened')) or min((span[0] for span in work), default=now)
     work, waited = _cut(work, opened, now), _cut(waited, opened, now)
     marks = sorted({opened, now, *(moment for span in work + waited for moment in span[:2])})
     order = ('usage limit', 'his approval', 'cloud', 'local queue', 'another mission', 'third party')

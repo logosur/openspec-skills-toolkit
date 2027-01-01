@@ -63,7 +63,9 @@ def _root_view(key):
     except SystemExit:
         return None
     checkout = project.get('checkout')
-    if project.get('subproject') or not settings.hierarchy_on(checkout) or providers.pause_of(checkout):
+    if project.get('subproject') or not settings.hierarchy_on(checkout):
+        return None
+    if providers.pause_of(checkout) or providers.fallback_of(project=checkout):     # nobody can be launched or ordered then
         return None
     return owner, project
 
@@ -302,7 +304,7 @@ def _last_move(rec, checkout):
             sha, at = found.split()
             commit = sha, int(at)
             break
-    moments = util.parse_ts(progress.get('at')), util.parse_ts(rec.get('opened')), commit and commit[1]
+    moments = mission_clock.dated(progress.get('at')), mission_clock.dated(rec.get('opened')), commit and commit[1]
     return max(filter(None, moments), default=None), commit
 
 
@@ -318,7 +320,11 @@ def _of_order(rec, checkout, now, said):
     if mission_id in said:
         return out              # it is due to be closed
     moved, commit = _last_move(rec, checkout)
-    if moved and now - moved >= settings.order_idle_min(checkout) * 60:
+    if not moved:
+        return [*out, Finding('ORDER', f'{mission_id} idle', ('no date',),
+                              f'ORDER {mission_id} idle unknown since when: nada suyo en disco tiene fecha; mira qué hay hecho '
+                              'y déjalo escrito en su misión')]
+    if now - moved >= settings.order_idle_min(checkout) * 60:
         what = f'último commit {commit[0]} a las {_hour(commit[1])}' if commit else \
             f'sin avance en disco desde las {_hour(moved)}'
         out.append(Finding('ORDER', f'{mission_id} idle', (commit[0] if commit else None,),

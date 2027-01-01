@@ -267,6 +267,13 @@ class LeftOutTest(FindingsBase):
         with mock.patch.object(watch.settings, 'hierarchy_on', return_value=False):
             self.assertEqual(self.lines(), [])
 
+    def test_an_episode_of_the_reserve_mode_only_silences_a_project_subject_to_it(self):
+        self.alive('cli-a', 'local_a')
+        for episode, silent in (({'episode': 4}, True), (None, False)):
+            with mock.patch.object(watch.providers, 'fallback_of', return_value=episode) as asked:
+                self.assertEqual(self.lines() == [], silent)
+                self.assertEqual(asked.call_args.kwargs, {'project': self.repo})
+
     def test_no_lock(self):
         os.remove(self.lock_file)
         self.assertEqual(self.lines(), [])

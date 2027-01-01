@@ -106,6 +106,14 @@ class GapsTest(ClockBase):
         self.assertEqual(self.minutes(self.clocked(rec)['lost']), {'nobody': 120})
         self.assertIn(f'CLOCK {rec["id"]} stalled nobody 120 min', self.said()[0])
 
+    def test_a_mission_without_a_date_is_counted_from_what_its_session_did(self):
+        rec = self.order(200, self.busy(200, 120))
+        for opened in (None, '1970-01-01T00:02:00+00:00'):
+            measured = self.clocked(dict(rec, opened=opened))
+            self.assertEqual(self.minutes(measured['lost']), {'nobody': 120}, opened)
+            self.assertEqual(round(measured['worked'] / MIN), 80)
+        self.assertEqual(self.clocked(dict(rec, opened=None, carrier=None))['lost'], {})
+
     def test_with_a_step_of_the_ladder_due_the_clock_names_that_one(self):
         rec = self.order(200, self.busy(200, 120))
         lines = [line for line in self.lines() if rec['id'] in line and not line.startswith('ORDER')]

@@ -666,6 +666,11 @@ class AuditTest(CommandBase):
             text = self.run_('audit', '--dir', self.repo)
         self.assertIn('LEFT OUT', text)
         self.assertNotIn('PROPOSE', text)
+        library().providers._PAUSE.clear()
+        with mock.patch.object(library().providers, 'fallback_of', return_value={'episode': 4}):
+            text = self.run_('audit', '--dir', self.repo)
+        self.assertIn('reserve mode', text)
+        self.assertNotIn('PROPOSE', text)
 
     def test_a_lock_whose_session_is_not_open_and_a_record_that_cannot_be_read(self):
         self.session('cli-w', 'local_w', self.repo, 'export invoices')

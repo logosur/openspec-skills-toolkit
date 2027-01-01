@@ -680,8 +680,8 @@ question SHALL wait in the queue and the work SHALL go on.
 - **THEN** the question stays in the queue and on the page of I7, and the next turn of his in that project brings the session back
 
 ### Requirement: H20 What the root does not touch
-The ladder, the findings and the closing SHALL leave out other projects, sessions asleep by the developer's order, paused
-projects, and a session in which he typed within `presence_min`. What is left out by order SHALL be one line, without its
+The ladder, the findings, the closing and the audit SHALL leave out other projects, sessions asleep by the developer's order,
+paused projects, projects subject to an episode of the reserve mode, and a session in which he typed within `presence_min`. What is left out by order SHALL be one line, without its
 missions, and SHALL hold no turn. Waking a session that is expensive to resume SHALL keep its approval, and its mission
 SHALL be `due:replace` with no order. A hard limit or an approval of the developer SHALL NOT be taken by the root or by a
 mission.
@@ -827,6 +827,7 @@ again, at most a day away, SHALL be named in the next message to him, and SHALL 
 Closing it with its finish not proved SHALL take his words or such a limit. His words SHALL be checked against a message
 he typed. A question of the queue SHALL be written in the record as `ask:<id>` and in no other form, so that the queue
 sees the work that waits for it. An order with no progress on disk for `order_idle_min` SHALL be a finding, whatever state was written for it.
+One with nothing dated on disk SHALL be told as «unknown since when», and no minutes SHALL be given for it.
 
 #### Scenario: The supervisor puts it behind other work
 - **GIVEN** an open mission whose source is a message of his

@@ -775,7 +775,9 @@ def cmd_audit(args):
     helpers = {one.get(field) for one in locks for field in ('mailbox', 'closer', 'reports')}
     replaced, mine = _replaced(locks), set(_caller_ids())
     rows = census.collect_sessions(project, False, {}, all_scopes=True)
-    paused, left_out = providers.pause_of(project['checkout']), asleep.entries(project['checkout'])
+    checkout = project['checkout']
+    still = providers.pause_of(checkout) and 'paused' or providers.fallback_of(project=checkout) and 'in the reserve mode'
+    left_out = asleep.entries(checkout)
     found = 0
     for row in rows:
         ids = [one for one in dict.fromkeys((row['id'], row.get('cli'))) if one]
@@ -790,8 +792,8 @@ def cmd_audit(args):
             print(f'REPLACED {row["id"]} «{row.get("title")}»: hand over what it has and archive it')
         elif covered:
             continue
-        elif paused:
-            print(f'LEFT OUT {row["id"]}: its project is paused')
+        elif still:
+            print(f'LEFT OUT {row["id"]}: its project is {still}')
         else:
             scope = next((one['subproject'] for one in locks
                           if one.get('subproject') and one.get('session_id') in ids), None)
