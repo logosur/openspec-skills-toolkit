@@ -854,10 +854,11 @@ class Syncer:
                     if was_missing and key.split("/")[0] == self.active_account():
                         added_to_active += 1
 
-        # The app reads the list when it starts or switches account, not while it runs.
+        # The app reads the list when it starts or switches account, not while it runs. Nobody has to do anything about it: it
+        # is only in the list of the notices.
         if added_to_active and not self.dry_run:
             self.notify("Claude: sesiones de tus otras cuentas",
-                   f"{added_to_active} sesiones nuevas en la cuenta abierta. Reinicia Claude para verlas.")
+                   f"{added_to_active} sesiones nuevas en la cuenta abierta. Reinicia Claude para verlas.", severity="low")
 
         new_seen = {key: dict(recs) for key, recs in current.items()}
         if new_seen != seen:
@@ -983,10 +984,10 @@ def cmd_self_test():
         calls = tmp / "account-switch.calls"
         stub = tmp / "account-switch"
         stub.write_text(f"import sys\nopen({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
-        notes = []
+        notes, hows = [], []
         now = time.time_ns()
         syncer = Syncer(root, tmp / "state", tmp / "backups", account_switch=stub,
-                        notifier=lambda summary, body: notes.append(body))
+                        notifier=lambda summary, body, **how: (notes.append(body), hows.append(how)))
 
         r1 = record(a, mtime_ns=now - 10**10)
         r2 = record(b, mtime_ns=now - 9 * 10**9)
@@ -1009,6 +1010,7 @@ def cmd_self_test():
         check("folders that are not account/org ids are ignored",
               not (b / stray).exists() and sorted(p.name for p in (root / "not-an-account").iterdir()) == [stray])
         check("a session new to the open account is notified", len(notes) == 1 and notes[0].startswith("1 "))
+        check("and only in the list: it asks for nothing", hows == [{"severity": "low"}])
         # the stub runs in a child process: its file exists from open() on, but its line lands only when it closes.
         # Wait for the child to end (a loaded machine needs more than 5 s to start an interpreter), then for a
         # whole line
@@ -1047,7 +1049,7 @@ def cmd_self_test():
         r3 = record(b)
         saved = (tmp / "state" / "state.json").read_text()
         Syncer(root, tmp / "state", tmp / "backups", dry_run=True, account_switch=stub,
-               notifier=lambda *_: notes.append("dry")).one_pass()
+               notifier=lambda *_, **__: notes.append("dry")).one_pass()
         check("--dry-run copies nothing and keeps the state", not (a / r3).exists()
               and (tmp / "state" / "state.json").read_text() == saved and notes[-1] != "dry")
 

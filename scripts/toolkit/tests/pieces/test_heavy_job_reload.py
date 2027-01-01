@@ -66,6 +66,7 @@ class ReloadTest(IoCase):
         before = set(self.tickets())
         proc = self.start(*args, **kwargs)
         pid = self.wait_for(lambda: set(self.tickets()) - before, 'the ticket').pop()
+        self.wait_for(lambda: 'reason' in self.tickets()[pid], 'its first look, which completes the ticket')
         return proc, pid
 
     def tried(self):

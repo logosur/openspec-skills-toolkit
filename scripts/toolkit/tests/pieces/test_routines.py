@@ -794,6 +794,7 @@ class FailureAlertOnceTest(ClockTestCase):
         fields = self.notify.call_args.kwargs
         self.assertTrue(fields['needs'].startswith('hand:'))
         self.assertEqual(fields['state'], 'streak')
+        self.assertIn(f'{R.SELF} disable demo', self.notify.call_args.args[1], 'what only he can decide')
         self.again(15)
         self.assertEqual(len(self.titles()), 2)
 
