@@ -37,9 +37,9 @@ class ByEffect(recent.Recent):
             self.mod.supervisors_notice()
         return sum(sid(0) in str(n) for n in self.notes)
 
-    def lines(self, owner, minutes):
+    def lines(self, owner, minutes, lost=False):
         self.clock(NOW + minutes * MIN)
-        return self.she_hears(owner)
+        return self.she_hears(owner, lost=lost)
 
     def file(self, name='hers', kind='locks'):
         return os.path.join(self.dirs['locks'], kind, name + '.json')
@@ -67,35 +67,30 @@ class ByEffect(recent.Recent):
         then(cwd)
         return owner
 
-    @unittest.expectedFailure      # 7fac3b31: nobody hears; 1e680241 told him
     def test_told_early_then_her_lock_is_gone(self):
         self.heard_early(lambda cwd: os.remove(self.file()))
         self.assertEqual(1, [self.look(at) for at in (50, 80, 600)][-1], 'nobody hears that it did not come back')
 
-    @unittest.expectedFailure      # 7fac3b31: nobody hears; 1e680241 told him
     def test_told_early_then_a_pause(self):
         self.heard_early(lambda cwd: None)
         with mock.patch.object(self.mod, 'paused_project', lambda folder: True):
             self.assertEqual(1, [self.look(at) for at in (50, 80, 600)][-1], 'nobody hears that it did not come back')
 
-    @unittest.expectedFailure      # 7fac3b31: nobody hears; 1e680241 told him
     def test_told_early_then_asleep_by_order(self):
         self.heard_early(lambda cwd: declare(cwd, ['local_hers']))
         self.assertEqual(1, [self.look(at) for at in (50, 80, 600)][-1], 'nobody hears that it did not come back')
 
-    @unittest.expectedFailure      # 7fac3b31: nobody hears; 1e680241 told him
     def test_told_early_and_alive_somebody_hears_of_the_notices(self):
         """Her watcher calls it `limit` while the conversation ends in that error, so the pair is the same one and is not given again."""
         owner = self.heard_early(lambda cwd: None)
         self.look(50)
         self.assertTrue(self.lines(owner, 51) or self.look(120), 'neither of them hears that the two notices failed')
 
-    @unittest.expectedFailure      # 7fac3b31: nobody hears; 1e680241 told him
     def test_a_line_that_nobody_read(self):
         """The watcher wrote down the line and its reader was dead (`LostLine`). The next watcher does not give it again."""
         _, owner = self.start()
         self.look(45)
-        self.lines(owner, 46)      # lost
+        self.lines(owner, 46, lost=True)
         again = self.lines(owner, 50)
         self.assertTrue(again or self.look(600), 'nobody hears of it')
 
@@ -220,7 +215,6 @@ class ByEffect(recent.Recent):
         self.copies(isArchived=True)
         self.assertEqual([0, 0, 0], [self.look(at) for at in (50, 75, 300)])
 
-    @unittest.expectedFailure      # 7fac3b31: one failed look ends the wait, and both are told
     def test_one_census_that_fails_is_not_the_end_of_the_wait(self):
         from supervisor import interrupted
         _, owner = self.start()
@@ -246,7 +240,6 @@ class ByEffect(recent.Recent):
         self.look(50)
         self.assertLess(time.monotonic() - at, 10)      # 0.35 s on 7fac3b31
 
-    @unittest.expectedFailure      # 7fac3b31: as long as git takes, twice; 1e680241 asked git nothing here
     def test_a_git_that_does_not_answer_holds_nothing_for_ever(self):
         """`projects.git` has no time limit: who is told of a stopped supervisor meanwhile?"""
         cwd, _ = self.start()
@@ -288,7 +281,6 @@ class LostLine(api.ApiErrorBase):
                                  '--timeout', '2', '--all-idle-after', '0'], stdout=stdout, stderr=subprocess.PIPE, text=True,
                                 env=self.env, cwd=self.tmp)
 
-    @unittest.expectedFailure      # as in 1e680241, where he was told all the same
     def test_a_line_whose_reader_was_dead(self):
         """The real watcher: the line is written down before it is printed, and its reader is gone."""
         self.take_lock()
@@ -299,6 +291,32 @@ class LostLine(api.ApiErrorBase):
         os.close(writer)
         self.assertIn('BrokenPipe', first.communicate(timeout=60)[1])
         self.assertIn('CUT local_child', self.watcher(subprocess.PIPE).communicate(timeout=60)[0], 'given to nobody, and not given again')
+
+    def test_a_git_that_is_silent_for_a_while_does_not_end_the_watcher(self):
+        """Whose a new session is cannot be known while git hangs: the next round looks again."""
+        self.take_lock()
+        folder, flag = os.path.join(self.tmp, 'slow'), os.path.join(self.tmp, 'silent')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'git'), 'w') as fh:
+            fh.write(f'#!/bin/sh\n[ -e {flag} ] && exec sleep 25\nexec {shutil.which("git")} "$@"\n')
+        os.chmod(os.path.join(folder, 'git'), 0o755)
+        ready = os.path.join(self.tmp, 'ready')
+        self.env.update(PATH=folder + ':' + os.environ['PATH'], SUPERVISOR_WAIT_READY=ready)
+        running = subprocess.Popen([sys.executable, api.ENTRY, 'wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--interval', '0.1',
+                                    '--timeout', '40', '--all-idle-after', '0'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   env=self.env, cwd=self.tmp)
+        self.addCleanup(running.kill)
+        while not os.path.exists(ready):
+            time.sleep(0.05)
+        open(flag, 'w').close()
+        where = os.path.join(self.repo_dir, 'part')
+        os.makedirs(where)
+        self.session('local_new', 'cli-new', where, 'demo · new', [self.said(1)])
+        time.sleep(7)      # one round has met the silence
+        self.assertIsNone(running.poll(), 'it ended')
+        os.remove(flag)
+        said, errors = running.communicate(timeout=60)
+        self.assertIn('NEW local_new', said, errors)
 
 
 if __name__ == '__main__':

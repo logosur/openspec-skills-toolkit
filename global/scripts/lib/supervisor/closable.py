@@ -100,6 +100,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
     by_switch = providers.switch_cuts() if by_switch is None else by_switch
+    said = interrupted.announced() if by_switch else {}
     for r in rows:
         if (not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
                 or closing.is_other_supervision_row(r, other)):
@@ -108,7 +109,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             continue
         idle = r.get('idle_s')
         retired = closing.retired_role(r, owner)   # a helper whose role is off here: close it, never resume it
-        stop = None if retired else interrupted.cut_info(r) or by_switch.get(r['id'])
+        stop = None if retired else interrupted.why_stopped(r, by_switch.get(r['id']), said)
         verdict = None if stop else verdicts.close_verdict(r)
         if not stop and not verdict and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
             continue

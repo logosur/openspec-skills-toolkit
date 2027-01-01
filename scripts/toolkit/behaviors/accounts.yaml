@@ -816,16 +816,25 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_a_listed_one_passes_wherever_the_bad_row_is_and_one_not_listed_does_not
   - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_it_denies_with_only_bad_rows_or_a_record_that_is_not_an_object
 - id: AS-HERS-TO-DECIDE
-  statement: A work session that answered neither of its two notices is told to the supervisor whose watcher gives a line of it after the switch, and to the owner, once, whenever none gives it and no live supervisor has it parked.
+  statement: A work session that answered neither of its two notices is told to the supervisor whose watcher gives its line `CUT <id> switch`, and to the owner, once, whenever none gives that line and no live supervisor has it parked.
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_where_a_supervisor_looks_after_it_only_she_is_told
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_live_supervisor_hears_once_and_he_does_not
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_live_supervisor_whose_watcher_never_says_it
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_once_she_has_heard_he_is_never_told
-  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_the_line_of_another_reason_is_hers_too
-  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_the_line_of_another_reason_that_does_not_come
-  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_line_of_before_the_switch_says_nothing_of_it
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_the_switch_is_what_she_is_told_whatever_it_ends_in
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_the_line_of_one_that_ends_in_the_limit_does_not_come
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_line_of_the_limit_says_nothing_of_the_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_an_error_of_after_her_line_is_told_to_her
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_then_her_lock_is_gone
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_then_a_pause
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_then_asleep_by_order
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_and_alive_somebody_hears_of_the_notices
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_a_line_that_nobody_read
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_one_census_that_fails_is_not_the_end_of_the_wait
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_a_git_that_does_not_answer_holds_nothing_for_ever
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::LostLine::test_a_line_whose_reader_was_dead
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_one_she_has_parked
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_one_parked_by_a_supervisor_that_is_gone
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::WhoHears::test_a_hold_that_had_run_out

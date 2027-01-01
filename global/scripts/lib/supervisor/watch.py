@@ -43,7 +43,7 @@ PRINTED = []   # the stdout lines of the current wait, in order: what the wake j
 
 def emit(line):
     """Print one line of the watcher's stdout and remember it for the journal."""
-    print(line)
+    print(line, flush=True)      # a reader that is gone is known here, before anything is written down as told
     PRINTED.append(line)
 
 
@@ -871,10 +871,14 @@ def wait_events(args):
             return 0
         reach['last'], reach['ok'] = bool(reach['ok']), None
         hide_reports_session()
-        rows = everyone()
+        try:
+            rows = everyone()
+        except projects.GitSilent as exc:      # whose each session is cannot be known now: the next round looks again
+            util.hook_log('wait-errors.log', str(exc))
+            continue
         due = closable_cache(rows) if args.owner else {}
         after = visible(rows)
-        events = []
+        events, cut_lines = [], {}
         try:
             line = self_apierr(rows, time.time())
         except Exception:
@@ -929,7 +933,8 @@ def wait_events(args):
                              and not revival.is_questions_title(e.get('title'))]
                 if transient and api_back():
                     plain += [dict(e, line=f'APIERR {e["id"]} {e["error"]} {int(now - e["since"])}s') for e in transient]
-                events.extend(interrupted.announce_cuts(project['key'], plain))
+                cut_lines = interrupted.lines_due(project['key'], plain)
+                events.extend(cut_lines)
             except Exception:
                 pass
         if args.owner and verdict_now:
@@ -945,7 +950,10 @@ def wait_events(args):
         if line:
             events.append(line)
         events.extend(machine_events(rows))
-        heads_now = heads()
+        try:
+            heads_now = heads()
+        except projects.GitSilent:
+            heads_now = heads_before
         for name in refs:
             if heads_now[name] != heads_before[name]:
                 events.append(f'REF {name} {(heads_before[name] or "-")[:8]}->{(heads_now[name] or "-")[:8]}')
@@ -955,4 +963,6 @@ def wait_events(args):
         if events:
             for event in events:
                 emit(event)
+            if cut_lines:
+                interrupted.note_given(project['key'], cut_lines.values())
             return 0

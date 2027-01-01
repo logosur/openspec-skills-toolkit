@@ -74,6 +74,14 @@ class GateTest(GateHelpers, unittest.TestCase):
         self.assertIn('--kind gate', reason)
         self.assertRegex(reason, r'compilar apps y correr tests de todos los proyectos comparten \d+ huecos')
 
+    def test_a_static_analysis_is_denied_with_its_own_lane(self):
+        reason = self.assert_denied(self.bash('docker compose exec -T api composer phpstan'))
+        self.assertIn('--kind lint', reason)
+        self.assertRegex(reason, r'El análisis estático no compila apps ni corre tests: usa los \d+ huecos del resto')
+        for command in ('heavy-job run --kind lint -- composer phpstan', 'vendor/bin/phpstan analyse src/A.php', 'npx tsc -b'):
+            with self.subTest(command=command):
+                self.assert_allowed(self.bash(command))
+
     def test_ml_command_denied_with_kind_ml(self):
         for command in ('whisper talk.mp3 --model large-v3', 'cd x && python3 -m faster_whisper talk.mp3',
                         'torchrun --nproc_per_node 2 train.py'):
