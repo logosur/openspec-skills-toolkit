@@ -611,7 +611,26 @@ def configured_slots():
     return auto_slot_count()
 
 
+QUIET_DEFAULTS = {'quiet_extra_slots': 0, 'quiet_job_max_cores': 0.5}
+
+
+def quiet_setting(key):
+    """`quiet_extra_slots` (a whole number) or `quiet_job_max_cores` of the config piece, read from disk each time like
+    `default_slots`. Anything but a number of at least 0 is its default, with one stderr line."""
+    raw, default = _load_raw_config('heavy-job'), QUIET_DEFAULTS[key]
+    value = raw.get(key, default) if isinstance(raw, dict) else default
+    ok = _number(value) and value >= 0 and (isinstance(value, int) or key != 'quiet_extra_slots')
+    return value if ok else _watch_bad(key, value, default)
+
+
 def slot_count():
+    """The compile-and-test slots that exist: who walks them to see every running job needs this number. How many jobs run
+    at once is `slot_budget`; the two differ by `quiet_extra_slots`."""
+    return slot_budget() + quiet_setting('quiet_extra_slots')
+
+
+def slot_budget():
+    """The count of the compile-and-test pool: the weight that may run at once, without the jobs that are quiet."""
     value = os.environ.get('HEAVY_JOB_SLOTS', '').strip()
     if value.isdigit() and int(value) >= 1:
         return int(value)
@@ -666,24 +685,30 @@ POOL_OF = {CPU_POOL: 'de compilar apps y tests', LIGHT_POOL: 'del resto (instala
 
 def pool_spec(pool):
     """Everything a pool needs: its directory (the light pool lives in a subdirectory with the same file names, so
-    every slot and queue function works on it unchanged), size, the number its first slot is shown with, the
-    admission thresholds and the variable its jobs get."""
+    every slot and queue function works on it unchanged), size (`n`, the weight it admits; the cpu pool has `places`, which
+    may be more: LR21), the number its first slot is shown with, the admission thresholds and the variable its jobs get."""
     base = state_dir()
-    n_cpu = slot_count()
+    n_cpu = slot_budget()
+    places = n_cpu + quiet_setting('quiet_extra_slots')
     if pool == LIGHT_POOL:
         directory = os.path.join(base, LIGHT_DIR)
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        return {'name': LIGHT_POOL, 'dir': directory, 'n': light_slot_count(), 'offset': n_cpu,
+        return {'name': LIGHT_POOL, 'dir': directory, 'n': light_slot_count(), 'offset': places,
                 'threshold': light_min_avail_gib(), 'settle': light_settle_seconds(), 'env': LIGHT_ENV}
     if pool == SHORT_POOL:
         # shown after the light slots; the build-and-tests admission (design D2)
         directory = os.path.join(base, SHORT_DIR)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         return {'name': SHORT_POOL, 'dir': directory, 'n': short_slot_count(),
-                'offset': n_cpu + max(0, light_slot_count()), 'threshold': min_avail_gib(),
+                'offset': places + max(0, light_slot_count()), 'threshold': min_avail_gib(),
                 'settle': settle_seconds(), 'env': 'HEAVY_JOB_SLOT'}
-    return {'name': CPU_POOL, 'dir': base, 'n': n_cpu, 'offset': 0, 'threshold': min_avail_gib(),
+    return {'name': CPU_POOL, 'dir': base, 'n': n_cpu, 'places': places, 'offset': 0, 'threshold': min_avail_gib(),
             'settle': settle_seconds(), 'env': 'HEAVY_JOB_SLOT'}
+
+
+def places_of(spec):
+    """How many slot files a pool has: every reader that looks for running jobs walks them all."""
+    return spec.get('places', spec['n'])
 
 
 def short_slot_count():
@@ -1823,7 +1848,7 @@ def live_job_ids(specs):
     """Ids of the jobs that hold a slot right now (the id is stamped in the lock when the slots are claimed)."""
     ids = set()
     for spec in specs:
-        for i in held_slots(spec['dir'], spec['n']):
+        for i in held_slots(spec['dir'], places_of(spec)):
             job = lock_job_id(spec['dir'], i)
             if job:
                 ids.add(job)
@@ -1839,7 +1864,7 @@ def legacy_orphan(env, start_epoch, specs):
     if not shown:
         return False
     for number in shown:
-        spec = next((sp for sp in specs if sp['offset'] <= number < sp['offset'] + sp['n']), None)
+        spec = next((sp for sp in specs if sp['offset'] <= number < sp['offset'] + places_of(sp)), None)
         if spec is None:
             continue
         i = number - spec['offset']
@@ -1995,7 +2020,7 @@ def mark_covered(unwrapped):
         return unwrapped
     spec = pool_spec(CPU_POOL)
     home = os.path.realpath(os.path.expanduser('~'))
-    for slot in held_slots(spec['dir'], spec['n']):
+    for slot in held_slots(spec['dir'], places_of(spec)):
         info = read_info(spec['dir'], slot) or {}
         if not info.get('cwd') or (info.get('pid') and not os.path.exists(f'/proc/{info["pid"]}')):
             continue
@@ -2598,6 +2623,111 @@ def jobs_cpu_pct(jobs):
     return total if known else None
 
 
+QUIET_S = float(os.environ.get('HEAVY_JOB_QUIET_S', '60'))    # the shortest window that says a job is quiet
+USE_FILE = 'cpu-use.json'
+
+
+def jobs_use(infos, look=True):
+    """What each of these running jobs uses, by `holder_key`: `cores`, the threads its tree kept busy over the last QUIET_S
+    or more (twice that at most: an old idle hour must not hide that it works now), or None when it cannot be told, with the
+    same rules and the same blind spots as `jobs_cpu_pct`; and `container`, whether it works through a container client.
+    Every waiter and `status` leave their samples in USE_FILE, so a new waiter does not start from nothing, and a job is read
+    again only when its last sample is QUIET_S / 6 old. Without `look` (a `--no-wait` try has no time to measure) nothing is
+    read: what they left counts while it is younger than QUIET_S."""
+    root, now, path = proc_root(), time.monotonic(), os.path.join(state_dir(), USE_FILE)
+    stored = read_json(path)
+    stored = stored if isinstance(stored, dict) else {}
+    uses, read = {}, False
+    for info in infos:
+        key = holder_key(info) if info else None
+        if key is None or key in uses:
+            continue
+        try:
+            use = stored[key]
+            samples = [[at, ticks] for at, ticks in use['samples'] if 0 <= now - at <= 2 * QUIET_S]
+        except (KeyError, TypeError, ValueError):       # a job nobody has looked at
+            samples = []
+        if not samples or now - samples[-1][0] >= QUIET_S / (6 if look else 1):
+            use = {'samples': samples, 'cores': None, 'container': False}
+            if look:
+                read = True
+                measure_use(root, info, use, now)
+        uses[key] = use
+    if read:
+        try:
+            write_json(path, uses)
+        except OSError:
+            pass
+    return uses
+
+
+def measure_use(root, info, use, now):
+    """Add a sample of a job's tree to `use` and say what it used since the newest one that is QUIET_S old."""
+    samples = use['samples']
+    try:
+        pids = tree_pids(root, int(info['pid']))
+        ticks = sum(tree_cpu_ticks(root, pid) for pid in pids)
+    except (TypeError, KeyError, ValueError):          # a process that is gone
+        samples.clear()
+        return
+    if samples and ticks < samples[-1][1]:
+        samples.clear()
+    old = [sample for sample in samples if now - sample[0] >= QUIET_S]
+    use['container'] = any(container_client(root, pid) for pid in pids)
+    if old and not use['container']:
+        since, before = old[-1]
+        use['cores'] = (ticks - before) / (os.sysconf('SC_CLK_TCK') or 100) / (now - since)
+    del samples[:max(0, len(old) - 1)]
+    samples.append([now, ticks])
+
+
+def quiet_keys(uses):
+    limit = quiet_setting('quiet_job_max_cores')
+    return {key for key, use in uses.items() if use['cores'] is not None and use['cores'] < limit}
+
+
+def quiet_jobs(spec, directory, look=True):
+    """The running jobs that leave their place to others (LR21), by `holder_key`: nobody while the pool has no places beyond
+    its count. It walks /proc, so never call it with slots probed and not claimed."""
+    places = places_of(spec)
+    if places <= spec['n']:
+        return frozenset()
+    return quiet_keys(jobs_use([read_info(directory, i) for i in range(places)], look))
+
+
+def busy_slots(directory, held, quiet):
+    """The `held` slots that count against the budget: all but those of a `quiet` job whose process is alive now. A slot
+    somebody has just taken has no json, or the one a dead job left, and counts."""
+    def counts(info):
+        state = _stat_fields_at(proc_root(), info['pid']) if info and holder_key(info) in quiet else None
+        return state is None or state[0] in ('Z', 'X')
+    return [i for i in held if counts(read_info(directory, i))] if quiet else held
+
+
+def free_weight(n, spec, held, busy, taken):
+    """The weight that still fits: what the jobs that count (`busy` slots, and `taken` by unwrapped ones) leave of the count
+    `n`, and never more than the places nobody holds."""
+    return min(n - len(busy) - taken, places_of(spec) - len(held))
+
+
+def probe_budget(spec, directory, n, weight, quiet):
+    """`probe_slots` over every place of the pool, without going over its count `n`: (fds, slots, held, busy), with nothing
+    taken when `weight` does not fit beside the jobs that count.
+
+    The slot locks are what keeps two that look at once from entering on the same free weight. Places are tried in order, and
+    each one judges with its locks already in its hands. The one that took the highest place found all the other's taken
+    (a free one it would have taken itself), and a lock whose json is not that of a live quiet job counts. If a third job
+    held them then and the other took them later, it is the other that finds all of this one's. At worst both see each other
+    and look again."""
+    fds, slots, held = probe_slots(directory, places_of(spec), weight)
+    busy = busy_slots(directory, held, quiet)
+    if fds and n - len(busy) < weight:
+        for handle in fds:
+            os.close(handle)
+        fds, slots = [], []
+    return fds, slots, held, busy
+
+
 def tree_cpu_ticks(root, pid):
     """CPU ticks of a process and of its children that already ended."""
     data = _read_bytes(os.path.join(root, str(pid), 'stat'))
@@ -2756,7 +2886,7 @@ def gated_runs(spec, directory, held):
     for name, count in ((CPU_POOL, slot_count), (LIGHT_POOL, light_slot_count), (SHORT_POOL, short_slot_count)):
         if name != spec['name'] and count() >= 1:
             other = pool_spec(name)
-            places += [(other['dir'], i) for i in held_slots(other['dir'], other['n'])]
+            places += [(other['dir'], i) for i in held_slots(other['dir'], places_of(other))]
     infos = [read_info(where, i) for where, i in places]
     jobs = {holder_key(info): info for info in infos if info and info.get('mode') == 'run' and info.get('io_gated', True)}
     return [info for info in infos if info is None] + list(jobs.values())
@@ -2781,7 +2911,9 @@ def reserved_cpu_head_fits(unwrapped, now, arrived):
     if not policy.reserved(ticket_of(head['info'], head['ts'], weight, CPU_POOL), now, fairness_settings()):
         return False
     taken = slots_taken([u for u in unwrapped if unwrapped_pool(u) == CPU_POOL])
-    return cpu['n'] - len(held_slots(cpu['dir'], cpu['n'])) - taken >= weight
+    held = held_slots(cpu['dir'], places_of(cpu))
+    busy = busy_slots(cpu['dir'], held, quiet_jobs(cpu, cpu['dir'], look=False))
+    return free_weight(cpu['n'], cpu, held, busy, taken) >= weight
 
 
 def io_escape_open(spec, directory, held, settings, now, unwrapped=(), arrived=None):
@@ -2869,7 +3001,7 @@ def running_jobs(root=None):
 def held_jobs():
     total = 0
     for spec in all_specs():
-        total += len(held_slots(spec['dir'], spec['n']))
+        total += len(held_slots(spec['dir'], places_of(spec)))
     return total
 
 
@@ -4040,7 +4172,7 @@ def pool_state(spec):
     directory = spec['dir']
     slots = []
     stale = []
-    for i in range(spec['n']):
+    for i in range(places_of(spec)):
         held = slot_is_held(directory, i)
         info = read_info(directory, i)
         entry = {'slot': i, 'shown': spec['offset'] + i, 'pool': spec['name'], 'held': held,
@@ -4085,7 +4217,7 @@ def admission_pools(spec, directory, held):
         if name == SHORT_POOL and short_slot_count() < 1:
             continue
         other = pool_spec(name)
-        other_held = held_slots(other['dir'], other['n'])
+        other_held = held_slots(other['dir'], places_of(other))
         by_pool[name] = (slot_holders(other['dir'], other_held), len(other_held))
     return by_pool
 
@@ -4308,6 +4440,41 @@ def wait_extras(settings, io_now, disk_now):
     return extra
 
 
+def shown_cores(holder, uses):
+    """The threads a running job uses, for who reads `status`: over the last minute or, until somebody has looked for a
+    minute, since the previous look. None when it cannot be told."""
+    use = uses.get(holder_key(holder)) or {}
+    cores = use.get('cores')
+    if cores is None and not use.get('container'):
+        pct = (holder.get('vitals') or {}).get('tree_cpu_pct')
+        cores = None if pct is None else pct / 100
+    return None if cores is None else round(cores, 2)
+
+
+def head_wait(state, slots_block, holders, others, readings, now, fair):
+    """What holds the first waiter of a queue now (LR22): {'pid', 'label', 'reason', 'text'}. The rules are those of its own
+    poll (`wait_for_turn`), in the same order and with their own words, which give the measured value and its limit;
+    `slots_block(weight)` says whether there is room for it. None without a queue; `reason` None when nothing holds it now."""
+    if not state['queue']:
+        return None
+    spec = state['spec']
+    item = min(state['queue'], key=lambda item: paused_cwd(item['info'].get('cwd')))    # as in `reserved_cpu_head_fits`
+    info = item['info']
+    weight = int(info.get('weight') or 1)
+    block = None
+    if spec['name'] == SHORT_POOL:
+        block = short_lane_block(spec['dir'], spec['n'], ticket_of(info, item['ts'], weight, SHORT_POOL), fair, now)
+    block = block or slots_block(weight) or resource_block(
+        spec, weight, holders, others, now=now, cwd=info.get('cwd') or os.getcwd(),
+        io_gated=info.get('io_gated', spec['name'] != LIGHT_POOL), **readings)
+    if block is None and info.get('need') is not None:
+        block = need_block(info['need'], memory_settings())
+    if block is None and info.get('reason') == 'passable':      # only its own poll knows it (`defer_full_pool`)
+        block = {'reason': 'passable', 'text': 'llenaría todos los huecos y deja pasar a uno de detrás que puede arrancar'}
+    return {'pid': item['pid'], 'label': info.get('label') or '', 'reason': block['reason'] if block else None,
+            'text': block['text'] if block else 'nada lo frena ahora: entra en su próxima mirada'}
+
+
 def collect_status():
     fair = fairness_settings()
     specs = all_specs()
@@ -4329,6 +4496,8 @@ def collect_status():
                if e['held'] and e['holder'] and not secondary_slot(e)]
     if running:
         job_vitals(running, now)
+    uses = jobs_use(running)
+    quiet = quiet_keys(uses)
     yield_config = watch_setting('yield')
     for holder in running:
         asked = holder.get('yield_requested_ts')
@@ -4338,17 +4507,32 @@ def collect_status():
     for state in states:
         spec = state['spec']
         slots = state['slots']
-        held_count = sum(1 for s in slots if s['held'])
         mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
-        free_effective = max(0, spec['n'] - held_count - slots_taken(mine))
+        held = [s['slot'] for s in slots if s['held']]
+        busy = busy_slots(spec['dir'], held, quiet if places_of(spec) > spec['n'] else ())
+        free = free_weight(spec['n'], spec, held, busy, slots_taken(mine))
+        free_effective = max(0, free)
+        for entry in slots:
+            if entry['holder'] and not secondary_slot(entry):
+                entry['holder'].update(cores=shown_cores(entry['holder'], uses), counts=entry['slot'] in busy)
         queue = state['queue']
         gated = spec['name'] != LIGHT_POOL
+        holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
+
+        def slots_block(weight):
+            if weight <= free:
+                return None
+            text = f'sin hueco libre: los que cuentan ocupan {len(busy) + slots_taken(mine)} de {spec["n"]} y necesita {weight}'
+            if places_of(spec) > spec['n']:
+                text += f' (sitios ocupados: {len(held)} de {places_of(spec)})'
+            return {'reason': 'slots', 'text': text}
+        head = head_wait(state, slots_block, holders, others, {'mem': mem.get('MemAvailable'), 'settings': ios,
+                                                               'pressure': pressure, 'io': io}, now, fair)
         if queue:
             block = {'reason': 'queue', 'text': f'{queue_text(len(queue))}: un trabajo nuevo se pone a la cola'}
         elif free_effective < 1:
             block = {'reason': 'slots', 'text': 'no queda ningún hueco libre'}
         else:
-            holders, others = admission_inputs(spec['name'], by_pool, unwrapped, mine)
             block = resource_block(spec, 1, holders, others, mem.get('MemAvailable'), now, cwd, gated, ios,
                                    pressure=pressure, io=io, disks=disks)
         pressure_now = pressure_block(pressure) if spec['name'] == CPU_POOL else None   # also behind a queue
@@ -4361,11 +4545,13 @@ def collect_status():
         pools[spec['name']] = {
             'dir': spec['dir'],
             'slot_count': spec['n'],
+            'extra_slots': places_of(spec) - spec['n'],
             'first_slot': spec['offset'],
             'slots': slots,
             'stale': state['stale'],
             'jobs': [e['holder'] for e in slots if e['held'] and e['holder'] and not secondary_slot(e)],
             'queue': queue_in_turn_order(queue, spec['name'], fair),
+            'head': head,
             'free_effective': free_effective,
             'min_avail_gib': spec['threshold'],
             'settle_s': spec['settle'],
@@ -4378,8 +4564,8 @@ def collect_status():
     swap_used = mem['SwapTotal'] - mem['SwapFree'] if 'SwapTotal' in mem and 'SwapFree' in mem else None
     cpu = pools[CPU_POOL]
     # The top-level keys describe the cpu pool, as before the light pool existed; `light` describes the other one.
-    return dict({key: cpu[key] for key in ('dir', 'slot_count', 'slots', 'stale', 'jobs', 'queue', 'free_effective',
-                                           'min_avail_gib', 'settle_s', 'admission')},
+    return dict({key: cpu[key] for key in ('dir', 'slot_count', 'extra_slots', 'slots', 'stale', 'jobs', 'queue', 'head',
+                                           'free_effective', 'min_avail_gib', 'settle_s', 'admission')},
                 hostname=socket.gethostname(),
                 **{'yield': yield_config},
                 fairness={'pass_after_min': fair.pass_after_min, 'reserve_after_min': fair.reserve_after_min,
@@ -4423,6 +4609,8 @@ def holder_text(entry):
     if info.get('demoted_from'):
         parts.append(f'(ocupaba los {info["demoted_from"]} huecos y dejó los demás a la cola hace '
                      f'{age_text(info.get("demoted_at"))}: demoted)')
+    if info.get('counts') is False:
+        parts.append(f'(no cuenta: casi no usa el procesador, {info.get("cores") or 0:g} hilos)')
     if info.get('no_demote'):
         parts.append('(hold de todos los huecos: no se puede reducir, no-demote)')
     text = ' '.join(parts)
@@ -4559,8 +4747,21 @@ def queue_line(entry, numbered=True):
     return text
 
 
-def print_pool(pool, title):
+def counting_line(pool, unwrapped):
+    """The running jobs that fill a pool and the threads each one uses, `?` when it cannot be told (LR22)."""
+    found = [entry['holder'] or {} for entry in pool['slots'] if entry['held'] and not secondary_slot(entry)]
+    parts = []
+    for info in [info for info in found if info.get('counts', True)] + unwrapped:
+        cores = info.get('cores')
+        name = f' «{info["label"]}»' if info.get('label') else ' sin envolver' if info in unwrapped else ''
+        parts.append(f'pid {info.get("pid") or "?"}{name}: {"?" if cores is None else format(cores, "g")} hilos')
+    return f'  Cuentan: {"; ".join(parts)}'
+
+
+def print_pool(pool, title, unwrapped=()):
     for entry in pool['slots']:
+        if not entry['held'] and entry['slot'] >= pool['slot_count']:
+            continue            # a place beyond the count: it opens only while a running job is quiet
         if entry['held'] and secondary_slot(entry):
             info = entry['holder']
             shown = info.get('shown_slots') or info['slots']
@@ -4578,8 +4779,12 @@ def print_pool(pool, title):
               'y en compilar y tests quien lleva rato esperando adelanta al que no puede arrancar):')
         for entry in pool['queue']:
             print(f'  {queue_line(entry)}')
+        print(f'  El primero espera por: {pool["head"]["text"]}.')
     else:
         print(f'Cola de espera{title}: vacía')
+    if pool['free_effective'] < 1:
+        mine = [item for item in counted_unwrapped(unwrapped) if item['pool'] == pool['slots'][0]['pool']]
+        print(counting_line(pool, mine))
 
 
 def cpu_text(cpu):
@@ -4641,11 +4846,13 @@ def print_status(status):
     light = status.get('light')
     print(f'Huecos: {status["slot_count"]} ({status["dir"]}), libres de verdad: {status["free_effective"]}'
           + (f' — para {POOL_TITLES[CPU_POOL]}' if light else ''))
-    print_pool(status, '')
+    if status['extra_slots']:
+        print(f'  y {status["extra_slots"]} sitios más: un trabajo que casi no usa el procesador no cuenta')
+    print_pool(status, '', status['unwrapped'])
     if light:
         print(f'Huecos del resto: {light["slot_count"]}, libres de verdad: {light["free_effective"]} — para '
               f'{POOL_TITLES[LIGHT_POOL]}; no esperan a la cola de compilar y tests')
-        print_pool(light, ' del resto')
+        print_pool(light, ' del resto', status['unwrapped'])
     short = status.get('short')
     if short:
         fair = status.get('fairness') or {}
@@ -5320,15 +5527,15 @@ def short_lane_block(directory, n, me, fair, now):
     return None
 
 
-def admission_context(spec, directory, n, held, unwrapped, need_settings):
+def admission_context(spec, directory, n, held, unwrapped, need_settings, quiet=()):
     """`can_start(ticket)` for the queue policy (lib/heavy_job_policy.py): could that waiter start right now? Its weight
-    against the slots free now (`held`: the slots others hold; unwrapped jobs count), `resource_block` with its weight (the
-    memory admission, the memory pressure of the cpu pool, the I/O pressure and the free disk of the waiter's own working
-    directory: a waiter on another filesystem can pass one held by a full disk) and its declared need. Read once per poll;
-    each weight, need and directory answered once. The I/O rule counts for every waiter of the cpu and short pools; the
+    against the slots free now (`held`: the slots others hold, where a `quiet` job does not count; unwrapped jobs count),
+    `resource_block` with its weight (the memory admission, the memory pressure of the cpu pool, the I/O pressure and the
+    free disk of the waiter's own working directory: a waiter on another filesystem can pass one held by a full disk) and
+    its declared need. Read once per poll; each weight, need and directory answered once. The I/O rule counts for every waiter of the cpu and short pools; the
     rest group never passes anybody (design D3), so its install-only gate is not asked here."""
     mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
-    free = n - len(held) - slots_taken(mine)
+    free = free_weight(n, spec, held, busy_slots(directory, held, quiet), slots_taken(mine))
     holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped, mine)
     mem = read_meminfo().get('MemAvailable')
     pressure = pressure_reading() if spec['name'] != LIGHT_POOL else None
@@ -5359,7 +5566,9 @@ def lazy_admission(spec, directory, n, need_settings, scan=None):
     def can_start(t):
         if not context:
             scanned = counted_unwrapped(mark_covered((scan or scan_unwrapped)())) if scan_enabled() else []
-            context.append(admission_context(spec, directory, n, held_slots(directory, n), scanned, need_settings))
+            quiet = quiet_jobs(spec, directory)
+            held = held_slots(directory, places_of(spec))
+            context.append(admission_context(spec, directory, n, held, scanned, need_settings, quiet))
         return context[0](t)
     return can_start
 
@@ -5443,9 +5652,11 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
         if fresh['n'] != n and fresh['n'] > 0:
             print(f'heavy-job: los huecos{which} han pasado de {n} a {fresh["n"]}.', file=sys.stderr)
             n, weight, announced = fresh['n'], min(asked, fresh['n']), None
-            spec.update(n=n, offset=fresh['offset'])     # in place: the caller numbers its slots with this same spec
             _WAITING.update(weight=weight)
             update_ticket(ticket, weight=weight)
+        if fresh['n'] > 0:
+            # in place: the caller numbers its slots with this same spec
+            spec.update(n=n, places=places_of(fresh), offset=fresh['offset'])
         need = f', necesito {weight}' if weight > 1 else ''
         ios = io_settings()
         request = take_priority_request(os.getpid()) if ticket is not None else None
@@ -5456,7 +5667,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
             announced = None
         ahead, behind = turn_split(directory, ticket)
         block = {'reason': 'slots', 'wait': None, 'text': f'sin hueco libre ({n} huecos{which}{need})'}
-        fds, slots, held, unwrapped = [], [], [], []
+        fds, slots, held, busy, unwrapped = [], [], [], [], []
         io_now = _UNREAD            # this poll's I/O reading, once taken (None: no reading)
         now = time.time()
         poll_started = scan_started = time.monotonic()
@@ -5480,7 +5691,8 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
             block = {'reason': 'queue', 'wait': None,
                      'text': f'{queue_text(len(ahead))} antes que este trabajo (primero: {queue_line(queue_entry(ahead[0]), numbered=False)})'}
         else:
-            fds, slots, held = probe_slots(directory, n, weight)
+            quiet = quiet_jobs(spec, directory, look=not no_wait)
+            fds, slots, held, busy = probe_budget(spec, directory, n, weight, quiet)
         if fds and scan_enabled():
             # The /proc walk is slow: do not hold the slots meanwhile, or other waiters would see them taken
             # by a holder without json. Probe again afterwards, which is quick.
@@ -5488,10 +5700,10 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                 os.close(handle)
             shown, scan_started = shared_scan(scan_age)
             unwrapped = counted_unwrapped(mark_covered(shown))
-            fds, slots, held = probe_slots(directory, n, weight)
+            fds, slots, held, busy = probe_budget(spec, directory, n, weight, quiet)
         if fds:
             mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
-            if n - len(held) - slots_taken(mine) < weight:
+            if n - len(busy) - slots_taken(mine) < weight:
                 block['text'] = f'sin hueco libre ({n} huecos{which}{need}; los trabajos sin envolver también ocupan)'
             else:
                 holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
@@ -5527,7 +5739,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                     block = block or short_of_need
                 if block is None and passes and n >= 2 and weight >= n and behind:
                     # a full-pool job does not enter over a long-waiting backlog that can start (design D3)
-                    can_start = admission_context(spec, directory, n, held, unwrapped, mem_settings)
+                    can_start = admission_context(spec, directory, n, held, unwrapped, mem_settings, quiet)
                     if policy.defer_full_pool(me, policy_tickets(behind, spec['name']), now, fair, can_start, n,
                                               policy_tickets(ahead, spec['name'])):
                         block = {'reason': 'passable', 'wait': None,
@@ -6058,13 +6270,14 @@ def repo_key(cwd, cache=None):
 
 def yield_due(state, mine, config, now, track, cache=None):
     """True when the runner of a resumable job should ask it to yield now: the job's repository has held every slot
-    of its pool for `yield.streak_max_min` and a job of another repository waits. `track` keeps the streak between
+    its pool counts for `yield.streak_max_min` and a job of another repository waits. `track` keeps the streak between
     polls ({'since', 'lost'}). The streak starts at the earliest start of the jobs that hold the slots when it is first
     seen and survives a gap of YIELD_GAP_S in which the repository did not hold them all."""
     slots = state.get('slots') or []
     held = [e for e in slots if e.get('held')]
     holders = [e['holder'] for e in held if e.get('holder')]
-    ours = bool(slots) and len(held) == len(slots) and len(holders) == len(held) and \
+    count = (state.get('spec') or {}).get('n') or len(slots)
+    ours = bool(slots) and len(held) >= count and len(holders) == len(held) and \
         {repo_key(h.get('cwd'), cache) for h in holders} == {mine}
     if ours:
         track['lost'] = None
@@ -7230,8 +7443,8 @@ def report_simulation(trace, fair):
         guess = not item['short'] and limit > 0 and item['run'] < SHORT_GUESS_SHARE * limit and \
             item['weight'] == 1 and item['kind'] not in policy.SHORT_EXCLUDED_KINDS
         items.append(dict(item, short=item['short'] or guess, pool=CPU_POOL))
-    old = policy.non_ml_median_wait(policy.simulate(items, 'old', fair, slot_count())) if items else None
-    new = policy.non_ml_median_wait(policy.simulate(items, 'new', fair, slot_count())) if items else None
+    old = policy.non_ml_median_wait(policy.simulate(items, 'old', fair, slot_budget())) if items else None
+    new = policy.non_ml_median_wait(policy.simulate(items, 'new', fair, slot_budget())) if items else None
     return {'records': len(items), 'old_median_min': report_minutes(old), 'new_median_min': report_minutes(new),
             'ratio': round(new / old, 3) if old and new is not None else None,
             'limits': ['no se simulan la memoria ni la presión: solo si el peso cabe en los huecos libres',
