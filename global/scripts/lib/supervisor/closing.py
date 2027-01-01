@@ -177,7 +177,12 @@ def cmd_wait_closer(args):
             return 5
         if not providers.pause_of(project.get('checkout')) and not providers.fallback_of(project=project.get('checkout')):
             try:
-                lines = cloud.announce_once(project['key'], 'closer', closer_pending(project, owner), CLOSER_REANNOUNCE_S)
+                found = closer_pending(project, owner)
+                with lock_mod.Store() as store:
+                    now = store.read(project['key'])
+                if not now or not enabled(now, CLOSER):     # turned off while it looked: the list would name this very session
+                    continue
+                lines = cloud.announce_once(project['key'], 'closer', found, CLOSER_REANNOUNCE_S)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
                 lines = []

@@ -30,7 +30,7 @@ SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
 SUBCOMMANDS = ('coordinate', 'handoff', 'project', 'brief', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'unshown', 'waits', 'queue-exit',
                'slot-decision', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'closer',
-               'reports-session', 'role', 'steps', 'review', 'mode', 'list', 'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'revive', 'report',
+               'reports-session', 'role', 'steps', 'review', 'limits-check', 'mode', 'list', 'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'revive', 'report',
                'wake-next', 'hook', 'self-test')
 EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',
            'git', 'span',
@@ -1173,7 +1173,8 @@ class MachineRoleStandbyTest(TitlesBase):
                 fh.write(f'#!/bin/sh\necho "$@" >> {log}\nexit 0\n')
             os.chmod(path, 0o755)
             self.env['SUPERVISOR_' + name.upper()] = path
-        self.env.update(MACHINE_ROLE_HOST='this-host', SUPERVISOR_WATCHDOG_CLOUD='0')
+        # its own table of processes: the old ones of the real machine are told to its owner (`bounded/owner.py`)
+        self.env.update(MACHINE_ROLE_HOST='this-host', SUPERVISOR_WATCHDOG_CLOUD='0', SUPERVISOR_PROC_ROOT=self.mkdir('proc'))
 
     def role(self, value):
         with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:

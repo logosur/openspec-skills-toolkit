@@ -13,12 +13,15 @@ module measures helps that review and never stands for it.
   the grace (`REVIEWLATE`), so that it writes to that session.
 
 One file per session keeps what was reviewed. See the change `detect-stalled-child-agents`."""
+import contextlib
 import fcntl
+import io
 import json
 import os
 import re
 import sys
 import time
+import traceback
 from collections import Counter
 
 from . import settings, stalls, transcripts, util, waits
@@ -27,11 +30,13 @@ POLL_S = 60
 SAMPLE_GAP_S = 600              # two looks that saw the same test further apart than this say nothing about the middle
 ARMED_S = 120                   # how long the mark of a watcher that is starting counts
 KEEP_S = 48 * 3600
+LOOKS_FAILED = 30                # looks in a row that may fail before the watcher of a session ends
 LOCK_WAIT_S = 2
 LOOP_SAME, LOOP_ERRORS = 4, 3
 QUIET_S = 5 * 60
 WAKE = 42           # its own code: a plain 2 is also what an argument or project error gives, and would wake in a loop
 LOOP_LOOK_S = 5 * 60
+EXITS = ('park', 'replaced', 'not-needed')
 VERDICTS = ('correcto', 'bucle', 'zombi', 'atascada')
 JOB_KINDS = ('test', 'tests', 'e2e', 'gate', 'build', 'app-build')
 READERS = ('grep', 'rg', 'cat', 'tail', 'head', 'less', 'sed', 'awk', 'find', 'git', 'ls', 'echo', 'timeout', 'sleep')
@@ -353,7 +358,8 @@ def kept_still(cwd):
     """A paused project or a fallback episode: nothing is asked of any session."""
     from . import projects, providers
     try:
-        checkout = projects.resolve(cwd).get('checkout')
+        with contextlib.redirect_stderr(io.StringIO()):
+            checkout = projects.resolve(cwd).get('checkout')
     except SystemExit:                      # not a git repository nor a workspace: the folder itself
         checkout = os.path.realpath(cwd)
     return bool(providers.pause_of(checkout) or providers.fallback_of(project=checkout))
@@ -366,19 +372,51 @@ def supervises(session):
 
 
 def sweep(now):
-    """Drop the files of sessions that have had no background work for two days."""
+    """Drop the files of sessions that have had no background work for two days. A folder keeps its own order, and the
+    ledger of a project lasts what its entries do: never less than an open case."""
+    from .bounded import first, goals, total
     folder = os.path.join(util.home(), 'reviews')
     for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if now - util.file_mtime(path) > KEEP_S:
+        path, quiet = os.path.join(folder, name), now - util.file_mtime(os.path.join(folder, name))
+        if quiet <= KEEP_S or os.path.isdir(path) or name.startswith((total.USED, first.NAME)) or name.startswith('goals-') and (
+                quiet <= goals.DURATIONS_S or goals.has_case(util.read_json(path, {}))):
+            continue
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
+
+
+def bounded(name, default, *args):
+    """What the limits of background work say (`bounded/engine.py`). While they are only recorded, a failure of theirs is
+    written down and takes nothing away from this review."""
+    from .bounded import engine, share
+    if share.speaks():
+        return getattr(engine, name)(*args)
+    try:
+        return getattr(engine, name)(*args)
+    except (Exception, SystemExit):
+        util.hook_log('hook-errors.log', f'bounded-{name}\n' + traceback.format_exc().rstrip())
+        return default
+
+
+def speaks():
+    from .bounded import share
+    return share.speaks()
 
 
 def due_now(session, cwd, renew, now=None, machine=None):
     """(tasks, notice text of the due ones to tell now or ''). With `renew` a review is told once and again only after
-    another `task_review_min` minutes without a record; without it every due one is told."""
+    another `task_review_min` minutes without a record; without it every due one is told. While the limits are only
+    recorded, the account that they ask for goes beside this review and takes nothing out of it (R16)."""
     now = time.time() if now is None else now
     machine = machine or stalls.Machine()
+    mine, long, _ = bounded('due_now', ([], '', False), session, cwd, renew, now, machine)
+    if speaks():
+        return mine, long
+    tasks, text = review_due(session, cwd, renew, now, machine)
+    return tasks if tasks or not mine else mine, '\n\n'.join(filter(None, [text, long]))
+
+
+def review_due(session, cwd, renew, now, machine):
     with State(session) as state:
         tasks = look(session, cwd, state, now, machine)
         due = [t for t in tasks or [] if t['rec'].get('due')]
@@ -402,20 +440,31 @@ def watch(session, cwd, interval=POLL_S):
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return ''
-        sweep(time.time())
-        empty = 0
+        try:
+            sweep(time.time())
+        except Exception:                       # the look does not depend on it
+            util.hook_log('hook-errors.log', 'sweep\n' + traceback.format_exc().rstrip())
+        empty = failed = 0
         while empty < 2:
             if kept_still(cwd):
                 return ''
             try:
                 tasks, text = due_now(session, cwd, True)
+                failed = 0
             except TimeoutError:
+                tasks, text = True, ''
+            except Exception:                   # the watcher of its supervisor tells of a look that fails (R13)
+                failed += 1
+                if failed >= LOOKS_FAILED:
+                    raise
+                util.hook_log('hook-errors.log', 'watch\n' + traceback.format_exc().rstrip())
                 tasks, text = True, ''
             if text:
                 return text
             if tasks is None:
                 return ''
-            empty = 0 if tasks else empty + 1       # a task launched this second may not show yet
+            # a task launched this second may not show yet
+            empty = 0 if tasks or os.path.exists(base_path(session) + '.case') else empty + 1
             time.sleep(interval)
     return ''
 
@@ -440,18 +489,25 @@ def gate(payload, now=None):
     now = time.time() if now is None else now
     session, cwd = str(payload.get('session_id') or ''), payload.get('cwd') or os.getcwd()
     flying = [t for t in payload.get('background_tasks') or [] if isinstance(t, dict) and t.get('status') == 'running']
-    if limit_s() <= 0 or not flying or not session or payload.get('agent_id') or kept_still(cwd):
+    if limit_s() <= 0 or not session or payload.get('agent_id') \
+            or not (flying or os.path.exists(base_path(session) + '.case')) or kept_still(cwd):
         return ''
     machine = stalls.Machine(ask=dict)      # the machine queue is a slow process: a turn does not wait for it
+    mine, long, owing = bounded('gate', ([], '', False), session, cwd, now, machine)
+    if long and (speaks() or not flying):
+        return 'Antes de terminar el turno. ' + long
+    if not flying:
+        return ''
     with State(session) as state:
-        tasks = look(session, cwd, state, now, machine) or []
-        due = [t for t in tasks if t['rec'].get('due')]
+        tasks = (mine if speaks() else look(session, cwd, state, now, machine)) or []
+        due = [] if speaks() else [t for t in tasks if t['rec'].get('due')]
         held = [t for t in due if (t['rec'].get('held') or 0) < settings.WAITS_STOP_BLOCKS_MAX]
         for t in held:
             t['rec'].update(held=(t['rec'].get('held') or 0) + 1, told=now)
-        if held:
-            return 'Antes de terminar el turno. ' + notice(session, due, now, machine)
-        if due or not tasks or armed(session, now) or supervises(session):
+        if held or long:
+            return 'Antes de terminar el turno. ' + '\n\n'.join(filter(None, [
+                notice(session, due, now, machine) if held else '', long]))
+        if due or owing and speaks() or not tasks or armed(session, now) or supervises(session):
             return ''
         if (state.get('unarmed') or 0) >= settings.WAITS_STOP_BLOCKS_MAX:
             return ''
@@ -463,37 +519,74 @@ def gate(payload, now=None):
 
 # ---------------------------------------------------------------- the supervisor's watcher
 
-def poll(project, owner_id, rows, now=None, snap=None, ask=None):
-    """One round of the supervisor's watcher: `TASKREVIEW` for its own tasks that are due, and `REVIEWLATE` once for the
-    tasks another session left without review for `task_review_grace_min` more minutes."""
+def poll(project, owner_id, rows, now=None, snap=None, ask=None, known=()):
+    """One round of the supervisor's watcher: `TASKREVIEW` for its own tasks that are due, `REVIEWLATE` once for the tasks
+    another session left without review for `task_review_grace_min` more minutes, and `TASKOVERDUE` for what the limits of
+    background work say of them. A session that cannot be looked at twice running is told too (R13). `known` are the sessions
+    of the project that are not watched: nothing is said of them either."""
     if limit_s() <= 0:
         return []
+    from .bounded import engine, overdue, share
     now = time.time() if now is None else now
-    lines, machine = [], stalls.Machine(snap, ask)
-    for row in rows:
-        if not row.get('live') or not row.get('cli') or machine.cli_pids.get(row['cli']) is None:
-            continue
-        try:
-            if row['id'] == owner_id:
-                text = due_now(row['cli'], row.get('cwd'), True, now, machine)[1]
-                if text:
-                    lines.append('TASKREVIEW ' + ' '.join(text.split('\n')))
+    lines, machine, queues = [], stalls.Machine(snap, ask), {'pools': {}, 'lines': {}}
+    with engine.State('polls', ('sessions', 'queues'), now, machine.snap.boot) as polls:
+        queues['pools'] = polls['queues']
+        for row in rows:
+            session = row.get('cli')
+            alive = row.get('live') and session in machine.cli_pids
+            if not session:
                 continue
-            with State(row['cli']) as state:
-                tasks = look(row['cli'], row.get('cwd'), state, now, machine) or []
-                late = [t for t in tasks if t['rec'].get('due') and not t['rec'].get('late')
-                        and now - t['rec']['due'] >= settings.TASK_REVIEW_GRACE_MIN * 60]
-                if not late or waits.driven_by_developer(row, now):
+            try:
+                if kept_still(row.get('cwd')):
                     continue
-                for t in late:
-                    t['rec']['late'] = now
-                since = clock(min(t['rec']['due'] for t in late))
-                lines.append(f'REVIEWLATE {row["id"]} no ha revisado {len(late)} tarea(s) suya(s) que vencieron a las {since}: '
-                             + ' '.join(measure(t, now, machine) for t in late)
-                             + ' Escribe a esa sesión, no a su ayudante, para que las revise y lo registre.')
-        except TimeoutError:
-            continue
-    return lines
+                if not alive:
+                    lines.append(engine.lines_for(row, now, machine, queues)[0])
+                elif row['id'] == owner_id:
+                    text = due_now(session, row.get('cwd'), True, now, machine)[1]
+                    lines.append('TASKREVIEW ' + ' '.join(text.split('\n')) if text else '')
+                else:
+                    try:
+                        lines.append(engine.lines_for(row, now, machine, queues)[0])
+                    finally:
+                        if not speaks():
+                            lines.append(late(row, now, machine))
+                polls['sessions'].pop(session, None)
+            except (Exception, SystemExit) as error:
+                seen = polls['sessions'].setdefault(session, {})
+                lines.append(overdue.failed(seen, row['id'], f'{type(error).__name__}: {error}', now))
+                if lines[-1]:
+                    share.blind(session, type(error).__name__, now)
+        try:
+            listed = {row.get('cli') for row in rows} | set(known)
+            lines += engine.left_behind(project.get('key'), listed, now, machine, kept_still)
+            polls['sessions'].pop('left', None)
+        except (Exception, SystemExit) as error:
+            lines.append(overdue.failed(polls['sessions'].setdefault('left', {}), 'sesiones cerradas',
+                                        f'{type(error).__name__}: {error}', now))
+    return list(filter(None, lines)) + [engine.queue_line(pool, told) for pool, told in queues['lines'].items()]
+
+
+def late(row, now, machine):
+    """The `REVIEWLATE` line of one session in this poll, or ''. It names also what the limits tell about (R16)."""
+    with State(row['cli']) as state:
+        tasks = look(row['cli'], row.get('cwd'), state, now, machine) or []
+        found = [t for t in tasks if t['rec'].get('due') and not t['rec'].get('late')
+                 and now - t['rec']['due'] >= settings.TASK_REVIEW_GRACE_MIN * 60]
+        if not found or waits.driven_by_developer(row, now):
+            return ''
+        for t in found:
+            t['rec']['late'] = now
+        since = clock(min(t['rec']['due'] for t in found))
+        return (f'REVIEWLATE {row["id"]} no ha revisado {len(found)} tarea(s) suya(s) que vencieron a las {since}: '
+                + ' '.join(measure(t, now, machine) for t in found)
+                + ' Escribe a esa sesión, no a su ayudante, para que las revise y lo registre.')
+
+
+def held_for_supervisor(cwd, now=None):
+    """What holds the end of the supervisor's turn: the told work that is still open after looking again (R9c)."""
+    if limit_s() <= 0:
+        return ''
+    return bounded('held', '', cwd, time.time() if now is None else now, kept_still)
 
 
 def covers(session, agent, now):
@@ -502,7 +595,8 @@ def covers(session, agent, now):
         return False
     data = util.read_json(base_path(session) + '.json', {})
     rec = ((data.get('tasks') if isinstance(data, dict) else None) or {}).get(re.sub(r'^agent-', '', agent)) or {}
-    return any(now - (rec.get(k) or 0) < limit_s() for k in ('told', 'reviewed'))
+    return any(now - (rec.get(k) or 0) < limit_s() for k in ('told', 'reviewed')) \
+        or bounded('covers', False, session, re.sub(r'^agent-', '', agent), now, limit_s())
 
 
 # ---------------------------------------------------------------- the record
@@ -532,6 +626,12 @@ def refusal(args, rec):
     return ''
 
 
+def answered(seen):
+    """Say what became of an answer: (exit code, text, its task)."""
+    print(f'review: {seen[1]}', file=sys.stderr if seen[0] else sys.stdout)
+    return seen[0]
+
+
 def cmd_review(args):
     if args.hook:
         return run_hook(args.hook)
@@ -545,7 +645,12 @@ def cmd_review(args):
         text = watch(session, cwd)
         print(text or 'review: no queda ninguna tarea que vigilar, o ya hay otro vigilante')
         return 0
+    from .bounded import engine, share
     now, machine = time.time(), stalls.Machine()
+    if speaks():
+        if not args.task:
+            return engine.listing(session, cwd, now, machine, args.json)
+        return answered(engine.record(args, session, cwd, now, machine))
     with State(session) as state:
         tasks = look(session, cwd, state, now, machine) or []
         if not args.task:
@@ -558,8 +663,15 @@ def cmd_review(args):
                 word = 'DUE' if t['rec'].get('due') else 'TEST' if t['testing'] else 'OK'
                 print(f'{word} {measure(t, now, machine)}')
             print(f'review: {len(tasks)} tarea(s) en segundo plano')
+            if share.recorded_words():
+                print(share.recorded_words())
             return 0
         task = next((t for t in tasks if t['id'] == args.task or t['id'] == re.sub(r'^agent-', '', args.task)), None)
+        long = args.exit or args.decide or args.expect_min
+        if task is None or long:
+            seen = bounded('record', (1, '', None), args, session, cwd, now, machine)
+            if seen[0] != 1 or long and seen[1]:
+                return answered(seen)
         if task is None:
             print(f'review: {args.task} no es una tarea viva de esta sesión; si ha terminado, no hay nada que registrar',
                   file=sys.stderr)
@@ -569,6 +681,9 @@ def cmd_review(args):
         if why:
             print(f'review: no se registra, {why}', file=sys.stderr)
             return 2
+        seen = bounded('record', (0, '', None), args, session, cwd, now, machine)
+        if seen[0] == 2:
+            return answered(seen)
         entry = {'at': now, 'doing': util.clip(args.doing, 400), 'as_ordered': args.as_ordered, 'verdict': args.verdict,
                  'did': util.clip(args.did, 400)}
         rec['records'] = (rec.get('records') or [])[-9:] + [entry]

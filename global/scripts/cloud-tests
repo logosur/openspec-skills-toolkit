@@ -237,6 +237,7 @@ LAUNCH_BACKOFF_S = 600  # after a failed launch, no new launch is tried for this
 QUEUE_MAX_S = 3 * 3600  # a run still queued after this long expires (the runner never became free)
 DEFAULT_STALE_DEADLINE_H = 3  # config `stale_deadline_h`: a sent run found this long past its deadline expires instead of going out again
 PREFLIGHT_TIMEOUT_S = 20 * 60
+PREFLIGHT_MAX_WAIT_S = 10 * 60      # for its place: a check that found no room has not failed
 PUMP_MAX_S = 8 * 3600
 RETRYABLE_EXITS = (96, 97, 98)  # 96: built but the files did not arrive; 97, 98: the cloud could not run it or its result was unreadable. Never reused
 HEAVY_JOB_BIN = os.environ.get('HEAVY_JOB_BIN', os.path.expanduser('~/.claude/scripts/heavy-job'))
@@ -2615,24 +2616,37 @@ def run_preflight(proj, recipe, name, suite, tree, skip):
         print(f'PREFLIGHT_SKIPPED {name} (heavy-job is not installed)')
         return
     for cmd in cmds:
-        argv = [HEAVY_JOB_BIN, 'run', '--kind', 'typecheck', '--label', f'cloud-tests preflight {name}', '--',
-                'bash', '-c', cmd]
-        proc = subprocess.Popen(argv, cwd=proj.top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                start_new_session=True)
+        run_preflight_command(proj, name, cmd)
+
+
+def preflight_argv(name, cmd):
+    """The command that asks heavy-job for a check of the recipe. It runs in a subshell and its own 75 comes out as 1, so 75
+    only ever means that heavy-job had no room and the check did not start."""
+    script = f"(\n{cmd}\n)\ncode=$?\n[ $code -ne 75 ] || {{ echo '(it ended with 75)'; code=1; }}\nexit $code"
+    return [HEAVY_JOB_BIN, 'run', '--kind', 'typecheck', '--label', f'cloud-tests preflight {name}',
+            '--max-wait', str(PREFLIGHT_MAX_WAIT_S), '--', 'bash', '-c', script]
+
+
+def run_preflight_command(proj, name, cmd):
+    """One check of the recipe. Without room here it is skipped; one that ran and failed ends the request."""
+    proc = subprocess.Popen(preflight_argv(name, cmd), cwd=proj.top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    try:
+        out = proc.communicate(timeout=PREFLIGHT_TIMEOUT_S)[0]
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
         try:
-            out = proc.communicate(timeout=PREFLIGHT_TIMEOUT_S)[0]
-            code = proc.returncode
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
-            out = (proc.communicate()[0] or '') + f'\n(preflight timed out after {PREFLIGHT_TIMEOUT_S // 60} min)'
-            code = 124
-        if code != 0:
-            print(f'PREFLIGHT_FAILED {name} exit={code} command={cmd}')
-            print('\n'.join((out or '').rstrip().splitlines()[-40:]))
-            sys.exit(6)
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        out = (proc.communicate()[0] or '') + f'\n(preflight timed out after {PREFLIGHT_TIMEOUT_S // 60} min)'
+        code = 124
+    if code == 75:
+        print(f'PREFLIGHT_SKIPPED {name} (no room here in {PREFLIGHT_MAX_WAIT_S // 60} min) command={cmd}')
+    elif code != 0:
+        print(f'PREFLIGHT_FAILED {name} exit={code} command={cmd}')
+        print('\n'.join((out or '').rstrip().splitlines()[-40:]))
+        sys.exit(6)
 
 
 def pump_launcher():

@@ -615,6 +615,30 @@ CLOUD_WORDS = {'RUNNER': 'trabajando', 'WORKING': 'trabajando', 'RECENT': 'con a
                'HUNG': 'sin dar señales', 'WAITING': 'esperando una respuesta', 'CHECK': 'parada', 'HOLD': 'parada'}
 
 
+def _justified(owner, now):
+    """Long work that goes on until an hour that somebody gave, with the reason (`bounded/owner.py`)."""
+    from .bounded import owner as bounded
+    return [{'title': report_render.clip(report_render.plain(w['title']), 90), 'until': time.strftime('%H:%M', time.localtime(w['until'])),
+             'reason': report_render.clip(report_render.plain(w['reason']), 160),
+             **({'order': report_render.clip(report_render.plain(w['order']['text']), 300),
+                 'ordered': time.strftime('%H:%M', time.localtime(w['order']['at']))} if w['order'] else {})}
+            for w in bounded.justified(owner['key'], now)]
+
+
+def _unstopped(owner, now):
+    """Work past all its time, or that nobody decided, and that goes on after the owner was told."""
+    from .bounded import owner as bounded
+    return [{'title': report_render.clip(report_render.plain(w['title']), 90), 'at': time.strftime('%H:%M', time.localtime(w['at']))}
+            for w in bounded.unstopped(owner['key'], now)]
+
+
+def _cut(owner, now):
+    """Work that was cut with a session that is not there any more."""
+    from .bounded import owner as bounded
+    return [{'title': report_render.clip(report_render.plain(w['title']), 90), 'at': time.strftime('%H:%M', time.localtime(w['at']))}
+            for w in bounded.cut(owner['key'], now)]
+
+
 def _resting_runner(row):
     """A cloud-tests runner with no run sent to it and no turn running: nothing of the queue, so not listed."""
     return row.get('verdict') == 'RUNNER' and not (row.get('busy') or row.get('worker') == 'running'
@@ -760,6 +784,15 @@ def collect(owner, due, now, cloud_enabled=True):
             return default
     snap['work'] = {'sessions': source(lambda: _sessions(owner, project, now), []) if project else [],
                     'in_flight': flight}
+    long = source(lambda: _justified(owner, now), [])
+    if long:
+        snap['work']['justified'] = long   # only when there is something: without it the snapshot is as before
+    failed = source(lambda: _unstopped(owner, now), [])
+    if failed:
+        snap['work']['unstopped'] = failed
+    lost = source(lambda: _cut(owner, now), [])
+    if lost:
+        snap['work']['cut'] = lost
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
                      'cloud': source(lambda: _cloud_items(project), None) if project and cloud_enabled else None}
     deaths = source(lambda: _app_deaths(due, now, tz), [])
