@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# UserPromptSubmit hook of the recovery of a hung supervisor (design D22, R11 and R13): while a session is held, a
+# prompt that nobody typed is blocked. Its entry has a limit of 120 s, and a hook that runs out of time lets the prompt
+# in, so it works in two parts. This first one ends at once for a session that is not held; for a held one it says by
+# itself whether the text was typed, so that what the owner types passes whatever else fails. The second part
+# (recovery-hold-second, 30 s) knows whether the conversation is cold and keeps what is blocked. It does not load the
+# supervision package.
+input=$(cat)
+re='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)"'
+[[ $input =~ $re ]] || exit 0
+hold="${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}/recovery/holds/${BASH_REMATCH[1]}.json"
+[ -e "$hold" ] || exit 0
+
+FIRST='
+import json, os, re, subprocess, sys, time
+
+hold_path, here = sys.argv[1], sys.argv[2]
+data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+raw = data.get("prompt") if isinstance(data.get("prompt"), str) else ""
+proc = os.environ.get("RECOVERY_HOLD_PROC") or "/proc"
+
+
+def strip(text):
+    out, depth, pos = [], 0, 0
+    for tag in re.finditer("</?system-reminder\\b[^>]*>", text):
+        if depth == 0:
+            out.append(text[pos:tag.start()])
+        depth = max(0, depth - 1) if tag.group().startswith("</") else depth + 1
+        pos = tag.end()
+    if depth == 0:
+        out.append(text[pos:])
+    return "".join(out).strip()
+
+
+def norm(text):
+    """A prompt as the comparison with what was scheduled sees it: a command by its name and arguments."""
+    text = strip(text)
+    name = re.search("<command-name>\\s*/?([^<]*?)\\s*</command-name>", text) if text.startswith("<command-") else None
+    if name:
+        args = re.search("<command-args>(.*?)</command-args>", text, re.S)
+        text = "/" + name.group(1) + " " + (args.group(1) if args else "")
+    return " ".join(text.split())
+
+
+def stat(pid):
+    with open(os.path.join(proc, str(pid), "stat")) as fh:
+        line = fh.read()
+    rest = line[line.rindex(")") + 2:].split()
+    return line[line.index("(") + 1:line.rindex(")")], int(rest[1]), int(rest[4]), rest[19]
+
+
+def cli_process():
+    """The first process of the CLI above this one, as (pid, start, controlling terminal, the names above it)."""
+    try:
+        pid, chain = stat("self")[1], []
+        while pid > 1 and len(chain) < 40:
+            name, parent, tty, start = stat(pid)
+            chain.append((name, pid, tty, start))
+            pid = parent
+    except (OSError, ValueError, IndexError):
+        return None
+    for position, (name, pid, tty, start) in enumerate(chain):
+        if name == "claude":
+            return pid, start, tty, [one[0] for one in chain[position + 1:]]
+    return None
+
+
+def from_program(found):
+    """Neither of the application nor of a person at a terminal. False when it cannot be told."""
+    if not found:
+        return False
+    for name in found[3]:
+        if name == "claude-desktop":
+            return False
+        if name == "claude":
+            return True
+    return not (os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli" and found[2] != 0)
+
+
+def phrases():
+    lines = ["This session is being continued from a previous conversation", "Background (from the session",
+             "Another Claude session sent a message"]
+    try:
+        with open(os.path.join(here, "recovery-hold.phrases"), encoding="utf-8") as fh:
+            lines += [one.rstrip("\n") for one in fh if one.strip() and not one.startswith("#")]
+    except OSError:
+        pass
+    return lines
+
+
+def fixed(text):
+    return any(text == one[1:] if one.startswith("=") else text.startswith(one) for one in phrases())
+
+
+OPENERS = "/!\u00bf\u00a1\u00ab\u201c\"\x27("
+FORMS = ("<command-message>", "<command-name>", "<!--", "<pasted", "[Pasted", "[Image")
+
+text = strip(raw)
+try:
+    with open(hold_path, encoding="utf-8") as fh:
+        scheduled = [norm(str(one)) for one in json.load(fh)["scheduled"]]
+except (OSError, ValueError, KeyError, TypeError):
+    scheduled = []
+found = cli_process()
+attached = any(kind in json.dumps(data.get("attachments") or []) for kind in ("image", "document"))
+if from_program(found):
+    line = 1
+elif norm(raw) and norm(raw) in scheduled:
+    line = 2
+elif fixed(text):
+    line = 3
+elif text and (text[0].isalnum() or text[0] in OPENERS or text.startswith(FORMS)):
+    line = 4
+elif not text and attached:
+    line = 5
+else:
+    line = 6
+typed, now = line in (4, 5), time.time()
+try:
+    with open(hold_path[:-len(".json")] + ".log", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": now, "line": line, "passed": typed, "second": False}) + "\n")
+except OSError:
+    pass
+
+second = None
+try:
+    limit = min(30.0, float(os.environ.get("RECOVERY_HOLD_LIMIT") or 30))
+    ask = {"payload": data, "text": text, "line": line, "typed": typed, "at": now,
+           "process": [found[0], found[1]] if found else None}
+    run = subprocess.run([sys.executable, "-I", os.path.join(here, "recovery-hold-second"), hold_path],
+                         input=json.dumps(ask), capture_output=True, text=True, timeout=limit)
+    if run.returncode == 0:
+        second = json.loads(run.stdout)
+except Exception:
+    pass
+
+if typed or (second or {}).get("pass") is True:
+    context = (second or {}).get("context")
+    if context:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}))
+else:
+    print(json.dumps({"decision": "block", "reason": (
+        "This session is being recovered after it hung: a notice that would open an expensive turn is held. "
+        "If you wrote this, put a word before it.")}))
+'
+
+here=${0%/*}
+if out=$(printf '%s' "$input" | python3 -I -S -c "$FIRST" "$hold" "$here"); then
+    [ -n "$out" ] && printf '%s\n' "$out"
+    exit 0
+fi
+# Not even the first part ran: only what opens with a word goes in.
+re='"prompt"[[:space:]]*:[[:space:]]*"[A-Za-z0-9/!]'
+[[ $input =~ $re ]] && exit 0
+printf '%s\n' '{"decision": "block", "reason": "This session is held and its hook failed. If you wrote this, put a word before it."}'

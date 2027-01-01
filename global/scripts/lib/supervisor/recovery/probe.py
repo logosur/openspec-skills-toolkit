@@ -2,9 +2,8 @@
 before any supervisor may be stopped. `not_passed` is the gate; `observe` records one way of opening a turn, from the
 decision the hook `recovery-hold` wrote and from the transcript; anything that cannot be told reads as not proven.
 
-The hook writes, for each prompt of a held session, in `recovery/holds/<cli session>.json`:
-`{"decisions": [{"at": epoch, "line": 1-6 of D22 or "granted", "passed": bool, "second": bool}]}`.
-Until that hook exists nothing is observed and nothing passes."""
+The hook appends a line for each prompt of a held session to `recovery/holds/<cli session>.log`:
+`{"at": epoch, "line": 1-6 of D22 or the cause that let it pass, "passed": bool, "second": bool}`."""
 import hashlib
 import json
 import os
@@ -12,6 +11,7 @@ import socket
 import subprocess
 import time
 
+from . import hold
 from .. import census, lock, transcripts, util
 
 HOOK = 'recovery-hold'
@@ -145,28 +145,8 @@ def supervisor_of(project):
             started = live.get('startedAt')
             return {'app_session': session, 'cli': cli, 'cli_version': live.get('version') or cli_version(cli),
                     'started': started / 1000 if isinstance(started, (int, float)) else None,
-                    'scheduled': scheduled(cli)}
+                    'scheduled': hold.scheduled(cli)}
     return {}
-
-
-def scheduled(cli):
-    """The prompts the session scheduled for itself, cancelled ones too; None when its transcript cannot be read."""
-    found = transcripts.session_files(cli, '')[0]
-    if not found:
-        return None
-    prompts = []
-    try:
-        with open(found, encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                if 'ScheduleWakeup' not in line and 'CronCreate' not in line:
-                    continue
-                content = (json.loads(line).get('message') or {}).get('content')
-                prompts += [str((block.get('input') or {}).get('prompt') or '') for block in content
-                            if isinstance(block, dict) and block.get('type') == 'tool_use'
-                            and block.get('name') in ('ScheduleWakeup', 'CronCreate')] if isinstance(content, list) else []
-    except (OSError, ValueError, AttributeError):
-        return None
-    return prompts
 
 
 def answers(cli):
@@ -240,12 +220,28 @@ def not_passed(project=None):
 
 # ---------------------------------------------------------------------------------------------------------- observations
 
+def _decisions(cli):
+    """What the hook said of each prompt of the held session `cli`, the second part after the first."""
+    found = []
+    try:
+        with open(hold.path(cli)[:-len('.json')] + '.log', encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    one = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(one, dict) and isinstance(one.get('at'), (int, float)):
+                    found.append(one)
+    except OSError:
+        pass
+    return found
+
+
 def observe(way, cli):
     """Record what the throwaway session `cli` just showed for `way`. Returns `PROVEN …` or `NOT PROVEN …`."""
     if way not in WAYS + WAKE_WAYS:
         return f'NOT PROVEN unknown way {way}'
-    held = util.read_json(os.path.join(util.home(), 'recovery', 'holds', f'{cli}.json'), {})
-    decisions = held.get('decisions') if isinstance(held, dict) else None
+    decisions = _decisions(cli)
     if not decisions:
         return f'NOT PROVEN {way}: the event did not come (the hook wrote no decision for that session)'
     last = decisions[-1]

@@ -1,0 +1,5 @@
+# Plain words with which the application opens a turn by itself (design D22, A23), read only by the hook recovery-hold.
+# One per line: a text that opens with it is not typed; with `=` in front, only the whole text.
+# One more line can only block more. An automatic turn of the records that would be taken for typed voids the probe and
+# names its first words: they are added here.
+=Try again

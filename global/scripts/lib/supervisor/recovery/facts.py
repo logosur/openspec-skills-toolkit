@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import time
 
-from . import rules
+from . import hold, rules
 from .. import (census, handoff, human_turns, lock, memory_gate, providers, recycle, recycle_apply, resume_admit, revival,
                 settings, stopped, transcripts, util)
 
@@ -288,6 +288,54 @@ class Machine:
                 'changed': changed, 'notices': [],
                 'alarms': [UNREAD.format('the rows of your project')] if alarms is None
                 else [f'{one.get("row")}: {one.get("reason")}' for one in alarms]}
+
+    def _cli(self, session):
+        record = self.live(session)
+        return (record['sessionId'], record) if record and record.get('sessionId') else (None, None)
+
+    def hold(self, session, project):
+        """Write the hold of design D22 before the stop. Returns why it cannot be held, or None."""
+        cli, record = self._cli(session)
+        if not cli:
+            return 'its process is not known'
+        prompts = hold.scheduled(cli)
+        if prompts is None:
+            return 'what it scheduled for itself cannot be read'
+        if any(hold.MARK.match(one) for one in prompts):
+            return 'it scheduled a mark that the application changes when it arrives'
+        found = self.transcript(session)
+        answers = [one['_ts'] for one in (transcripts.conv_records(found) if found else [])
+                   if one['type'] == 'assistant' and not one.get('isApiErrorMessage')]
+        values = {'project': project, 'session': session, 'since': self.now(), 'scheduled': prompts,
+                  'answered': answers[-1] if answers else None, 'notices': [], 'more': 0,
+                  'process': [record['pid'], str(record.get('procStart'))]}
+        try:
+            hold.change(cli, lambda _old: values)
+        except OSError:
+            return 'its hold cannot be written'
+        return None
+
+    def rehold(self, session):
+        """Read again what it scheduled, once the stop is proven. False when the first list has to stay."""
+        cli, _record = self._cli(session)
+        prompts = hold.scheduled(cli) if cli else None
+        if prompts is None or not hold.read(cli):
+            return False
+        try:
+            hold.change(cli, lambda data: dict(data, scheduled=data['scheduled'] + prompts))
+        except OSError:
+            return False
+        return True
+
+    def unhold(self, session):
+        """For a session that was not stopped after all."""
+        cli, _record = self._cli(session)
+        if cli:
+            hold.release(cli)
+
+    def kept(self, session):
+        cli, _record = self._cli(session)
+        return hold.kept(cli) if cli else []
 
     def holds(self, session):
         """What may hold the message of a stopped supervisor, for `rules.held`."""

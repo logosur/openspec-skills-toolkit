@@ -122,8 +122,8 @@ class NotPassedTest(ProbeBase):
 class ObserveTest(ProbeBase):
     def hold(self, line, passed, second=True, answered=False, at=None):
         at = at or self.now
-        self.write('state/recovery/holds/cli-t.json', json.dumps(
-            {'decisions': [{'at': at, 'line': line, 'passed': passed, 'second': second}]}))
+        self.write('state/recovery/holds/cli-t.log',
+                   json.dumps({'at': at, 'line': line, 'passed': passed, 'second': second}) + '\n')
         return [at + 5] if answered else [at - 500]
 
     def observe(self, way, **hold):

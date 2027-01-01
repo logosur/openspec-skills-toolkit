@@ -168,8 +168,13 @@ def begin(machine, rid):
             if record.in_course(data, but=rid):
                 attempt['step'] = 'planned'
                 return _none('another-first')
+            why = machine.hold(session, attempt['project'])   # design D22: nothing is stopped without it
+            if why:
+                _end(machine, data, attempt, 'unheld', tell='unheld', detail={'cause': why})
+                return _none(why)
             attempt.update(step='stopping', step_at=machine.now(), ordered_at=machine.now())
     except record.Unwritable:
+        machine.unhold(session)
         return _none('unrecorded')
     return {'do': 'stop', 'session': session}
 
@@ -177,6 +182,8 @@ def begin(machine, rid):
 def _stopped(machine, data, attempt, state):
     attempt.update(step='stopped', stopped_at=machine.now(), step_at=machine.now(), outcome=None,
                    seen_step=state['last_step'])
+    if not machine.rehold(attempt['session']):
+        attempt['first_schedule_only'] = True
     if state['last_step'] is not None and state['last_step'] > attempt['ordered_at']:
         attempt['false_stop'] = True
         _tell(machine, data, attempt['project'], 'false-stop')
@@ -205,6 +212,7 @@ def _owe(machine, data, attempt, lim):
         return _none(cause)
     attempt.update(held=None, outcome=None, step='sent', sent_at=now, step_at=now)
     attempt.pop('held_since', None)
+    attempt['kept'] = machine.kept(session)
     attempt.setdefault('message', texts.message(attempt, now, settings.REVIVE_MARKER))
     attempt['digest'] = hashlib.sha256(attempt['message'].strip().encode('utf-8')).hexdigest()
     _plan_send(session, attempt['message'])

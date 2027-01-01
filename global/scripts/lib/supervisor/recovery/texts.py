@@ -8,6 +8,7 @@ _NOTICES = {
     'unknown': 'The recovery of the supervisor could not be told: the answer was not understood.',
     'false-stop': 'The supervisor was working when it was stopped. It got its message.',
     'held': 'The supervisor is stopped and its message waits ({cause}).',
+    'unheld': 'The supervisor is hung and is not stopped: {cause}.',
     'budget': 'The supervisor is silent and there are no more attempts for today.',
     'person': 'The supervisor is silent: it waits for you, in a dialog or a permission.',
     'act-too-long': 'The supervisor is silent behind a command that takes too long: {command}.',
@@ -40,7 +41,8 @@ def _lists(attempt):
     return [('Rows of your project in alarm', list(saved.get('alarms') or ())),
             ('Running when you were stopped', running),
             ('Git left open', list(saved.get('git_open') or ()) + changed),
-            ('Ended since', list(saved.get('notices') or ()))]
+            ('Ended since', list(saved.get('notices') or ())),
+            ('Notices held since you were stopped', list(attempt.get('kept') or ()))]
 
 
 def _head(attempt, now, marker):
@@ -51,8 +53,9 @@ def _head(attempt, now, marker):
 
 
 def _foot(attempt):
+    late = ' Only what was scheduled before the stop is held.' if attempt.get('first_schedule_only') else ''
     return (f'Go on now: take a census, set your watcher and continue your work. Everything saved: '
-            f'`supervisor-lock recover --show {attempt["id"]}`.')
+            f'`supervisor-lock recover --show {attempt["id"]}`.{late}')
 
 
 def message(attempt, now, marker):

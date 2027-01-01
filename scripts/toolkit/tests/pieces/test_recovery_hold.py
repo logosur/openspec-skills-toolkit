@@ -1,0 +1,384 @@
+"""The hook `recovery-hold` (change recover-hung-supervisor, tasks 1.5 and 1.6; R11, R13, design D22). It runs as
+installed, on a synthetic home and process table."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from unittest import mock
+
+from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_recovery_attempt import AttemptBase, module
+
+GLOBAL = os.path.join(REPO_ROOT, 'global')
+PARTS = ('recovery-hold', 'recovery-hold-second', 'recovery-hold.phrases')
+MIN = 60
+APP = ('bash', 'claude', 'disclaimer', 'claude-desktop', 'gnome-shell')
+
+TYPED = ('continue with the tests', '¿como va?', '/compact', '!git status', '<!-- note --> look', '<pasted_content id="1">x',
+         '[Image #1] this', '<command-message>html</command-message>\n<command-name>/html</command-name>', '42 is the one')
+NOTICES = ('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<output-file>/tmp/o</output-file>\n'
+           '</task-notification>', '<agent-message from="x">done</agent-message>', '<monitor-event>seen</monitor-event>',
+           '<unknown-marker>x</unknown-marker>', '[Request interrupted by user]', 'Try again',
+           'Another Claude session sent a message:\n<cross-session-message from="a">go</cross-session-message>',
+           '<cross-session-message from="a">go</cross-session-message>',
+           'This session is being continued from a previous conversation that ran out of context.')
+REMINDER = '<system-reminder>\nyou were doing <system-reminder>x</system-reminder> things\n</system-reminder>\n'
+
+
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+
+
+class HoldBase(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(self.clean)
+        os.makedirs(os.path.join(self.root, 'scripts'))
+        os.symlink(os.path.join(GLOBAL, 'scripts', 'lib'), os.path.join(self.root, 'scripts', 'lib'))
+        os.makedirs(os.path.join(self.root, 'hooks'))
+        for part in PARTS:
+            shutil.copy(os.path.join(GLOBAL, 'hooks', part), os.path.join(self.root, 'hooks', part))
+        self.env = {'PATH': os.environ['PATH'], 'HOME': self.root, 'SUPERVISOR_LOCK_HOME': self.path('sup'),
+                    'CLAUDE_TOOLKIT_CONFIG_DIR': self.path('config'), 'RESUME_APPROVAL_STATE': self.path('ledger'),
+                    'RECOVERY_HOLD_PROC': self.path('proc'), 'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop',
+                    'PYTHONDONTWRITEBYTECODE': '1'}
+        self.gate(enabled=True, stale_after_min=60)
+        self.chain(*APP)
+        self.now = time.time()
+        self.transcript = self.path('transcript.jsonl')
+        put(self.transcript, '')
+        self.hold()
+
+    def clean(self):
+        for top, folders, _files in os.walk(self.root):
+            for folder in folders:
+                if not os.path.islink(os.path.join(top, folder)):
+                    os.chmod(os.path.join(top, folder), 0o755)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def path(self, *names):
+        return os.path.join(self.root, *names)
+
+    def gate(self, **values):
+        put(self.path('config', 'resume-approval.json'), json.dumps(values))
+
+    def chain(self, *names, tty=0):
+        """The processes above the hook, the nearest first."""
+        put(self.path('proc', 'self', 'stat'), self.stat(1000, 'python3', 100, 0))
+        for number, name in enumerate(names):
+            parent = 101 + number if number + 1 < len(names) else 1
+            put(self.path('proc', str(100 + number), 'stat'), self.stat(100 + number, name, parent, tty))
+
+    @staticmethod
+    def stat(pid, name, parent, tty):
+        return f'{pid} ({name}) S {parent} 1 1 {tty} ' + ' '.join(['0'] * 14) + f' {5000 + pid} 0 0\n'
+
+    def hold(self, **changed):
+        values = {'project': 'alpha', 'session': 'local_a', 'since': self.now - 5 * MIN,
+                  'answered': self.now - 90 * MIN, 'process': [101, '5101'], 'scheduled': [], 'notices': [], 'more': 0}
+        values.update(changed)
+        put(self.path('sup', 'recovery', 'holds', 'cli-a.json'), json.dumps(values))
+
+    def held(self):
+        with open(self.path('sup', 'recovery', 'holds', 'cli-a.json'), encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def log(self):
+        with open(self.path('sup', 'recovery', 'holds', 'cli-a.log'), encoding='utf-8') as fh:
+            return [json.loads(line) for line in fh]
+
+    def send(self, prompt, session='cli-a', **more):
+        payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'prompt': prompt,
+                   'transcript_path': self.transcript, **more}
+        out = subprocess.run([self.path('hooks', 'recovery-hold')], input=json.dumps(payload), capture_output=True,
+                             text=True, env=self.env, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout) if out.stdout.strip() else {}
+
+    def passes(self, prompt, **more):
+        said = self.send(prompt, **more)
+        self.assertNotIn('decision', said, prompt)
+        return (said.get('hookSpecificOutput') or {}).get('additionalContext')
+
+    def blocked(self, prompt, **more):
+        self.assertEqual(self.send(prompt, **more).get('decision'), 'block', prompt)
+
+    def yes(self, ago=MIN, **row):
+        os.makedirs(self.path('ledger'), exist_ok=True)
+        with open(self.path('ledger', 'decisions.log'), 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps({'at': self.now - ago, 'target': 'local_a', 'verdict': 'GRANT', **row}) + '\n')
+
+    def answer(self, ago, **more):
+        stamp = datetime.fromtimestamp(self.now - ago, timezone.utc).isoformat().replace('+00:00', 'Z')
+        record = {'type': 'assistant', 'timestamp': stamp, 'message': {'model': 'm'}, **more}
+        put(self.transcript, json.dumps(record) + '\n')
+
+
+class WayInTest(HoldBase):
+    """R13: what he types goes in, whatever fails."""
+
+    def both_ways(self):
+        for prompt in (TYPED[0], REMINDER + TYPED[1]):
+            self.passes(prompt)
+        self.blocked(NOTICES[0])
+        self.passes(TYPED[2])
+
+    def test_every_form_he_types(self):
+        for prompt in TYPED:
+            with self.subTest(prompt=prompt):
+                self.passes(prompt)
+                self.passes(REMINDER + prompt)
+
+    def test_an_image_alone(self):
+        self.passes('', attachments=[{'type': 'image'}])
+        self.blocked('', attachments=[])
+        self.blocked(REMINDER)
+
+    def test_without_the_second_part(self):
+        os.remove(self.path('hooks', 'recovery-hold-second'))
+        self.both_ways()
+        self.assertEqual({one['second'] for one in self.log()}, {False})
+
+    def test_second_part_late(self):
+        put(self.path('hooks', 'recovery-hold-second'), 'import time\ntime.sleep(20)\n')
+        self.env['RECOVERY_HOLD_LIMIT'] = '0.3'
+        started = time.time()
+        self.both_ways()
+        self.assertLess(time.time() - started, 15)
+
+    def test_second_part_fails(self):
+        put(self.path('hooks', 'recovery-hold-second'), 'raise SystemExit(3)\n')
+        self.both_ways()
+
+    def test_hold_unreadable(self):
+        put(self.path('sup', 'recovery', 'holds', 'cli-a.json'), '{broken')
+        self.both_ways()
+
+    def test_gate_configuration_unreadable(self):
+        put(self.path('config', 'resume-approval.json'), '{broken')
+        self.both_ways()
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes anywhere')
+    def test_nothing_can_be_written(self):
+        os.chmod(self.path('sup', 'recovery', 'holds'), 0o500)
+        self.both_ways()
+
+    def test_phrases_missing(self):
+        os.remove(self.path('hooks', 'recovery-hold.phrases'))
+        self.both_ways()
+        self.blocked(NOTICES[-1])
+
+    def test_not_even_python(self):
+        put(self.path('bin', 'python3'), '#!/bin/sh\nexit 127\n')
+        os.chmod(self.path('bin', 'python3'), 0o755)
+        self.env['PATH'] = self.path('bin') + os.pathsep + self.env['PATH']
+        self.passes('continue')
+        self.passes('/compact')
+        self.blocked(NOTICES[0])
+
+    def test_processes_unreadable(self):
+        self.env['RECOVERY_HOLD_PROC'] = self.path('nothing')
+        self.both_ways()
+
+
+class HoldTest(HoldBase):
+    """R11: what nobody typed does not open a cold turn."""
+
+    def test_nobody_typed_it(self):
+        for prompt in NOTICES:
+            with self.subTest(prompt=prompt):
+                self.blocked(prompt)
+                self.blocked(REMINDER + prompt)
+        self.assertEqual(len(self.held()['notices']), 18)
+        self.assertEqual(self.log()[-1]['passed'], False)
+        self.assertEqual({one['second'] for one in self.log()}, {False, True})
+
+    def test_the_reason_says_how_to_get_in(self):
+        self.assertIn('put a word before it', self.send(NOTICES[0])['reason'])
+
+    def test_try_again_with_more_is_typed(self):
+        self.passes('Try again with the other one')
+
+    def test_a_session_that_is_not_held_is_untouched(self):
+        self.assertEqual(self.send(NOTICES[0], session='cli-b'), {})
+        self.assertFalse(os.path.exists(self.path('sup', 'recovery', 'holds', 'cli-b.log')))
+
+    def test_warm_answered_or_gate_off(self):
+        for name, do in (('warm', lambda: self.hold(answered=self.now - 20 * MIN)),
+                         ('answered', lambda: self.answer(2 * MIN)),
+                         ('off', lambda: self.gate(enabled=False))):
+            with self.subTest(name=name):
+                self.setUp()
+                do()
+                self.passes(NOTICES[0])
+
+    def test_an_api_error_is_not_an_answer(self):
+        self.answer(2 * MIN, isApiErrorMessage=True)
+        self.blocked(NOTICES[0])
+
+    def test_cold_by_the_figure_of_the_gate(self):
+        self.hold(answered=self.now - 45 * MIN)
+        self.passes(NOTICES[0])
+        self.gate(enabled=True, stale_after_min=30)
+        self.blocked(NOTICES[0])
+        self.gate(enabled=True, stale_after_min=90)
+        self.passes(NOTICES[0])
+
+    def test_cold_when_unknown_or_the_process_is_another(self):
+        self.hold(answered=None)
+        self.blocked(NOTICES[0])
+        self.hold(answered=self.now - 20 * MIN, process=[999, '1'])
+        self.blocked(NOTICES[0])
+
+    def test_a_yes_of_the_gate_lets_one_message_in(self):
+        self.yes()
+        self.blocked(NOTICES[0])
+        self.assertIn('b1 completed /tmp/o', self.passes(NOTICES[6]))
+        self.blocked(NOTICES[6])
+
+    def test_what_is_not_a_yes(self):
+        for name, row in (('looked', {'peek': True}), ('wait', {'verdict': 'WAIT approval'}), ('old', {'ago': 400}),
+                          ('before the hold', {'ago': 6 * MIN}), ('another', {'target': 'local_b'})):
+            with self.subTest(name=name):
+                self.setUp()
+                self.yes(**row)
+                self.blocked(NOTICES[7])
+
+    def test_what_the_session_scheduled(self):
+        self.hold(scheduled=['look at the   queue', '/loop 5m check', 'resume it'])
+        for prompt in ('look at the queue', REMINDER + 'look at\nthe queue', '/loop 5m check', 'resume it',
+                       '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n'
+                       '<command-args>5m check</command-args>'):
+            with self.subTest(prompt=prompt):
+                self.blocked(prompt)
+        self.passes('look at the other queue')
+        self.passes('/compact')
+
+    def test_a_program_that_resumes_it(self):
+        for name, chain, entry, tty, typed in (
+                ('inside a session', ('bash', 'claude', 'bash', 'claude', 'disclaimer', 'claude-desktop'), 'sdk-cli', 0, False),
+                ('inside a terminal one', ('claude', 'bash', 'claude', 'bash', 'gnome-terminal-'), 'cli', 34816, False),
+                ('by a timer', ('claude', 'sh', 'systemd'), 'cli', 0, False),
+                ('a person at a terminal', ('claude', 'bash', 'gnome-terminal-'), 'cli', 34816, True)):
+            with self.subTest(name=name):
+                self.chain(*chain, tty=tty)
+                self.env['CLAUDE_CODE_ENTRYPOINT'] = entry
+                (self.passes if typed else self.blocked)('carry on please')
+
+    def test_more_than_can_be_kept(self):
+        for _ in range(25):
+            self.blocked(NOTICES[0])
+        self.assertEqual((len(self.held()['notices']), self.held()['more']), (20, 5))
+        self.assertIn('and 5 more', self.passes('what happened?'))
+
+
+class EntryTest(unittest.TestCase):
+    def test_its_own_entry_with_room_for_both_parts(self):
+        with open(os.path.join(GLOBAL, 'settings', 'hooks.supervision.json'), encoding='utf-8') as fh:
+            groups = json.load(fh)['UserPromptSubmit']
+        entries = [(len(group['hooks']), one) for group in groups for one in group['hooks']
+                   if 'recovery-hold' in one['command']]
+        self.assertEqual(entries, [(1, {'type': 'command', 'command': '~/.claude/hooks/recovery-hold',
+                                        'timeout': 120})])
+
+    def test_the_three_files_are_installed(self):
+        with open(os.path.join(GLOBAL, 'modules', 'supervision.yaml'), encoding='utf-8') as fh:
+            listed = fh.read()
+        for part in PARTS:
+            self.assertIn(f'{{src: global/hooks/{part}, dest: hooks/{part}', listed)
+
+    def test_no_word_of_the_brake_of_pauses_is_missing(self):
+        with open(os.path.join(GLOBAL, 'scripts', 'project-pause'), encoding='utf-8') as fh:
+            block = re.search(r'NOT_HUMAN_PREFIXES = \((.*?)\)   #', fh.read(), re.S).group(1)
+        plain = re.sub(r"CONFIG\['[^']*'\]", '', block)   # the markers of the configuration open with «[»
+        words = [one for one in re.findall(r"'([^']*)'", plain) if one[:1].isalpha()]
+        self.assertTrue(words)
+        with open(os.path.join(GLOBAL, 'hooks', 'recovery-hold'), encoding='utf-8') as fh:
+            hook = fh.read()
+        for word in words:
+            self.assertIn(f'"{word}"', hook)
+
+
+class StepThreeTest(AttemptBase):
+    """The attempt writes the hold before the stop, and what was blocked goes with the message."""
+
+    def test_the_hold_is_there_before_the_stop_and_its_notices_go_in_the_message(self):
+        rid = self.plan()
+        self.assertNotIn('hold', self.machine.supervisors['local_a'])
+        self.assertEqual(self.run_.begin(self.machine, rid)['do'], 'stop')
+        self.assertIn('hold', self.machine.supervisors['local_a'])
+        self.machine.supervisors['local_a']['kept'] = ['task-notification b1 completed /tmp/o']
+        self.machine.stop('local_a')
+        sent = self.run_.answer(self.machine, rid, 'Stopped the session.')
+        self.assertIn('Notices held since you were stopped', sent['text'])
+        self.assertIn('b1 completed', sent['text'])
+
+    def test_without_a_hold_nothing_is_stopped_and_he_is_told(self):
+        self.machine.supervisors['local_a']['unheld'] = 'its hold cannot be written'
+        rid = self.plan()
+        done = self.run_.begin(self.machine, rid)
+        self.assertEqual((done['do'], done['why']), ('none', 'its hold cannot be written'))
+        self.assertEqual((self.of(rid)['step'], self.of(rid)['outcome']), ('ended', 'unheld'))
+        self.assertIn('is not stopped: its hold cannot be written', self.machine.notices[-1][1])
+
+    def test_the_schedule_cannot_be_read_again(self):
+        self.machine.supervisors['local_a']['reread'] = False
+        rid, sent = self.stopped()
+        self.assertIn('Only what was scheduled before the stop is held', sent['text'])
+
+
+class RealHoldTest(HoldBase):
+    """What step 3 writes is what the hook reads."""
+
+    def setUp(self):
+        super().setUp()
+        environment = mock.patch.dict(os.environ, {'SUPERVISOR_LOCK_HOME': self.path('sup')})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.hold_module, facts = module('recovery.hold'), module('recovery.facts')
+        self.machine = facts.Machine(now=lambda: self.now - 5 * MIN)
+        stamp = datetime.fromtimestamp(self.now - 90 * MIN, timezone.utc).isoformat()
+        self.asked = [{'type': 'assistant', 'timestamp': stamp, 'message': {'model': 'm', 'content': [
+            {'type': 'tool_use', 'name': 'ScheduleWakeup', 'input': {'prompt': 'look at the queue'}}]}}]
+        self.write()
+        for name, value in (('live', lambda *_: {'sessionId': 'cli-a', 'pid': 101, 'procStart': '5101'}),
+                            ('transcript', lambda *_: self.transcript)):
+            patch = mock.patch.object(facts.Machine, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(self.hold_module.transcripts, 'session_files', lambda *_: (self.transcript, []))
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.remove(self.path('sup', 'recovery', 'holds', 'cli-a.json'))
+
+    def write(self):
+        put(self.transcript, ''.join(json.dumps(one) + '\n' for one in self.asked))
+
+    def test_written_read_and_released(self):
+        self.assertIsNone(self.machine.hold('local_a', 'alpha'))
+        self.assertEqual(self.held()['scheduled'], ['look at the queue'])
+        self.assertEqual(self.held()['process'], [101, '5101'])
+        self.blocked('look at the queue')
+        self.blocked(NOTICES[0])
+        self.assertEqual(self.machine.kept('local_a'), ['text', 'task-notification b1 completed /tmp/o'])   # both blocked
+        self.machine.unhold('local_a')
+        self.passes(NOTICES[0])
+
+    def test_what_cannot_be_held(self):
+        self.asked[0]['message']['content'][0]['input']['prompt'] = '<<autonomous-loop>>'
+        self.write()
+        self.assertIn('a mark', self.machine.hold('local_a', 'alpha'))
+        put(self.transcript, '{"CronCreate" broken\n')
+        self.assertIn('cannot be read', self.machine.hold('local_a', 'alpha'))
+        self.assertFalse(os.path.exists(self.path('sup', 'recovery', 'holds', 'cli-a.json')))
+
+
+if __name__ == '__main__':
+    unittest.main()
