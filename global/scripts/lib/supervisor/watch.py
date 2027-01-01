@@ -330,7 +330,7 @@ def hold_while_fallback(project, interval, owner=None):
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
-                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN')
+                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
@@ -471,7 +471,8 @@ def wait_events(args):
     if hold_while_fallback(project, args.interval, args.owner):
         return 0
     # H25: the root is woken only for what it has to decide, so in every phase it watches as a guard does
-    guard = args.guard or mission_watch.watches_as_root(project, args.owner)
+    root = mission_watch.watches_as_root(project, args.owner)
+    guard = args.guard or root
     cache = {}
     excluded = set(args.exclude or [])
     if args.owner:
@@ -662,7 +663,7 @@ def wait_events(args):
     heads_before = heads()
     last_beat = time.monotonic()
     polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
-              'reports': -1e9, 'waits': -1e9, 'unshown': -1e9}
+              'reports': -1e9, 'waits': -1e9, 'unshown': -1e9, 'missions': -1e9}
 
     heavy = {'at': -1e9, 'state': None}
 
@@ -782,6 +783,27 @@ def wait_events(args):
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         return out
+    def mission_news():
+        """What the root has not been told about its missions and about what belongs to none (H7, H16), every POLL_S."""
+        if not root or time.monotonic() - polled['missions'] < mission_watch.POLL_S:
+            return []
+        polled['missions'] = time.monotonic()
+        try:
+            return mission_watch.news(project['key'])
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+            return []
+
+    def mission_told(fresh):
+        """Their lines are printed: only now do they count as told. Then the line about what is left out."""
+        try:
+            mission_watch.mark(project['key'], fresh)
+            line = mission_watch.left_out(project['key'])
+            if line:
+                emit(line)
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+
     answer_source = (None, None)
     if args.owner:
         try:  # the queue file is resolved once per wait: project_root runs git
@@ -952,9 +974,13 @@ def wait_events(args):
             if heads_now[name] != heads_before[name]:
                 events.append(f'REF {name} {(heads_before[name] or "-")[:8]}->{(heads_now[name] or "-")[:8]}')
         events.extend(answered_events(rows))
+        fresh = mission_news()
+        events.extend(finding.text for finding in fresh)
         if guard:
             events = [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS]
         if events:
             for event in events:
                 emit(event)
+            if fresh:
+                mission_told(fresh)
             return 0

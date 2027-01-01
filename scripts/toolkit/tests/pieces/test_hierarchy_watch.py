@@ -78,6 +78,7 @@ class RootWatcherFilterTest(WatchBase):
         super().setUp()
         self.session('local_work', turns=3, status='busy')
         self.acquire()
+        self.watch(timeout='1')     # what already belongs to no mission is told here, once
 
     def ends_a_turn(self):
         self.session('local_work', turns=4, status='idle')
@@ -91,13 +92,14 @@ class RootWatcherFilterTest(WatchBase):
             self.ends_a_turn()
             self.session('local_new')
         lines = self.watch(during=both)
-        self.assertEqual(lines, ['NEW local_new'])
+        self.assertEqual(lines, ['NEW local_new', 'NOMISSION session local_new'])
 
     def test_events_ready_together_come_in_one_wake(self):
         def two():
             self.session('local_new')
             self.session('local_other')
-        self.assertEqual(self.watch(during=two), ['NEW local_new', 'NEW local_other'])
+        self.assertEqual(self.watch(during=two), ['NEW local_new', 'NEW local_other', 'NOMISSION session local_new',
+                                                  'NOMISSION session local_other'])
 
     def test_off_gives_back_the_turns(self):
         self.configure(hierarchy='off')
@@ -108,6 +110,21 @@ class RootWatcherFilterTest(WatchBase):
     def test_a_watcher_that_holds_no_lock_is_as_before(self):
         lines = self.watch(owner='local_nobody', during=self.ends_a_turn)
         self.assertIn('TURN local_work 3->4', lines)
+
+
+class RootFindingsTest(WatchBase):
+    def setUp(self):
+        super().setUp()
+        self.session('local_work', turns=3, status='busy')
+        self.acquire()
+
+    def test_what_belongs_to_no_mission_ends_the_wait_once(self):
+        self.assertEqual(self.watch(), ['NOMISSION session local_work'])
+        self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
+
+    def test_off_says_nothing_of_missions(self):
+        self.configure(hierarchy='off')
+        self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
 
 
 class ScopeWatcherTest(WatchBase):

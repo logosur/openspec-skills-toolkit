@@ -1,8 +1,33 @@
-"""What the root of a project has to hear about its missions (supervision-hierarchy, H7, H8, H16, H25).
+"""What the root of a project has to hear about its missions (supervision-hierarchy, H7, H8, H16, H20, H25, H42, H44).
 
 The root is the session that holds the lock of the whole project.
+
+  findings(key, now)   everything due at this moment, read from disk: `MISSION <id> <state>` and `NOMISSION <what> <ids>`
+  news(key, now)       the ones not told yet, or told with other facts
+  mark(key, found)     record them as told, once their lines were printed
+  settle(key, found)   the root has had its say about commits and callers: they are not brought again
+  left_out(key)        the one line about what is left out by order
+
+`key` is the key of the repository. Nothing here changes a mission beyond what the watcher keeps: the print of its progress
+and a pending launch that started.
 """
-from . import lock as lock_mod, settings
+import hashlib
+import json
+import os
+import sys
+import time
+import traceback
+from collections import namedtuple
+
+from . import (backlog, carriers, census, closing, human_turns, mission_cmd, mission_progress, missions, projects, providers,
+               settings, subprojects, util, work_steps, lock as lock_mod)
+
+POLL_S = 60
+KEEP_S = 30 * 86400             # how long what was told about a subject that says nothing any more is remembered
+MAX_COMMITS = 200
+
+# `subject` is what the finding is about, `facts` what makes it another one to tell
+Finding = namedtuple('Finding', 'kind subject facts text')
 
 
 def watches_as_root(project, session):
@@ -11,3 +36,406 @@ def watches_as_root(project, session):
     if not session or project.get('subproject') or not settings.hierarchy_on(project.get('checkout')):
         return False
     return (lock_mod.Store().read(project['key']) or {}).get('session_id') == session
+
+
+def _log(what):
+    util.hook_log('wait-errors.log', f'missions: {what}\n' + traceback.format_exc().rstrip())
+
+
+def _root_view(key):
+    """(lock of the root, its project) where the root has something to watch, else None."""
+    owner = lock_mod.Store().read(key)
+    if not owner:
+        return None
+    owner = dict(owner, key=key)
+    try:
+        project = projects.project_of_lock(owner)
+    except SystemExit:
+        return None
+    checkout = project.get('checkout')
+    if project.get('subproject') or not settings.hierarchy_on(checkout) or providers.pause_of(checkout):
+        return None
+    return owner, project
+
+
+def _asleep_entries(checkout):
+    """What the project declares asleep by the developer's order: scopes, session ids or `*`."""
+    try:
+        from . import asleep
+    except ImportError:
+        return set()
+    return set(asleep.entries(checkout))
+
+
+def _is_asleep(asleep, scope, ids=()):
+    return bool(asleep) and ('*' in asleep or (scope or 'main') in asleep or bool(asleep & set(ids)))
+
+
+def left_out(key):
+    """One line about what the developer's order leaves out, or ''. It holds no turn and wakes nobody."""
+    view = _root_view(key)
+    entries = sorted(_asleep_entries(view[1]['checkout'])) if view else []
+    return f'LEFT OUT {", ".join(entries)}: asleep by order' if entries else ''
+
+
+def findings(key, now=None):
+    now = time.time() if now is None else now
+    view = _root_view(key)
+    if not view:
+        return []
+    owner, project = view
+    try:
+        records = missions.all(key)
+        bad = missions._scan(key)[1]
+    except missions.MissionError:
+        _log('the store cannot be read')
+        return []
+    asleep, out = _asleep_entries(project['checkout']), []
+    for rec in records:
+        try:
+            out += _of_mission(key, rec, now, asleep)
+        except Exception:       # pylint: disable=broad-except  # one record never silences the rest
+            _log(rec.get('id'))
+    if bad:
+        names = ', '.join(sorted(bad))
+        out.append(Finding('NOMISSION', 'records', tuple(sorted(bad)), f'NOMISSION records {names}'))
+    for part in (_sessions, _changes, _callers, _commits):
+        try:
+            out += part(key, owner, project, records, bad, asleep, now)
+        except Exception:       # pylint: disable=broad-except
+            _log(part.__name__)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------- missions
+
+def _of_mission(key, rec, now, asleep):
+    state, mission_id = rec.get('state'), rec['id']
+    carrier = missions.carrier_of(rec) or {}
+    ids = census.session_aliases(carrier['id']) if carrier.get('kind') == 'session' else []
+    if state == missions.PARKED or _is_asleep(asleep, rec.get('scope'), ids):
+        return []
+    if state == missions.OPEN:
+        found = _due(key, rec, now)
+        if not found:
+            return []
+        step, facts = found
+        return [Finding('MISSION', mission_id, (step, *facts), f'MISSION {mission_id} {step}')]
+    out = []
+    if state == missions.DONE:
+        out.append(Finding('MISSION', mission_id, ('done',), f'MISSION {mission_id} done'))
+    rest = rec.get('remaining')
+    if not isinstance(rest, dict) or state not in (missions.DONE, missions.CLOSED):
+        return out
+    # a third party that the root has not confirmed yet is not one to wait for: the rest is still its own work
+    unconfirmed = rest.get('class') == 'third' and not rest.get('confirmed')
+    if unconfirmed or mission_progress.rest_due(rec, now):
+        facts = rest.get('what'), rest.get('who'), rest.get('next'), unconfirmed
+        text = f'MISSION {mission_id} rest «{rest.get("what")}» ({rest.get("who")})'
+        out.append(Finding('MISSION', f'{mission_id} rest', facts, text + (', not confirmed' if unconfirmed else '')))
+    return out
+
+
+def _due(key, rec, now):
+    """(step, facts) of an open mission that the root has to act on, or None."""
+    rec = carriers.promote(key, rec)
+    one, pending = missions.carrier_of(rec), missions.pending_of(rec)
+    if pending and not one and not missions.pending_expired(rec, now):
+        return None
+    try:
+        rec = mission_cmd._noted_progress(key, rec)[0]
+    except missions.MissionError:
+        _log(rec['id'])
+    one, pending = missions.carrier_of(rec), missions.pending_of(rec)
+    found = carriers.state(rec, now) if one or pending else None
+    session = one['id'] if one and one.get('kind') == 'session' else None
+    if session and found.transcript and _typed(found.transcript, now):
+        return None
+    allowed = settings.progress_min(rec.get('kind') or missions.SUPPORT, rec.get('repo')) * 60
+    launched = _launched(rec, found)
+    gone = bool(found) and carriers.gone(rec, now, found)
+    if gone and found.alive is None and launched and now - launched < allowed:
+        gone = False            # a new carrier answers for its own silence, not for what came before it
+    if (rec.get('finish') or rec.get('kind') == missions.ANSWER) and (not found or gone or _silent(found, now)) \
+            and _proved(rec):
+        return 'done', ()
+    if mission_progress.waiting(rec, now):
+        return None
+    holder = one or pending or {}
+    replace = 'due:replace', (holder.get('id'), len(rec.get('past_carriers') or []))
+    if gone:
+        return replace
+    order = util.parse_ts((rec.get('order') or {}).get('until'))
+    if order:
+        return None if now < order else replace
+    progressed = util.parse_ts((rec.get('progress') or {}).get('at')) or 0
+    wait = rec.get('wait') if isinstance(rec.get('wait'), dict) else {}
+    end = util.parse_ts(wait.get('until'))
+    if end and end > now:       # what it waited for is over before its limit
+        end = carriers._ended_at(wait.get('kind'), str(wait.get('id') or ''))
+    expired = bool(end) and end <= now and progressed < (util.parse_ts(wait.get('until')) or 0) <= now
+    if not expired and now - max(progressed, launched or 0, end or 0) < allowed:
+        return None
+    if not one or session and found.alive is not True and _costly(session, now):
+        return replace
+    return 'due:order', (rec['progress'].get('print'), rec['progress'].get('at'), one.get('id'))
+
+
+def _typed(transcript, now):
+    try:
+        return human_turns.human_seen_since(transcript, now - settings.PRESENCE_MIN * 60) is not None
+    except TimeoutError:
+        return True             # unknown counts as present: nothing is done to a session on a guess
+
+
+def _launched(rec, found):
+    """When the present carrier took the mission: its launch, the end of the former one or the start of its session."""
+    moments = [util.parse_ts(one.get('until')) for one in (rec.get('past_carriers') or [])[-1:]]
+    moments.append(util.parse_ts((missions.pending_of(rec) or {}).get('at')))
+    one = missions.carrier_of(rec) or {}
+    if one.get('kind') == 'session':
+        created = util.num((carriers._app_record(one['id']) or {}).get('createdAt'))
+        moments.append(created / 1000 if created else None)
+    elif found and found.transcript:
+        moments.append(_first_ts(found.transcript))
+    return max(filter(None, moments), default=None)
+
+
+def _first_ts(transcript):
+    try:
+        with open(transcript, 'rb') as fh:
+            return util.parse_ts(json.loads(fh.readline(1 << 20)).get('timestamp'))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _silent(found, now):
+    last = util.file_mtime(found.transcript) if found.transcript else None
+    return not last or now - last >= carriers.WRITING_S
+
+
+def _proved(rec):
+    return not mission_progress.missing(rec)
+
+
+def _resume():
+    """The modules of `resume-approval`, which live next to this package."""
+    lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    import resume_calibration
+    import resume_cost
+    import resume_ledger
+    return resume_ledger, resume_cost, resume_calibration
+
+
+def _costly(local, now):
+    """True when waking this session needs the developer's approval, or already waits for it. Read only: nothing is asked
+    for (H20)."""
+    try:
+        ledger, cost, calibration = _resume()
+        if set(census.session_aliases(local)) & set(ledger.pending()):
+            return True
+        cfg = cost.load()
+        if not cfg['enabled']:
+            return False
+        from . import stopped
+        info = stopped.stopped_info(local, now=now)
+        if not info['stopped']:
+            return False
+        estimate = cost.Estimator(now=now, cfg=cfg).estimate(local, info=info)
+        account, windows, _ = calibration.current_account()
+        pct = calibration.max_percent(estimate['first_call']['price'], account=account, windows=windows, now=now, cfg=cfg)
+        return ledger.expensive(estimate, cfg, pct, {'tokens': 0, 'count': 0})[0] is not None
+    except Exception:           # pylint: disable=broad-except
+        _log(f'the cost of waking {local}')
+        return False
+
+
+# ------------------------------------------------------------------------------------------- what belongs to no mission
+
+def _nomission(what, subject, facts=()):
+    return Finding('NOMISSION', f'{what} {subject}', facts, f'NOMISSION {what} {subject}')
+
+
+def _sessions(key, owner, project, records, bad, asleep, now):
+    locks = [one for one in lock_mod.all_lock_files() if lock_mod.base_key_of(one) == key]
+    helpers = {one.get(field) for one in locks for field in ('mailbox', 'closer', 'reports')}
+    mine = (helpers | {owner.get('session_id')}) - {None}
+    replaced, out, seen = mission_cmd._replaced(locks), [], set()
+    for row in census.collect_sessions(project, False, {}, all_scopes=True):
+        ids = [one for one in dict.fromkeys((row.get('id'), row.get('cli'))) if one]
+        seen.update(ids)
+        if set(ids) & mine or closing.is_helper_row(row, owner) or _is_asleep(asleep, row.get('subproject'), ids):
+            continue
+        if row.get('transcript') and _typed(row['transcript'], now):
+            continue
+        if set(ids) & replaced:
+            out.append(_nomission('replaced', row['id']))
+            continue
+        try:
+            covered = mission_cmd._covered(key, ids, row.get('cwd'), project['checkout'])
+        except missions.MissionError:
+            continue            # the record that cannot be read is a finding of its own
+        if not covered:
+            out.append(_nomission('session', row['id']))
+    for one in locks:
+        scope = one.get('subproject')
+        if not scope or one.get('session_id') in seen or _is_asleep(asleep, scope, [one.get('session_id')]):
+            continue
+        if not any(rec['state'] != missions.CLOSED
+                   and (rec.get('scope') == scope or (rec.get('carrier') or {}).get('id') == one.get('session_id'))
+                   for rec in records):
+            out.append(_nomission('lock', scope))
+    return out
+
+
+def _changes(key, owner, project, records, bad, asleep, now):
+    """One line with every active change with open tasks that no mission carries."""
+    if any(raw is None or 'slug' not in raw for raw in bad.values()):
+        return []               # any of them might be the one that a damaged record carries
+    carried = {rec.get('slug') for rec in records if rec['state'] != missions.CLOSED or rec.get('remaining')}
+    carried |= {raw.get('slug') for raw in bad.values()}
+    declared, names = subprojects.declarations(project), set()
+    for scope in [None, *declared]:
+        if _is_asleep(asleep, scope):
+            continue
+        view = dict(project, subproject=scope) if declared else None
+        work, _parked = backlog.backlog_state(f'{key}--{scope}' if scope else key, project['checkout'], now, view)
+        names |= {item['id'] for item in work if not item.get('usage') and item['id'].split(':')[-1] not in carried}
+    if not names:
+        return []
+    names = sorted(names)
+    return [Finding('NOMISSION', 'changes', tuple(names), f'NOMISSION changes {", ".join(names)}')]
+
+
+def _callers(key, owner, project, records, bad, asleep, now):
+    try:
+        from . import root_gate
+        count = root_gate.unknown_callers
+    except (ImportError, AttributeError):
+        return []
+    state = _load(key)
+    since = state.get('callers_since')
+    if since is None:
+        since = state['callers_since'] = 0
+        _save(key, state)
+    try:
+        number = count(key, since)
+    except Exception:           # pylint: disable=broad-except  # a count that cannot be read is not zero
+        _log('the callers that could not be read')
+        return [_nomission('callers', 'unreadable')]
+    return [Finding('NOMISSION', 'callers', (since,), f'NOMISSION callers {number}')] if number else []
+
+
+def _main_ref(checkout):
+    refs = [ref for ref in work_steps.INTEGRATION if ref.startswith('refs/heads/')]
+    found = (projects.git(['for-each-ref', '--format=%(refname)', *refs], checkout) or '').split()
+    return next((ref for ref in refs if ref in found), 'HEAD')
+
+
+def _commits(key, owner, project, records, bad, asleep, now):
+    """Commits on the main branch since the last settled look that no mission's branch holds."""
+    checkout = project['checkout']
+    main = _main_ref(checkout)
+    tip = projects.git(['rev-parse', '--verify', '-q', main], checkout)
+    if not tip:
+        return []
+    state = _load(key)
+    noted = state.get('commits') or {}
+    base = noted.get('base')
+    if not base or projects.git(['cat-file', '-t', base], checkout) != 'commit':
+        state['commits'] = {'base': tip, 'explained': []}
+        _save(key, state)
+        return []
+    if base == tip:
+        return []
+    held = set()                # of each branch, its tip today and the one the record keeps once it is deleted
+    for rec in records:
+        if rec.get('branch') and main != f'refs/heads/{rec["branch"]}':
+            for name in (f'refs/heads/{rec["branch"]}', (rec.get('progress') or {}).get('tip')):
+                if name:
+                    held.add(projects.git(['rev-parse', '--verify', '-q', f'{name}^{{commit}}'], checkout))
+    log = ['log', '--no-merges', f'--max-count={MAX_COMMITS}', '--format=%H%x09%an', f'{base}..{tip}', '--not',
+           *sorted(filter(None, held))]
+    explained = set(noted.get('explained') or [])
+    unexplained = [line.split('\t', 1) for line in (projects.git(log, checkout) or '').splitlines()
+                   if line.split('\t', 1)[0] not in explained]
+    shas = tuple(sha for sha, _author in unexplained)
+    if not shas:
+        state['commits'] = {'base': tip, 'explained': []}
+        _save(key, state)
+        return []
+    authors = ', '.join(dict.fromkeys(author for _sha, author in reversed(unexplained)))
+    return [Finding('NOMISSION', 'commits', shas, f'NOMISSION commits {shas[-1][:8]}..{shas[0][:8]} by {authors}')]
+
+
+# ---------------------------------------------------------------------------------------------------- what has been told
+
+def _path(key):
+    return os.path.join(util.home(), 'mission-watch', f'{key}.json')
+
+
+def _load(key):
+    state = util.read_json(_path(key), {})
+    return state if isinstance(state, dict) else {}
+
+
+def _save(key, state):
+    util.write_json_atomic(_path(key), state)
+
+
+def _subject(finding):
+    return f'{finding.kind} {finding.subject}'
+
+
+def _signature(finding):
+    return hashlib.sha1(repr(finding.facts).encode()).hexdigest()[:16]
+
+
+def told(key, found):
+    """The ones of `found` that were printed to the root with these same facts."""
+    was = _load(key).get('told') or {}
+    return [one for one in found if (was.get(_subject(one)) or {}).get('sig') == _signature(one)]
+
+
+def news(key, now=None):
+    """The findings to print now. None when what is printed could not be recorded: the same lines would come in a loop."""
+    found = findings(key, now)
+    printed = told(key, found)
+    fresh = [one for one in found if one not in printed]
+    if not fresh:
+        return []
+    try:
+        with lock_mod.Store():
+            _save(key, _load(key))
+    except OSError:
+        _log('what was told cannot be written: nothing is announced')
+        return []
+    return fresh
+
+
+def mark(key, found, now=None):
+    """Record these as told. Call it once their lines have been printed."""
+    if not found:
+        return
+    now = time.time() if now is None else now
+    with lock_mod.Store():
+        state = _load(key)
+        was = {subject: entry for subject, entry in (state.get('told') or {}).items() if now - entry.get('at', 0) < KEEP_S}
+        was.update({_subject(one): {'sig': _signature(one), 'at': now} for one in found})
+        state['told'] = was
+        _save(key, state)
+
+
+def settle(key, found, now=None):
+    """The root has had these in front of it: commits and callers are not brought again (there is nothing to close)."""
+    now = time.time() if now is None else now
+    with lock_mod.Store():
+        state = _load(key)
+        for one in found:
+            if one.subject == 'commits' and state.get('commits'):
+                state['commits']['explained'] = sorted(set(state['commits'].get('explained') or []) | set(one.facts))
+            elif one.subject == 'callers':
+                state['callers_since'] = now
+        _save(key, state)
