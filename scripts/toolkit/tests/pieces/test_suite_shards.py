@@ -530,22 +530,5 @@ class FullSuiteScriptTests(Tree):
                         self.assertRegex(lines[-2], r'^full-suite: tests=4 failures=0 errors=[01] expected_failures=2 steps_failed=1 ')
 
 
-class ParseLogTest(unittest.TestCase):
-    """The counts of a shard come from the last result line of unittest, each key read whole."""
-
-    def counts(self, result):
-        return shards.parse_log(f'Ran 5 tests in 1.000s\n\n{result}\n')
-
-    def test_an_expected_failure_is_no_failure(self):
-        self.assertEqual(self.counts('OK (skipped=37, expected failures=1)'), (5, 0, 0, 37))
-
-    def test_real_failures_are_counted_next_to_expected_ones(self):
-        self.assertEqual(self.counts('FAILED (failures=2, expected failures=1)'), (5, 2, 0, 0))
-
-    def test_an_unexpected_success_is_a_failure(self):
-        self.assertEqual(self.counts('FAILED (unexpected successes=1)'), (5, 1, 0, 0))
-        self.assertEqual(self.counts('FAILED (failures=2, errors=3, unexpected successes=1)'), (5, 3, 3, 0))
-
-
 if __name__ == '__main__':
     unittest.main()

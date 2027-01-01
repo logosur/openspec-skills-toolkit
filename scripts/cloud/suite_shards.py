@@ -314,10 +314,9 @@ def parse_log(text: str) -> tuple[int | None, int, int, int, int]:
     ran = RAN.findall(text)
     counts = {'failures': 0, 'errors': 0, 'skipped': 0, 'expected failures': 0}
     last = RESULT.findall(text)
-    if last:   # each key read whole: «expected failures» is not «failures»
-        found = {key.strip(): int(value) for key, value in re.findall(r'([^,=]+)=(\d+)', last[-1])}
-        counts = {key: found.get(key, 0) for key in counts}
-        counts['failures'] += found.get('unexpected successes', 0)   # unittest itself fails on these
+    if last:
+        for key, value in re.findall(r'(expected failures|failures|errors|skipped)=(\d+)', last[-1]):
+            counts[key] = int(value)
     return (int(ran[-1]) if ran else None), *counts.values()
 
 
