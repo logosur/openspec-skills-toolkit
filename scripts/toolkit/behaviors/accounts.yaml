@@ -748,6 +748,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_no_wave_wakes_one_session_left_asleep
   - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_another_subproject_of_the_same_repository_is_not_touched
   - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_the_remote_control_list_leaves_it_out
+  - scripts/toolkit/tests/pieces/test_remote_control_always.py::LostAndAdmissionTest::test_one_he_ordered_to_leave_asleep_is_not_signalled_until_it_has_a_process
   - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_no_question_offers_it_nor_counts_it_and_a_yes_to_all_does_not_wake_it
   - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_a_yes_he_gave_before_is_not_delivered
   - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_once_he_types_there_it_works_like_any_other
