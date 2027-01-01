@@ -35,10 +35,11 @@ LIGHT_TOOLS = TYPECHECK_TOOLS | {'eslint', 'prettier', 'stylelint', 'biome', 'ox
 # compiles nor runs tests: it takes the rest group, where the processor rule holds it (`uses_every_core`). Its kind says so.
 STATIC = 'lint'
 STATIC_TOOLS = ('phpstan', 'psalm')
-STATIC_NAME_RE = re.compile(r'^(phpstan|psalm|stan)([:_-](?!clear|help).+)?$')     # a composer script, a make target
+STATIC_NAME_RE = re.compile(r'^(phpstan|psalm|stan)([:_-].+)?$')     # a composer script, a make target
+STATIC_OTHER_WORDS = {'install', 'setup', 'init', 'download', 'clear', 'clean', 'help', 'version'}
 STATIC_NO_RUN = {'--version', '-V', '--help', '-h', '--init', '--clear-cache', '--clear-global-cache', 'list', 'help',
                  'clear-result-cache', 'dump-parameters', 'diagnose', 'completion', 'worker', 'fixer:worker'}
-STATIC_VALUE_OPTS = {'-c', '--configuration', '--config', '-l', '--level', '-a', '--autoload-file', '--memory-limit',
+STATIC_VALUE_OPTS = {'-b', '--generate-baseline', '-c', '--configuration', '--config', '-l', '--level', '-a', '--autoload-file', '--memory-limit',
                      '--error-format', '--output-format', '--threads', '--report', '-r', '--root', '--set-baseline',
                      '--use-baseline', '--php-version'}
 DOCKER_RUN_VALUE_OPTS = {'-v', '--volume', '-w', '--workdir', '-e', '--env', '--env-file', '-u', '--user', '--name',
@@ -479,11 +480,14 @@ def _wrapper_step(prog, args):
             return ('hit', ('e2e', 'ddev e2e (suite e2e del proyecto)'))
         if pos and pos[0] == 'exec':
             return ('argv', _skip_opts(args[args.index('exec') + 1:], {'-s', '--service', '-d', '--dir'}))
-        if pos and pos[0] in ('composer',) + STATIC_TOOLS:
+        if pos and pos[0] in ('composer', 'php') + STATIC_TOOLS:
             return _static_inside(args[args.index(pos[0]):])
         if _FIND_STACK and pos and pos[0] in ('start', 'restart'):
             return ('hit', (STACK, f'ddev {pos[0]} (arranca los contenedores del proyecto)'))
         return ('light',)
+    if prog == 'symfony' and args[:1] in (['php'], ['composer']):
+        step = _static_inside(args)
+        return step if step[0] == 'argv' else None
     if prog in ('docker', 'docker-compose', 'podman'):
         return _docker_step(prog, args)
     return None
@@ -515,13 +519,14 @@ def _docker_step(prog, args):
 
 
 def _static_inside(argv):
-    """What `docker run` or `ddev composer` runs is judged only for a static analysis; whatever else it does stays light."""
+    """What `docker run` or `ddev composer` runs is judged only when it runs a static analysis, and then with all that goes
+    with it; whatever else it does stays light."""
     global _COLLECT
     if _FIND_APP or _FIND_STACK:
         return ('light',)
     saved, _COLLECT = _COLLECT, None
     try:
-        return ('hit', _static_hit('en un contenedor')) if uses_every_core(argv) else ('light',)
+        return ('argv', argv) if uses_every_core(argv) else ('light',)
     finally:
         _COLLECT = saved
 
@@ -1192,7 +1197,7 @@ def _check(argv):
         if pos[:1] == ['exec'] and len(pos) > 1:
             return _check_static(_base(pos[1]), args[args.index(pos[1]) + 1:])
         pos = pos[1:] if pos[:1] in (['run'], ['run-script']) else pos
-        return _static_hit(f'composer {pos[0]}') if pos and STATIC_NAME_RE.match(pos[0]) else None
+        return _static_hit(f'composer {pos[0]}') if pos and _static_name(pos[0]) and not set(args) & STATIC_NO_RUN else None
     if argv == [prog]:     # the bare word is a `case` pattern of a script; a run names its path or has arguments
         return None
     return _check_static(prog[:-len('.phar')] if prog.endswith('.phar') else prog, args)
@@ -1207,7 +1212,9 @@ def _check_static(prog, args):
     explicit files, which phpstan does not share out among processes."""
     if prog not in STATIC_TOOLS or set(args) & STATIC_NO_RUN:
         return None
-    if ('--debug' in args if prog == 'phpstan' else '--threads=1' in args or '--threads 1' in ' '.join(args)):
+    alone = '--debug' in args if prog == 'phpstan' else \
+        '--threads=1' in args or ('--threads', '1') in zip(args, args[1:])
+    if alone:
         return None
     files = [a for a in _positionals(args, STATIC_VALUE_OPTS) if a not in ('analyse', 'analyze')]
     if files and len(files) <= MAX_LIGHT_TEST_FILES and all(f.endswith('.php') and not glob.has_magic(f) for f in files):
@@ -1215,9 +1222,17 @@ def _check_static(prog, args):
     return _static_hit(prog)
 
 
+def _static_name(name):
+    """Is this composer script or make target the analysis (`phpstan`, `stan:ci`), and not its install or its help?"""
+    return bool(STATIC_NAME_RE.match(name)) and not set(re.split(r'[:_-]', name)) & STATIC_OTHER_WORDS
+
+
 def _static_script(argv):
-    """A shell script told by name to run the analysis (`checks.sh lint phpstan`); what else it does is not known."""
-    if argv[0].endswith('.sh') and set(argv[1:]) & set(STATIC_TOOLS):
+    """A shell script told by name to run the analysis (`checks.sh lint phpstan`), and not to install it; what else it does is
+    not known."""
+    words = {word for name in [_base(argv[0])] + argv[1:] if name[:1] != '-' for word in re.split(r'[.:_-]', name)}
+    if argv[0].endswith('.sh') and set(argv[1:]) & set(STATIC_TOOLS) and not (words | set(argv[1:])) & (
+            STATIC_OTHER_WORDS | STATIC_NO_RUN):
         return _static_hit(' '.join([_base(argv[0])] + argv[1:]))
     return None
 
@@ -1413,7 +1428,7 @@ def _check_make(args):
             return ('render', f'make {t} (render de vídeo: todos los núcleos durante minutos)')
         if MAKE_HEAVY_RE.match(t):
             return ('gate', f'make {t} (puerta de calidad o suite)')
-    static = [t for t in targets if STATIC_NAME_RE.match(t)]
+    static = [t for t in targets if _static_name(t)]
     return _static_hit(f'make {static[0]}') if static else None     # last: with a suite beside it, the suite decides
 
 
@@ -1488,7 +1503,8 @@ def classify_process(argv, cwd=None):
 
 
 def classify_command(command, _depth=0, _outside=False, cwd=None):
-    """Classify a shell command line. Returns (kind, reason) for the first heavy simple command, else None.
+    """Classify a shell command line. Returns (kind, reason) for the first heavy simple command, else None. A static analysis
+    gives its kind only when nothing else there is heavy: the suite, the browsers or the model beside it keep their limits.
 
     `cwd` is the directory the line starts in (default: the process cwd); `cd X` inside the line moves it, so
     relative test directories are counted where the command would really run."""
@@ -1498,6 +1514,7 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
     saved = _CWD
     saved_loop = _LOOP
     saved_depth = len(_LOOPS)
+    static = None
     if cwd:
         _CWD = cwd
     try:
@@ -1525,8 +1542,10 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
             result = _timed_run(argv, _depth) if _FIND_TIMED else classify_argv(argv, _depth, _outside)
             if result and ((not _FIND_APP and not _FIND_STACK) or (_FIND_APP and result[0] == APP_BUILD)
                            or (_FIND_STACK and result[0] == STACK)):
-                return result
-        return None
+                if result[0] != STATIC:
+                    return result
+                static = static or result
+        return static
     finally:
         _CWD = saved
         _LOOP = saved_loop

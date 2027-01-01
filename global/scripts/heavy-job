@@ -142,8 +142,8 @@ queue held by one of them keeps short jobs out (reason `reserved`), as for memor
     gated `run` jobs that hold slots use together less than `admission_cpu_escape_jobs_max_pct` (25) of the machine (0: when there
     is none): then the load is not theirs. A job that cannot be measured (no json, less than 10 s seen, a container client
     in its tree) counts as busy. The ledger says `cpu_escape` and the clock starts again. Short and rest jobs never wait for it,
-    but for a static analysis with a worker per core (phpstan, psalm) in the rest group: it waits here, for no cpu slot, and the
-    rest jobs behind it go on meanwhile.
+    but for a static analysis with a worker per core (phpstan, psalm) in the rest group: it waits here, for no cpu slot and with
+    an escape clock of its own, and the rest jobs behind it go on meanwhile.
   - Both escapes are for who waits: a `--no-wait` try neither renews their clocks nor starts through them.
 The waiters of a queue share one scan of /proc (`scan.json` in the state dir, reused for `scan_share_s`, 15; 0: off); the
 job that is about to start always looks again.
@@ -2535,6 +2535,7 @@ def wait_fresh_s():
 IO_WAIT_FILE = 'io-wait.json'    # since when the queue waits on `io-pressure` (the escape clock)
 DISK_WAIT_FILE = 'disk-wait.json'    # since when the queue waits on `disk` (for `status`)
 CPU_WAIT_FILE = 'cpu-wait.json'    # since when a compile-and-test job waits with the CPU above its limit (escape clock)
+LIGHT_CPU_WAIT_FILE = 'cpu-wait-light.json'    # the same for a static analysis of the rest group: neither takes the other's turn
 
 
 def pressure_wait_path(name=PRESSURE_WAIT_FILE):
@@ -2887,11 +2888,16 @@ def container_client(root, pid):
     return any(os.path.basename(part.decode('utf-8', 'replace')) in CONTAINER_CLIENTS for part in argv)
 
 
+def cpu_wait_file(spec):
+    """The escape clock of a group: with one for both, each analysis let in would make the waiting suites start again."""
+    return CPU_WAIT_FILE if spec['name'] == CPU_POOL else LIGHT_CPU_WAIT_FILE
+
+
 def cpu_escape_open(spec, directory, held, settings, now):
     """The CPU can stay busy with work no job started: after `admission_cpu_escape_after_min` above the limit, one job goes in
     when the gated `run` jobs that hold slots use together less than `admission_cpu_escape_jobs_max_pct` of the machine (0:
     when there is none). One that cannot be measured counts as busy."""
-    since = wait_since(CPU_WAIT_FILE)
+    since = wait_since(cpu_wait_file(spec))
     if since is None or now - since < settings['admission_cpu_escape_after_min'] * 60:
         return False
     jobs = gated_runs(spec, directory, held)
@@ -6094,7 +6100,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                         escaped = block is None
                 cpu_escaped = False
                 if block is not None and block['reason'] == 'cpu-pressure' and not no_wait:
-                    pressure_wait_mark(True, CPU_WAIT_FILE)
+                    pressure_wait_mark(True, cpu_wait_file(spec))
                     if cpu_escape_open(spec, directory, held, ios, time.time()):
                         block, cpu_escaped = None, True
                 if need_pct is not None:
@@ -6153,7 +6159,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                               f'{ios["admission_cpu_escape_after_min"]:g} min saturada y los trabajos pesados en marcha casi no '
                               'la usan: arranco este por la salida de emergencia (cpu_escape).', file=sys.stderr)
                     if cpu_gated and ios['admission_cpu_some_max_pct'] > 0:
-                        pressure_wait_mark(False, CPU_WAIT_FILE)      # the next one waits its own time
+                        pressure_wait_mark(False, cpu_wait_file(spec))      # the next one waits its own time
                     if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
                         pressure_wait_mark(False, DISK_WAIT_FILE)
                     waits_mark(None)
@@ -6186,7 +6192,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
             if io_block(ios, io_now) is not None:
                 pressure_wait_mark(True, IO_WAIT_FILE)
         if cpu_gated and ios['admission_cpu_some_max_pct'] > 0 and not no_wait and cpu_block(ios, cpu_reading()):
-            pressure_wait_mark(True, CPU_WAIT_FILE)     # like the I/O clock: whatever rule this poll reports
+            pressure_wait_mark(True, cpu_wait_file(spec))     # like the I/O clock: whatever rule this poll reports
         waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
