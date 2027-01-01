@@ -8,6 +8,7 @@ _NOTICES = {
     'unknown': 'The recovery of the supervisor could not be told: the answer was not understood.',
     'false-stop': 'The supervisor was working when it was stopped. It got its message.',
     'held': 'The supervisor is stopped and its message waits ({cause}).',
+    'unasked': 'A held supervisor woke without your yes and read {cause} tokens: nothing is stopped until the probe passes again.',
     'unheld': 'The supervisor is hung and is not stopped: {cause}.',
     'budget': 'The supervisor is silent and there are no more attempts for today.',
     'person': 'The supervisor is silent: it waits for you, in a dialog or a permission.',

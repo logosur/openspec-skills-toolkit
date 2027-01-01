@@ -12,9 +12,9 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import resume_cost  # noqa: E402
-import resume_ledger  # noqa: E402
 import toolkit_config  # noqa: E402
 
+GRANTED = ('GRANT', 'GRANT below threshold')     # those of resume_ledger, which this does not load
 KEPT = 20
 HEAD = 500
 GRANT_S = 300
@@ -60,7 +60,7 @@ def granted(hold, ids, now):
     for line in reversed(lines):
         try:
             row = json.loads(line)
-            if (row.get('target') in ids and row.get('verdict') in resume_ledger.GRANTED and not row.get('peek')
+            if (row.get('target') in ids and row.get('verdict') in GRANTED and not row.get('peek')
                     and row['at'] > hold['since'] and 0 <= now - row['at'] <= GRANT_S
                     and row['at'] not in hold.get('used', [])):
                 return row['at']

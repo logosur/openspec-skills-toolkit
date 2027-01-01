@@ -48,7 +48,7 @@ unless the event carries something attached.
 - [x] 3.4b Hook `recovery-hold` in two parts: the first tells what is typed and lets it pass before anything that can fail; the second with a limit of
   30 seconds, the entry with 120; in `global/settings/hooks.supervision.json` and its install step; the file of the hold in step 3, with what the
   session scheduled; the kept notices in the message (R11)
-- [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, each way with the line that decided;
+- [x] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, each way with the line that decided;
   `unasked` in the timer (R12)
 - [ ] 3.4d `recover --release` (R13)
 - [ ] 3.4e The file with the phrases of A23, which only the hook reads; `project-pause` is not edited; its check against

@@ -15,6 +15,9 @@ from . import hold
 from .. import census, lock, transcripts, util
 
 HOOK = 'recovery-hold'
+# The hook and what it loads (D22): a change in any of them voids what was proven. Not the file of phrases.
+PARTS = (f'hooks/{HOOK}', 'scripts/lib/recovery_hold_first.py', 'scripts/lib/recovery_hold_second.py',
+         'scripts/lib/resume_cost.py', 'scripts/lib/toolkit_config.py')
 BLOCKED_WAYS = {
     'command': 'leave a background command that ends, and let the session rest',
     'monitor': 'leave a monitor that speaks',
@@ -79,11 +82,14 @@ def _sha(data):
 
 
 def hook_digest():
+    found = []
     try:
-        with open(os.path.join(claude_dir(), 'hooks', HOOK), 'rb') as fh:
-            return _sha(fh.read())
+        for part in PARTS:
+            with open(os.path.join(claude_dir(), part), 'rb') as fh:
+                found.append(_sha(fh.read()))
     except OSError:
         return None
+    return _sha(''.join(found).encode('ascii'))
 
 
 def _settings(folder, name):
@@ -246,6 +252,9 @@ def observe(way, cli):
         return f'NOT PROVEN {way}: the event did not come (the hook wrote no decision for that session)'
     last = decisions[-1]
     data = load() or {}
+    if (data.get('void') or {}).get('by') == 'unasked':      # one escaped: every way has to be proven again
+        data.pop('void')
+        data['results'] = {}
     if last.get('at') <= data.get('last_observed', 0):
         return f'NOT PROVEN {way}: the last decision of that session is already counted; open the way again'
     version = cli_version(cli)
@@ -277,9 +286,9 @@ def observe(way, cli):
     return f'PROVEN {way} by line {last.get("line")}, {"with" if last.get("second") else "without"} the second part'
 
 
-def void(why):
+def void(why, by=None):
     data = load() or {}
-    data['void'] = {'why': why, 'at': time.time()}
+    data['void'] = {'why': why, 'at': time.time(), 'by': by}
     data.setdefault('results', {})
     save(data)
 
@@ -294,20 +303,30 @@ def _counts(turn):
     return opened in AUTOMATIC or bool(turn.get('turnOrigin'))
 
 
-def check_records(turns, typed):
+def check_records(turns, typed, of=None, at=None):
     """Pass lines 2 to 6 (`typed`, the text test of the hook) over the automatic turns of the records. One taken for typed
-    voids the result, with its first words; otherwise the check is dated."""
+    voids the result, with its first words; otherwise the check is dated. One that escaped stays void."""
     data = load() or {}
     data.setdefault('results', {})
     for turn in turns:
-        if _counts(turn) and typed(turn.get('text') or ''):
+        if _counts(turn) and typed(turn):
             data['void'] = {'why': f'an automatic turn would be taken for typed: «{(turn.get("text") or "")[:60]}»',
-                            'at': time.time()}
+                            'at': time.time(), 'by': 'records'}
             break
     else:
-        data.pop('void', None)
-        data['checked'] = time.time()
+        if (data.get('void') or {}).get('by') != 'unasked':
+            data.pop('void', None)
+        data['checked'], data['checked_of'] = at or time.time(), of     # from when it began to read
     save(data)
+
+
+def set_hold(cli, without_second=False):
+    """Hold the throwaway session `cli` for the probe: an old last answer, what it has scheduled so far."""
+    values = {'probe': True, 'session': None, 'since': time.time(), 'answered': time.time() - 86400,
+              'scheduled': hold.scheduled(cli) or [], 'process': None, 'notices': [], 'more': 0,
+              'without_second': without_second}
+    hold.change(cli, lambda _old: values)
+    return f'HELD {cli} {"without" if without_second else "with"} the second part: open the way now'
 
 
 def report():
@@ -328,4 +347,5 @@ def report():
     checked = data.get('checked')
     print('CHECKED ' + time.strftime('%F %R', time.localtime(checked)) if checked else
           'NOT CHECKED the records have not been checked against the list')
-    print('Open a way in a throwaway session with a hold, then: supervisor-lock recover --probe --way <way> --of <cli id>')
+    print('For each way, in a throwaway session: supervisor-lock recover --probe --of <cli id> [--without-second], open '
+          'the way, then the same with --way <way>')

@@ -1,7 +1,9 @@
 """The hook `recovery-hold` (change recover-hung-supervisor, tasks 1.5 and 1.6; R11, R13, design D22). It runs as
 installed, on a synthetic home and process table."""
+import ast
 import json
 import os
+import sys
 import re
 import shutil
 import subprocess
@@ -15,7 +17,7 @@ from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_recovery_attempt import AttemptBase, module
 
 GLOBAL = os.path.join(REPO_ROOT, 'global')
-PARTS = ('hooks/recovery-hold', 'scripts/lib/recovery_hold_second.py', 'scripts/lib/recovery_hold.phrases')
+PARTS = ('hooks/recovery-hold', 'scripts/lib/recovery_hold_first.py', 'scripts/lib/recovery_hold_second.py', 'scripts/lib/recovery_hold.phrases')
 MIN = 60
 APP = ('bash', 'claude', 'disclaimer', 'claude-desktop', 'gnome-shell')
 
@@ -140,8 +142,18 @@ class WayInTest(HoldBase):
         self.blocked('', attachments=[])
         self.blocked(REMINDER)
 
+    def test_without_the_first_file(self):
+        os.remove(self.path('scripts', 'lib', 'recovery_hold_first.py'))
+        self.passes('continue')
+        self.blocked(NOTICES[0])
+
     def test_without_the_second_part(self):
         os.remove(self.path('scripts', 'lib', 'recovery_hold_second.py'))
+        self.both_ways()
+        self.assertEqual({one['second'] for one in self.log()}, {False})
+
+    def test_held_by_the_probe_without_it(self):
+        self.hold(without_second=True)
         self.both_ways()
         self.assertEqual({one['second'] for one in self.log()}, {False})
 
@@ -279,6 +291,12 @@ class HoldTest(HoldBase):
 
 
 class EntryTest(unittest.TestCase):
+    def test_the_second_part_knows_the_verdicts_of_the_gate(self):
+        with open(os.path.join(GLOBAL, 'scripts', 'lib', 'recovery_hold_second.py'), encoding='utf-8') as fh:
+            said = re.search(r"^GRANTED = (\(.*?\))", fh.read(), re.M).group(1)
+        with mock.patch.object(sys, 'path', [os.path.join(GLOBAL, 'scripts', 'lib')] + sys.path):
+            self.assertEqual(ast.literal_eval(said), __import__('resume_ledger').GRANTED)
+
     def test_its_own_entry_with_room_for_both_parts(self):
         with open(os.path.join(GLOBAL, 'settings', 'hooks.supervision.json'), encoding='utf-8') as fh:
             groups = json.load(fh)['UserPromptSubmit']
@@ -299,7 +317,7 @@ class EntryTest(unittest.TestCase):
         plain = re.sub(r"CONFIG\['[^']*'\]", '', block)   # the markers of the configuration open with «[»
         words = [one for one in re.findall(r"'([^']*)'", plain) if one[:1].isalpha()]
         self.assertTrue(words)
-        with open(os.path.join(GLOBAL, 'hooks', 'recovery-hold'), encoding='utf-8') as fh:
+        with open(os.path.join(GLOBAL, 'scripts', 'lib', 'recovery_hold_first.py'), encoding='utf-8') as fh:
             hook = fh.read()
         for word in words:
             self.assertIn(f'"{word}"', hook)

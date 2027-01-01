@@ -284,7 +284,8 @@ def build_parser():
     p.add_argument('--order', metavar='WORDS', help='the words the developer has just written')
     p.add_argument('--probe', action='store_true', help='which ways of opening a turn the hold has been proven to stop')
     p.add_argument('--way', help='with --probe and --of: record what that session just showed for this way')
-    p.add_argument('--of', metavar='CLI_ID', help='with --probe --way: the throwaway session')
+    p.add_argument('--of', metavar='CLI_ID', help='with --probe: the throwaway session; alone, holds it')
+    p.add_argument('--without-second', action='store_true', help='with --probe --of: hold it as if the second part of the hook were missing')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.set_defaults(recovery=recover_run)
     p.add_argument('--plan', action='store_true',

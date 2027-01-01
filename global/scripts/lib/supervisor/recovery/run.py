@@ -5,7 +5,7 @@ import hashlib
 import os
 import time
 
-from . import facts, probe, record, rules, texts
+from . import facts, probe, record, records, rules, texts
 from .. import accounting, human_turns, lock, revival, settings, transcripts, util
 
 SLEEP_S = 5
@@ -413,6 +413,11 @@ def for_timer(machine):
                 or attempt['step'] == 'sent' and machine.arrived(attempt['session'], attempt['digest'],
                                                                  attempt['stopped_at']):
             advance(machine, attempt['id'])
+    for step in (lambda: records.sweep(machine), records.daily):
+        try:
+            step()
+        except Exception as err:                          # the rest of the pass goes on
+            _wrote(f'the records of the hold could not be read: {type(err).__name__}: {str(err)[:200]}')
     rows = machine.rows()
     if rows is None:
         _wrote('the list of the inventory could not be read: the rows were not looked at')
@@ -482,12 +487,18 @@ def _listing(machine):
 
 def cmd_recover(args):
     if getattr(args, 'probe', False):
-        if args.way or args.of:
-            if not (args.way and args.of):
-                util.die('recover --probe: give both --way and --of, or neither', 2)
+        if args.way and not args.of:
+            util.die('recover --probe --way: give --of <cli id> too', 2)
+        if args.way:
             print(probe.observe(args.way, args.of))
-            return
-        probe.report()
+            held = records.hold.read(args.of)
+            if held and held.get('probe'):                # ready for the next way
+                probe.set_hold(args.of, held.get('without_second', False))
+        elif args.of:
+            print(probe.set_hold(args.of, getattr(args, 'without_second', False)))
+        else:
+            records.daily()
+            probe.report()
         return
     machine = facts.Machine()
     if args.list:
