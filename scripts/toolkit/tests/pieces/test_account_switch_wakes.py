@@ -431,8 +431,11 @@ class LifetimeTests(SwitchWorld):
 
     def test_done_closes_it_when_nothing_waits_or_the_owner_forces_it(self):
         self.age(1, resume_deferred=True, resume_why='denegada')
+        self.assertEqual(1, self.command('cmd_done')[0], 'the supervisors before it were never sent their wake')
+        self.settled = {s['sessionId'] for s in self.stored()['sessions'] if s.get('resume_why') != 'denegada'}
         self.assertEqual(0, self.command('cmd_done')[0])
         self.assertTrue(self.stored()['done'])
+        self.settled = set()
         self.age(1, resume_deferred=True, resume_why='cupo')
         self.assertEqual(0, self.command('cmd_done', force=True)[0])
         self.assertTrue(self.stored()['done'])

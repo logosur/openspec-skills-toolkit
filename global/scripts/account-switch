@@ -1680,6 +1680,16 @@ def supervisors_pass():
     return cfg["enabled"] and cfg["after_switch_supervisors"]
 
 
+def pass_off_words():
+    """The one line of `status` and `audit` while the approval is on and the supervisors have no pass: after a switch each one
+    above the threshold waits for his answer. None when they have it, or when there is no approval to pass."""
+    cfg = _toolkit_config("resume-approval", {"enabled": False, "after_switch_supervisors": False})
+    if not cfg["enabled"] or cfg["after_switch_supervisors"]:
+        return None
+    return ("Aviso: las supervisoras no vuelven solas tras un cambio de cuenta; cada una cara espera tu visto bueno, porque "
+            "`after_switch_supervisors` está apagada en la configuración de `resume-approval`.")
+
+
 def resume_approval(ids, source="account-switch", texts=None, peek=True, switch=None):
     """Ask the resume approval (`resume-approval admit`, through the supervision client) for these sessions, in order.
     None when it is not in use (the piece is off, or the command is not installed): everything is granted. Otherwise
@@ -3166,7 +3176,9 @@ def cmd_mine(args):
 
 def cmd_done(args):
     """Only the claimant closes the event: a stale session reading old steps must not end what another handles.
-    No session id (the developer in a terminal) or --force closes it as before."""
+    While a supervisor still has to be sent its wake, whatever holds it, only --force closes it: a wake that leaves after the
+    switch was closed is refused as an old one. The rest keeps the old rule: no session id (the developer in a terminal) or
+    --force closes it."""
     caller = caller_id(args)
     with locked():
         event = load(EVENT, None)
@@ -3176,13 +3188,15 @@ def cmd_done(args):
                 print("No: este aviso de cambio de cuenta es de otra sesión; no hace falta que hagas nada. "
                       "Sigue con tu tarea.")
                 return 1
-            owed = [] if args.force or not caller else [
-                s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])
-                and (s.get("resume_why") in switch_event.WAITS or cut_again_at(s["cliSessionId"], event["at"]))]
+            waiting = [] if args.force else [r for r in supervisors_stopped(event) if not r["denied"]]
+            owed = [supervisor_words(r) for r in waiting] + ([] if args.force or not caller else [
+                f"{s.get('title') or '?'} ({s['sessionId']}) · {s.get('resume_why') or 'cortada otra vez por el límite'}"
+                for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])
+                and s["sessionId"] not in {r["sessionId"] for r in waiting}
+                and (s.get("resume_why") in switch_event.WAITS or cut_again_at(s["cliSessionId"], event["at"]))])
             if owed:
                 print("No: el cambio no ha terminado; estas sesiones siguen paradas y esperan su turno:\n" + "\n".join(
-                    f"- {s.get('title') or '?'} ({s['sessionId']}) · {s.get('resume_why') or 'cortada otra vez por el límite'}"
-                    for s in owed) + "\nVuelve a ejecutar `~/.claude/scripts/account-switch mine` más tarde. Si tu turno "
+                    "- " + line for line in owed) + "\nVuelve a ejecutar `~/.claude/scripts/account-switch mine` más tarde. Si tu turno "
                     "acaba antes, no hagas nada: la tarea de reanimación sigue con ellas.")
                 return 1
             missing = [] if args.force or not caller or rc_overdue(event) else rc_view(event)["owed"]
@@ -3409,6 +3423,8 @@ def cmd_status(args):
         return 0
     print(f"Último cambio: {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}, de {'/'.join(map(str, event['from']))}"
           f" a {'/'.join(event['to'])}")
+    if pass_off_words():
+        print(pass_off_words())
     print(f"Reclamado por: {event.get('claimed_by') or 'nadie'} · terminado: {'sí' if event.get('done') else 'no'}")
     print(audit_summary(event.get("audit") if (event.get("audit") or {}).get("event") == event.get("id") else None))
     if not event.get("done") and not event_expired(event):
@@ -3913,9 +3929,11 @@ def cmd_audit(args):
             save(EVENT, late)
     if args.json:
         print(json.dumps({"event": event.get("id"), "exit": code, "result": result, "checks": checks,
-                          "sidebar_plan": plan}, ensure_ascii=False, indent=1))
+                          "notice": pass_off_words(), "sidebar_plan": plan}, ensure_ascii=False, indent=1))
     else:
         print(f"Cambio de cuenta del {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}: {result}.")
+        if pass_off_words():
+            print("  " + pass_off_words())
         words = {"ok": "ok", "difference": "DIFERENCIA", "unknown": "sin comprobar"}
         for c in checks:
             print(f"  {words[c['status']]:13} {c['title']}")
