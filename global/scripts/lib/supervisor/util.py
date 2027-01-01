@@ -171,3 +171,9 @@ def reports_ids(owner):
     ids = [owner['reports']] if isinstance(owner.get('reports'), str) and owner['reports'] else []
     previous = owner.get('reports_previous')
     return ids + [i for i in (previous if isinstance(previous, list) else []) if isinstance(i, str) and i]
+
+
+def reclaimed_id(lock):
+    """The session a lock was reclaimed from, or None: written as its record or as its identifier alone."""
+    former = lock.get('reclaimed_from')
+    return former.get('session_id') if isinstance(former, dict) else former if isinstance(former, str) else None

@@ -151,7 +151,7 @@ def _stated(row, ids, key, locks):
             if lock.get(field) in ids:
                 return name, lock.get('session_id')
     for lock in locks:
-        if (lock.get('reclaimed_from') or {}).get('session_id') in ids or former(row, lock):
+        if util.reclaimed_id(lock) in ids or former(row, lock):
             return REPLACED, lock.get('session_id')
     released, held = _released(key), {lock.get('key'): lock for lock in locks}
     for lock_key, entries in released.items():

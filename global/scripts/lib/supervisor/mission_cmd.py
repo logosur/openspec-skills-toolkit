@@ -878,7 +878,7 @@ def cmd_park(args):
 def _replaced(locks):
     out = set()
     for owner in locks:
-        former = (owner.get('reclaimed_from') or {}).get('session_id')
+        former = util.reclaimed_id(owner)
         out.update([former] if former else [])
         out.update(one for one in owner.get('reports_previous') or [] if isinstance(one, str))
     return out
