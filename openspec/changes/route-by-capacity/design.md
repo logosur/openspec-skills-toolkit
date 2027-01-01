@@ -250,3 +250,16 @@ the job would only look smaller than it is, so it keeps them.
 The same suite took from 31 to 37 minutes, and nothing in the result said why. Two figures tell the cases apart: a processor that is idle
 half of the time (the tests wait for something, so more of them fit at a time) and one that the host shares (nothing to correct here). They
 come from `/proc/stat` before and after the command, for the whole machine, which in the cloud is only for the run.
+
+## D19 — What a job writes (LR29)
+
+`stalled` came from two signs, processor and output, and a job that saves pictures gives neither: it waits for a browser and prints at the
+end. The kernel already counts what each process sends to disk and adds the finished children to who waited for them, so it costs one small
+file per process and nobody walks folders. `write_bytes` and not `wchar`: the second also counts pipes and terminals, where a job that only
+talks to itself would look alive. Less than 1 MiB is not proof of work (a browser left open touches its profile), and that is why it says
+`unknown` and not `progressing`.
+
+## D20 — The list of tests, not only their number
+
+The guard of the full suite compared two numbers, so a lost test and a new one that ran twice would cancel out. It compares names now, and
+says which ones are missing. The mark it prints lets two runs be compared without carrying seven thousand names.

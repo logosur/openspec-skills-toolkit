@@ -41,6 +41,7 @@
 - [x] 9.4 A job that works in a container is not called stalled (LR25)
 - [x] 9.5 A waiter loads the program again when another one is installed (LR26)
 - [x] 9.6 A long job gives back the slots that others wait for, in a pool of any size (LR27)
+- [x] 9.7 A job that writes to disk is not called `stalled` (LR29)
 
 ## 10. What a cloud run costs
 - [x] 10.1 The machine of every result: model, processor used, processor taken by the host (LR28)
@@ -54,7 +55,8 @@
 - [x] 7.2d Independent review of section 9 (five important findings) and of LR24 (one medium), corrected with their tests
 - [x] 7.3 Full suite in the cloud (LR1 to LR25)
 - [ ] 7.3b Full suite in the cloud with LR26
-- [ ] 7.3c Full suite in the cloud with LR27, LR28 and the pool of files, under 15 minutes
+- [ ] 7.3c Full suite in the cloud with LR27 to LR29 and the pool of files, under 15 minutes
+- [x] 7.3d The names of the tests before and after the pool of files: none lost
 - [x] 7.4 Integration and installation, with the private copies of the machine (whoever integrates)
 - [ ] 7.4b The same for LR26, checked with a job that waits while it is installed
 - [ ] 7.5 `affected.here` in this repository's recipe and one real request on the machine; then the `here` line offered to the

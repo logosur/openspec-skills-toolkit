@@ -6,6 +6,7 @@ same files into N shards and runs each shard in its own process, so a pass takes
 
   python3 scripts/cloud/suite_shards.py plan [--shards N]
   python3 scripts/cloud/suite_shards.py run  [--shards N] [--workers N] [--timeout SECONDS]
+  python3 scripts/cloud/suite_shards.py names
 
 With more shards than workers (`--workers`), that many run at a time and the next one starts as soon as one ends. With
 `--shards 0` every file is a shard of its own: a split made beforehand is as good as its guess of what each file takes,
@@ -33,8 +34,10 @@ The runner (`run`):
     `behavior_check run --all --ran FILE`, which then has no need to run the contract tests a second time;
   - says how long the tests of each file took (`seconds per file`, the slowest first, in every shard's own clock) and how
     much processor all of them used out of what the machine had: what to look at before changing the split;
-  - counts the tests `discover` finds, in a process of its own, and fails when the shards ran another number (the
-    guard that proves no test was lost);
+  - asks `discover` which tests there are, in a process of its own, and fails when the shards ran another number or
+    other ones, with their names (the guard that proves no test was lost);
+  - prints a short mark of the list of tests that ended. `names` prints the list `discover` finds in a checkout, running
+    none, and its mark: the same mark in two runs, or in a run and a list, is the same tests;
   - ends with the lines run_step of scripts/cloud/full-suite.sh reads: `Ran <N> tests in <S>s` and, on failure,
     `FAILED (failures=<F>, errors=<E>)` (`OK` when green), with `, skipped=<K>` added when tests were skipped: a skipped
     test counts as run for `Ran` and for discover alike, so only that number shows a shard that started skipping.
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import re
@@ -69,8 +73,13 @@ RAN = re.compile(r'^Ran (\d+) tests? in ', re.M)
 RESULT = re.compile(r'^(?:FAILED|OK) \((.*)\)\s*$', re.M)
 COUNT_LINE = re.compile(r'^DISCOVER_COUNT (\d+)\s*$', re.M)
 COUNT_CODE = ('import sys, unittest\n'
+              'def ids(s):\n'
+              '    for t in s:\n'
+              '        yield from ids(t) if isinstance(t, unittest.TestSuite) else (t.id(),)\n'
               's = unittest.defaultTestLoader.discover(sys.argv[1], top_level_dir=sys.argv[2])\n'
+              'open(sys.argv[3], "w", encoding="utf-8").write("\\n".join(sorted(ids(s))))\n'
               'print("DISCOVER_COUNT", s.countTestCases())\n')
+NAMES_SHOWN = 20
 
 
 class PlanError(Exception):
@@ -331,6 +340,36 @@ def run_jobs(jobs: list[Job], on_done, workers: int | None = None) -> None:
             job._signal(signal.SIGKILL)
 
 
+def counter_job(args, root: Path, work: Path) -> Job:
+    """The process that asks `discover` which tests there are: their number in its log, their names in `names.txt`."""
+    return Job('discover count', [sys.executable, '-c', COUNT_CODE, args.tests_dir, args.top, str(work / 'names.txt')],
+               shard_env(work, 0, not getattr(args, 'shared_home', False)), work / 'count.log', COUNT_TIMEOUT_S, root)
+
+
+def discovered(job: Job, work: Path) -> set[str] | None:
+    """The names `discover` finds, or None when it did not end well or its list is not as long as its count."""
+    found = COUNT_LINE.findall(job.text())
+    if job.code != 0 or not found:
+        return None
+    try:
+        names = (work / 'names.txt').read_text(encoding='utf-8').split('\n')
+    except OSError:
+        return None
+    names = {name for name in names if name}
+    return names if len(names) == int(found[-1]) else None
+
+
+def digest(names) -> str:
+    """One short mark for a list of tests: two runs with the same mark ran the same tests."""
+    return hashlib.sha256('\n'.join(sorted(names)).encode()).hexdigest()[:16]
+
+
+def some(names) -> str:
+    names = sorted(names)
+    more = f' and {len(names) - NAMES_SHOWN} more' if len(names) > NAMES_SHOWN else ''
+    return ', '.join(names[:NAMES_SHOWN]) + more
+
+
 def children_cpu() -> float:
     """The processor seconds of the children waited for so far, with theirs."""
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -370,8 +409,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
                   file=out, flush=True)
     counter = None
     if args.expect_tests is None:
-        counter = Job('discover count', [sys.executable, '-c', COUNT_CODE, args.tests_dir, top],
-                      shard_env(work, 0, not args.shared_home), work / 'count.log', COUNT_TIMEOUT_S, root)
+        counter = counter_job(args, root, work)
         jobs.insert(0, counter)
     workers = args.workers or len(jobs)
     print(f'suite-shards: {count} shards, {workers} at a time', file=out, flush=True)
@@ -426,17 +464,22 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
     cores = os.cpu_count() or 1
     print(f'suite-shards: processor: {used:.0f}s used of {cores * wall:.0f}s ({cores} cores for {wall:.0f}s)', file=out)
 
-    expected = args.expect_tests
+    expected, absent, extra = args.expect_tests, set(), set()
     if counter is not None:
-        found = COUNT_LINE.findall(counter.text())
-        if counter.code == 0 and found:
-            expected = int(found[-1])
+        known = discovered(counter, work)
+        if known is not None:
+            expected, absent, extra = len(known), known - set(ended), set(ended) - known
         else:
             print(f'suite-shards: GUARD could not count the tests discover finds (exit {counter.code}); counter output:\n'
                   f'{counter.text()}', file=out)
-    if expected is None or expected != ran_total:
+    print(f'suite-shards: list of the {len(ended)} tests that ended: {digest(ended)}', file=out)
+    if expected is None or expected != ran_total or absent or extra:
         shown = 'unknown' if expected is None else expected
         print(f'suite-shards: GUARD FAILED: the shards ran {ran_total} tests and discover finds {shown}', file=out)
+        if absent:
+            print(f'suite-shards: GUARD never ended ({len(absent)}): {some(absent)}', file=out)
+        if extra:
+            print(f'suite-shards: GUARD not in discover ({len(extra)}): {some(extra)}', file=out)
         errors_total += 1
         bad.append('guard')
     else:
@@ -451,6 +494,23 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
         return 1
     print(f'OK ({skips[2:]})' if skips else 'OK', file=out, flush=True)
     return 0
+
+
+def names_command(args) -> int:
+    """Print the tests `discover` finds, one per line, and the mark of the list on stderr. It runs none of them."""
+    work = Path(tempfile.mkdtemp(prefix='suite-shards-'))
+    try:
+        job = counter_job(args, Path(args.root).resolve(), work)
+        run_jobs([job], lambda _: None)
+        names = discovered(job, work)
+        if names is None:
+            print(f'suite-shards: discover could not list the tests (exit {job.code}):\n{job.text()}', file=sys.stderr)
+            return 1
+        print('\n'.join(sorted(names)))
+        print(f'suite-shards: list of {len(names)} tests: {digest(names)}', file=sys.stderr)
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def plan_command(args) -> int:
@@ -473,7 +533,7 @@ def main(argv=None) -> int:
     p = sub.add_parser('shard', help='run some test modules in this process and record them (what `run` starts)')
     p.add_argument('--record', required=True)
     p.add_argument('modules', nargs='+')
-    for name in ('plan', 'run'):
+    for name in ('plan', 'names', 'run'):
         p = sub.add_parser(name)
         p.add_argument('--root', default=str(Path(__file__).resolve().parents[2]), help='the repository root')
         p.add_argument('--tests-dir', default=DEFAULT_TESTS_DIR, help='start folder of discover, relative to root')
@@ -493,7 +553,7 @@ def main(argv=None) -> int:
         parser.error('--shards and --workers must be at least 0')
     if args.cmd == 'run':
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # run_jobs' `finally` then stops the workers
-    return plan_command(args) if args.cmd == 'plan' else run(args)
+    return {'plan': plan_command, 'names': names_command, 'run': run}[args.cmd](args)
 
 
 if __name__ == '__main__':

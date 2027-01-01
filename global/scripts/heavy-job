@@ -4336,6 +4336,7 @@ VITALS_FILE = 'vitals.json'
 VITALS_FRESH_S = 600        # a stored sample older than this is not a baseline
 VITALS_KEEP_S = 30          # the stored baseline moves forward only when the window is at least this long
 VITALS_SAMPLE_S = 1.0       # the window of a sample taken on the spot
+VITALS_WRITTEN_KIB = 1024   # a tree that writes this much to disk in the window is working
 
 
 def span_text(seconds):
@@ -4402,6 +4403,24 @@ def tree_totals(root, pids):
     return ticks, rss
 
 
+def tree_written(root, pids):
+    """KiB the processes of `pids` have sent to disk so far (their finished children included: the kernel adds them to who
+    waited for them), False when one of them cannot be read, or None on a system that does not count it."""
+    total = None
+    for pid in pids:
+        try:
+            with open(os.path.join(root, str(pid), 'io'), 'rb') as handle:
+                data = handle.read()
+        except PermissionError:
+            return False
+        except OSError:                     # it ended meanwhile, or the kernel does not count
+            continue
+        found = re.search(rb'^write_bytes: (\d+)', data, re.M)
+        if found:
+            total = (total or 0) + int(found.group(1)) // 1024
+    return total
+
+
 def detached_output_age(info, now):
     """Seconds since the detached job's log last changed, or None for an attached job or an unreadable log."""
     job_id = info.get('detached')
@@ -4426,9 +4445,22 @@ def vitals_verdict(cpu, output_age, window, running_s, min_cpu, stale_s):
     return 'stalled'
 
 
+def verdict_by_disk(written, before, window):
+    """What the disk says of a job that would be `stalled`: no CPU and no output, but it may be saving files. `progressing`
+    when it wrote enough in the window, `unknown` when it wrote something, when that cannot be read, or when the window is too
+    short to tell for a job that has written before; `stalled` otherwise."""
+    if written is None:
+        return 'stalled'
+    if written is False or not isinstance(before, int) or isinstance(before, bool):
+        return 'unknown'
+    if written - before >= VITALS_WRITTEN_KIB:
+        return 'progressing'
+    return 'unknown' if written != before or (window < VITALS_KEEP_S and written) else 'stalled'
+
+
 def job_vitals(holders, now=None, sleep=time.sleep):
-    """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`
-    and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
+    """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`,
+    `written_kib` (what its processes sent to disk in the window; None without a reading) and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
     VITALS_FRESH_S, else over one second on the spot. `container` says that the job works through a container client: its
     processes are not in the tree, so what would be `stalled` is `unknown`. Never raises: a failure leaves the verdict
     `unknown`."""
@@ -4442,7 +4474,8 @@ def job_vitals(holders, now=None, sleep=time.sleep):
     clk = os.sysconf('SC_CLK_TCK') or 100
     work = []
     for info in holders:
-        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'container': False, 'verdict': 'unknown'}
+        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'written_kib': None, 'container': False,
+                  'verdict': 'unknown'}
         info['vitals'] = vitals
         try:
             vitals['output_age_s'] = detached_output_age(info, now)
@@ -4459,7 +4492,8 @@ def job_vitals(holders, now=None, sleep=time.sleep):
             if base and 0 < now - base.get('ts', 0) <= VITALS_FRESH_S:
                 work.append((info, vitals, key, pids, ticks, now, base, False))
             else:
-                work.append((info, vitals, key, pids, ticks, now, {'ts': now, 'ticks': ticks}, True))
+                work.append((info, vitals, key, pids, ticks, now,
+                             {'ts': now, 'ticks': ticks, 'written': tree_written(root, pids)}, True))
         except Exception:
             continue
     if any(item[-1] for item in work):
@@ -4473,19 +4507,24 @@ def job_vitals(holders, now=None, sleep=time.sleep):
                 if pids2 is None:
                     continue
                 ticks2, rss = tree_totals(root, pids2)
+                written = tree_written(root, pids2)
                 vitals['tree_rss_kib'] = rss
                 window, delta = end - base['ts'], ticks2 - base['ticks']
-                latest = {'ts': end, 'ticks': ticks2}
+                latest = {'ts': end, 'ticks': ticks2, 'written': written}
             else:
+                written = tree_written(root, pids)
                 window, delta = taken - base['ts'], ticks - base['ticks']
-                latest = {'ts': taken, 'ticks': ticks}
+                latest = {'ts': taken, 'ticks': ticks, 'written': written}
             cpu = round(100 * delta / clk / window, 1) if window > 0 and delta >= 0 else None
             vitals['tree_cpu_pct'] = cpu
             started = info.get('started_ts')
             running = (end - started) if isinstance(started, (int, float)) else None
             vitals['verdict'] = vitals_verdict(cpu, vitals['output_age_s'], window, running, min_cpu, stale_s)
-            if vitals['container'] and vitals['verdict'] == 'stalled':
-                vitals['verdict'] = 'unknown'
+            before = base.get('written')
+            if all(isinstance(value, int) and not isinstance(value, bool) for value in (written, before)):
+                vitals['written_kib'] = max(0, written - before)
+            if vitals['verdict'] == 'stalled':
+                vitals['verdict'] = 'unknown' if vitals['container'] else verdict_by_disk(written, before, window)
             fresh[key] = latest if (spot or window >= VITALS_KEEP_S) else base
         except Exception:
             continue
@@ -4509,6 +4548,8 @@ def vitals_text(vitals):
         parts.append(f'CPU del árbol {vitals["tree_cpu_pct"]:.0f} %')
     if vitals.get('tree_rss_kib') is not None:
         parts.append(f'RSS {gib(vitals["tree_rss_kib"])}')
+    if vitals.get('written_kib'):
+        parts.append(f'escrito en disco desde la última mirada {vitals["written_kib"] / 1024:.1f} MiB')
     if vitals.get('output_age_s') is not None:
         parts.append(f'salida hace {span_text(vitals["output_age_s"])}')
     return ', '.join(parts[:1]) + (' — ' + ', '.join(parts[1:]) if len(parts) > 1 else '')

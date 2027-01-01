@@ -285,6 +285,38 @@ class RunnerTests(Tree):
         self.assertIn('FAILED (failures=0, errors=', done.stdout.splitlines()[-1])
         self.assertIn('problem(s):', done.stdout)
 
+    def test_a_file_cut_half_way_is_red_and_its_missing_tests_are_named(self):
+        self.put('tests/test_ok.py', PASSING)
+        for name, cut in (('exit', 'os._exit(0)'), ('kill', 'os.kill(os.getpid(), 9)')):
+            self.put('tests/test_cut.py', 'import os, unittest\nclass K(unittest.TestCase):\n'
+                                          f'    def test_a(self): pass\n    def test_b(self): {cut}\n    def test_c(self): pass\n')
+            done = self.run_runner(timeout=60, shards_n=0)
+            self.assertEqual(done.returncode, 1, name + done.stdout)
+            self.assertIn('GUARD never ended (3): tests.test_cut.K.test_a, tests.test_cut.K.test_b, tests.test_cut.K.test_c',
+                          done.stdout)
+            self.assertRegex(done.stdout.splitlines()[-1], r'^FAILED \(failures=0, errors=\d\)$')
+
+    def test_as_many_tests_as_discover_finds_but_other_ones_is_red(self):
+        self.put('tests/test_two_faces.py', 'import sys, unittest\nclass T(unittest.TestCase): pass\n'
+                                            'name = "test_run" if "suite_shards" in sys.argv[0] else "test_listed"\n'
+                                            'setattr(T, name, lambda self: None)\n')
+        done = self.run_runner(timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('GUARD never ended (1): tests.test_two_faces.T.test_listed', done.stdout)
+        self.assertIn('GUARD not in discover (1): tests.test_two_faces.T.test_run', done.stdout)
+
+    def test_the_mark_of_a_run_is_the_one_of_the_list_of_its_checkout(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_skip.py', SKIPPING)
+        listed = subprocess.run([sys.executable, str(SHARDS_PY), 'names', '--root', str(self.root), '--tests-dir', 'tests'],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(listed.stdout.split(), ['tests.test_ok.A.test_one', 'tests.test_ok.A.test_three',
+                                                 'tests.test_ok.A.test_two', 'tests.test_skip.E.test_skipped',
+                                                 'tests.test_skip.E.test_skips_itself'])
+        mark = re.search(r'list of 5 tests: ([0-9a-f]{16})$', listed.stderr.strip()).group(1)
+        self.assertIn(f'suite-shards: list of the 5 tests that ended: {mark}', self.run_runner(timeout=60, shards_n=0).stdout)
+
     def test_more_shards_than_files_run_one_shard_per_file(self):
         self.put('tests/test_ok.py', PASSING)
         done = self.run_runner(timeout=60, shards_n=8)

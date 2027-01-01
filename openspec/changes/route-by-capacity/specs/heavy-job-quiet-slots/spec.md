@@ -156,3 +156,19 @@ This replaces the condition of `heavy-job-queue-fairness` that the job fills its
 - **GIVEN** the same job of weight 2, a free slot, and a job that waits for memory
 - **WHEN** the limit passes
 - **THEN** the job of weight 2 keeps its two slots
+
+### Requirement: LR29 — A job that writes to disk is not called stalled
+The `vitals` of a running job SHALL carry `written_kib`: what its processes sent to disk since the last look, or null without a reading. A
+job that would be `stalled` SHALL be `progressing` when that is 1 MiB or more, and `unknown` when it is less but not nothing, when its
+processes cannot be read, when the last look kept no figure, or when it has written before and the look lasted one second. On a system that
+does not count what a process writes, nothing SHALL change.
+
+#### Scenario: A browser that saves pictures
+- **GIVEN** a job with 4 % of a thread and no output for 19 minutes, whose processes save files
+- **WHEN** `status` is asked
+- **THEN** it says `progressing` and how much was written, and nobody takes it for a job to stop
+
+#### Scenario: Nothing at all
+- **GIVEN** a job without CPU, without output and without one more byte on disk since the last look
+- **WHEN** `status` is asked
+- **THEN** it says `stalled`, as before

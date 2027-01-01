@@ -94,5 +94,7 @@ Third pass, on LR26, found when the change was installed on a machine with a que
 | G-34 | The program that is loaded is not the one that was tried, or does not take an option of the job | LR26, «A version that changes while it is tried» |
 | G-35 | With a third slot no job fills the pool, so nobody gives a slot back any more | LR27 |
 | G-36 | A slot given back to somebody who waits for memory only hides the real weight of the job | LR27, «Who waits lacks memory» |
+| G-37 | A job that saves files and says nothing reads as `stalled`, and somebody may stop it | LR29 |
+| G-38 | The guard of the suite compares numbers: a lost test and one more cancel out | D20 |
 
 Gaps pending (mejora + apply): 0

@@ -467,6 +467,12 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_measured_rule_says_its_value_and_its_limit
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_first_one_that_needs_more_room_than_there_is
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::ClosedPlaceTest::test_an_empty_slot_that_nobody_can_take_is_not_called_free
+- id: HJ-VITALS-DISK
+  statement: A running job that would be called stalled is not when its processes write to disk; what cannot be told is unknown.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_vitals.py::TreeVitalsTest::test_a_job_that_writes_to_disk_is_not_stalled
+  - scripts/toolkit/tests/pieces/test_heavy_job_vitals.py::TreeVitalsTest::test_writes_that_cannot_be_told_are_not_called_stalled
 - id: HJ-VITALS-CONTAINER
   statement: A running job with a live container client in its tree is never called stalled; `vitals.container` says why its
     verdict is unknown.
