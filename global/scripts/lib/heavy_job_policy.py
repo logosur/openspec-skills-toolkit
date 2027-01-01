@@ -171,7 +171,7 @@ def may_enter_partly(t, now, s):
 def passable(a, w, now, s, can_start, pool_size=None):
     """May the later ticket `w` go ahead of the earlier ticket `a`? Only in the cpu pool, only when `pass_after_min` is on
     and `w` has waited that long, never past a reserved ticket, and only when `a` cannot start now (its weight, its
-    admission or its need) or is a full-pool job (its weight is the whole pool: `pool_size`, when the caller knows it)."""
+    admission or its need; `can_start` says yes for one that waits only for a pause) or is a full-pool job (its weight is the whole pool: `pool_size`, when the caller knows it)."""
     if s.pass_after_s <= 0 or a.pool != CPU or w.pool != CPU:
         return False
     if waited(w, now) < s.pass_after_s or reserved(a, now, s):
