@@ -474,6 +474,32 @@ class TwoNoticesAtMost(Recent):
                              if c['status'] == 'difference']
                     self.assertEqual([['supervisors'], ['unanswered']][not supervisor], [c['check'] for c in found])
 
+    def test_unanswered_twice_where_a_supervisor_looks_after_it_only_she_is_told(self):
+        from supervisor import providers
+        for supervised in ('its project', 'another project', None):
+            he_hears = supervised != 'its project'
+            with self.subTest(supervised=supervised):
+                self.one(False)
+                cwd = self.row()['cwd']
+                if supervised:
+                    checkout = cwd if supervised == 'its project' else os.path.join(self.tmp, 'elsewhere')
+                    with open(os.path.join(self.dirs['locks'], 'locks', 'hers.json'), 'w') as fh:
+                        json.dump({'key': 'hers', 'project': 'hers', 'session_id': 'local_hers', 'checkout': checkout}, fh)
+                self.app = TAKEN
+                self.whole(until=40 * MIN)
+                self.notes.clear()
+                self.clock(NOW + 50 * MIN)
+                with mock.patch.object(self.mod, 'catch_up', lambda: None):
+                    lines = ' '.join(self.mod.supervisors_notice())
+                event = self.event()
+                self.assertEqual((he_hears,) * 3, tuple(sid(0) in str(x) for x in (self.notes, lines, self.mod.audit_unanswered(event))))
+                self.assertEqual(not he_hears, 'decide la supervisora' in str(self.mod.audit_resumed(event)))
+                with mock.patch.object(providers, 'account_switch_module', lambda: self.mod):
+                    self.assertEqual({sid(0): 'switch'}, {i: c['reason'] for i, c in providers.switch_cuts().items()})
+                    self.write(0, [call(self.now)])
+                    self.assertEqual({}, providers.switch_cuts(), 'until it moves')
+                self.assertNotIn(sid(0), str(self.mod.audit_resumed(event)))
+
     def test_done_waits_for_the_answer_or_the_second_notice(self):
         for supervisor in (True, False):
             with self.subTest(supervisor=supervisor):

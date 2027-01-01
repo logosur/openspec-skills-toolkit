@@ -551,7 +551,7 @@ def switch_record():
     if not _switch_event:
         return (event if isinstance(event, dict) else None), False
     if event is not None and _switch_event.valid(event):
-        return event, False
+        return _switch_event.only_rows(event), False
     event = _switch_event.read(SWITCH_EVENT)
     return event, event is not None
 

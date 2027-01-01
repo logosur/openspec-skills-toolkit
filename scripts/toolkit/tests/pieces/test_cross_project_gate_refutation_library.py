@@ -86,7 +86,7 @@ class Library(unittest.TestCase):
     def test_the_notice_of_a_switch_with_each_part_missing(self):
         """An error of the hook before it knows whom the message is for lets it through."""
         self.switch()
-        for name in ('path', 'valid', 'read', 'expired', 'counted_from', 'limit_cut_at'):
+        for name in ('path', 'valid', 'read', 'expired', 'counted_from', 'limit_cut_at', 'only_rows'):
             with self.subTest(name):
                 whole = self.without(name)
                 self.assertEqual((0, 'deny'), self.answer('[cambio de cuenta] go on'))

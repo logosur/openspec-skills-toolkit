@@ -67,8 +67,24 @@ def _number(value):
 
 
 def valid(event):
-    """The least that makes a record one of a switch."""
-    return isinstance(event, dict) and _number(event.get("at")) > 0 and isinstance(event.get("sessions", []), list)
+    """The least that makes a record one of a switch. One whose sessions are all unreadable is damaged: it says nothing of whom it
+    left stopped, and with no row left it would pass for a switch that has nobody to bring back."""
+    if not isinstance(event, dict) or _number(event.get("at")) <= 0:
+        return False
+    rows = event.get("sessions", [])
+    return isinstance(rows, list) and (not rows or any(isinstance(row, dict) for row in rows))
+
+
+ROWS = ("sessions", "woken", "found_late")      # the lists of sessions of a record
+
+
+def only_rows(event):
+    """The record without what is not a session in its lists: one bad entry holds back nobody else."""
+    for name in ROWS:
+        rows = event.get(name)
+        if name in event and not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+            event[name] = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return event
 
 
 def folder():
@@ -170,7 +186,8 @@ def may_write(where=None):
 
 def read(where=None, on_damage=None):
     """The record of the switch, its last good copy when it is damaged or lost, or None."""
-    return safe_state.read(where or path(), None, kind=valid, on_damage=on_damage)
+    event = safe_state.read(where or path(), None, kind=valid, on_damage=on_damage)
+    return None if event is None else only_rows(event)
 
 
 def unknown_since(where=None):

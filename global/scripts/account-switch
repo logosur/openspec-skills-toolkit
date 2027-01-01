@@ -1988,6 +1988,14 @@ def wake_delivered(batches):
         pass
 
 
+def owes_another(row, batches, at):
+    """True for a row that is settled only because the batch it was listed for asks nothing any more, when its session, that was
+    told nothing yet, owes other ones: that question was born later and nobody else brings it."""
+    return bool(row["kind"] == "questions" and row.get("batches")) and not set(row["batches"]) & set(batches) \
+        and delivered_at(row["cliSessionId"], at) is None and not ran_turn_since(row["cliSessionId"], at) \
+        and not leave_alone(row["sessionId"], row.get("cwd"))
+
+
 def owed_questions(event):
     """The questions sessions that have to ask him about the expensive resumes, as rows of the event: each is listed with the
     batches it owes (`batches`), whatever stopped it, so that the waves bring it back right after the supervisors and its
@@ -2004,7 +2012,7 @@ def owed_questions(event):
             wake_delivered([b for b in batches if b in row["batches"]])
             continue
         if not batches or (row and (row["kind"] == "watcher" or row.get("paused") or row.get("batches") == batches
-                                    or settled(row, event["at"]))):
+                                    or settled(row, event["at"]) and not owes_another(row, batches, event["at"]))):
             continue
         if not row:
             rec = record_elsewhere(sid)
@@ -4549,6 +4557,8 @@ def audit_resumed(event):
     details, unknown, named = [], [], found_late(event)
     late = [f"encontrada tarde, no se le envía nada y decide la supervisora de su proyecto: {s.get('title')} ({s['sessionId']})"
             for s in named if not s.get("unproven")]
+    late += [f"no contestó a dos avisos y decide la supervisora de su proyecto: {s.get('title')} ({s['sessionId']})"
+             for s in unanswered(event) if supervised(s.get("cwd"))]
     late += [f"{UNREAD}; no se le envía nada: {s.get('title')} ({s['sessionId']})" for s in named if s.get("unproven") == "unread"]
     deferred = [f"parada antes del cambio: la app no la cerró entonces; no se le envía nada: {s.get('title')} ({s['sessionId']})"
                 for s in named if s.get("unproven") not in (None, "unread")]
@@ -4557,7 +4567,7 @@ def audit_resumed(event):
         if s.get("sessionId") in owners and s.get("kind") != "remote":
             continue      # `audit_supervisors` says it, and one stop is told once
         if s.get("kind") != "remote" and not_now(s, event["at"]) == "perdida" and not settled(s, event["at"]):
-            continue      # `audit_unanswered` names it
+            continue      # `audit_unanswered` names it, or its supervisor is told
         if s.get("resume_deferred"):
             deferred.append(f"aplazada ({s.get('resume_why') or 'cupo'}): {s.get('title')} ({s['kind']})")
             continue
@@ -4703,14 +4713,21 @@ def supervised(cwd):
                for lock in supervisor_locks() if isinstance(lock.get("checkout"), str) and lock["checkout"])
 
 
-def audit_unanswered(event):
-    """(c3) The sessions, supervisors aside (c2), that did not answer two notices: nothing else is sent to them, so they are named.
-    When there is none, a check only if he was told of one: it takes that out of the notice."""
-    owners, title = lock_owners(), "las sesiones contestaron a su aviso"
-    rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "why": lost_words(s, event["at"]), "stop": 0}
-            for s in {s["sessionId"]: s for s in (event.get("woken") or []) + event.get("sessions", [])}.values()
+def unanswered(event):
+    """The sessions, supervisors aside, that did not answer two notices: nothing else is sent to them."""
+    owners = lock_owners()
+    return [s for s in {s["sessionId"]: s for s in (event.get("woken") or []) + event.get("sessions", [])}.values()
             if s.get("kind") != "remote" and s["sessionId"] not in owners and not settled(s, event["at"])
             and not_now(s, event["at"]) == "perdida"]
+
+
+def audit_unanswered(event):
+    """(c3) The sessions that did not answer two notices (`unanswered`), in a project that no supervisor looks after. Where one does,
+    she is told (`CUT <id> switch`) and decides, and he is not. When there is none, a check only if he was told of one: it takes
+    that out of the notice."""
+    title = "las sesiones contestaron a su aviso"
+    rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "why": lost_words(s, event["at"]), "stop": 0}
+            for s in unanswered(event) if not supervised(s.get("cwd"))]
     if not rows:
         told = "unanswered" in (event.get("audit_said") or {}) or any(k.startswith("unanswered:") for k in audit_told(event))
         return [_check("unanswered", title, "ok", ["todas las avisadas contestaron"], rows=[])] if told else []

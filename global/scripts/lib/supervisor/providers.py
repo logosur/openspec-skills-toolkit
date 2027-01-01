@@ -29,12 +29,13 @@ def account_switch_module():
 
 
 def switch_cuts():
-    """{session id: cut} of the work sessions that were stopped at an account switch and are sent no notice
-    (account-switch, `found_late`). Empty without account-switch or on any error."""
+    """{session id: cut} of the work sessions that were stopped at an account switch and are sent no notice, or none more
+    (account-switch, `found_late` and `unanswered`). Empty without account-switch or on any error."""
     try:
         module = account_switch_module()
-        event = module.load(module.EVENT, None) or {}
-        return {row['sessionId']: {'reason': 'switch', 'since': event['at'], 'text': ''} for row in module.found_late(event)}
+        event = module.load(module.EVENT, None)
+        return {row['sessionId']: {'reason': 'switch', 'since': event['at'], 'text': ''}
+                for row in [*module.found_late(event), *module.unanswered(event)]} if event else {}
     except Exception:
         return {}
 

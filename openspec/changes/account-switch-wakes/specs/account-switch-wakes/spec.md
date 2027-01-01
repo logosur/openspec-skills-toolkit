@@ -116,7 +116,8 @@ expensive resume, the admission by memory and the text of a paused project stay 
 A session that was sent a notice and did not answer SHALL be sent a second one ten minutes later (fifteen when its process was born
 after the switch and lives), and never a third. A send that the app refused is not a notice: it is tried again every ten minutes for the
 hour in which everybody is brought back. The app's answer says it, in the conversation of the sender; without one, the conversation of the
-recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice. The message
+recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice; where
+a supervisor looks after its project, she is told instead of the owner (`CUT <id> switch`) and decides. The message
 gate writes down each notice it lets go, and judges each send with the same rule as the list. `done` does not close the switch
 while a notice waits for its answer. A later cut by the limit counts anew.
 
@@ -133,6 +134,11 @@ while a notice waits for its answer. A later cut by the limit counts anew.
 #### Scenario: Two without an answer
 - **WHEN** the second one is not answered either
 - **THEN** the gate refuses a third, `done` closes the switch, and the owner is told its name once
+
+#### Scenario: Two without an answer in a supervised project
+- **GIVEN** a work session whose project has a supervisor, neither archived nor asleep by order
+- **WHEN** the second one is not answered either
+- **THEN** she is told once, the audit names it as hers to decide, and the owner gets no notice of it
 
 ### Requirement: No doubt is for ever
 A session that wrote after the switch and has not answered yet SHALL be held as one that may be working for two minutes since it wrote,
@@ -329,6 +335,7 @@ the total cost. While it holds the place no other session SHALL be told and no w
 SHALL pass on when its session has no process, or after an hour without a dialog on screen. Several projects stopped at once
 SHALL give one desktop notice.
 
+A questions session listed for a batch that ends before it was told anything SHALL be listed again for the next one its project owes.
 The session that asks SHALL never wait for the answer it has to ask for: the questions session of an open batch is not held by
 the cost of its own wake, in a wave or at the send, also when it is in that batch itself. After a switch each one that owes a
 question SHALL be woken right after the supervisors, with a text that says which batches to present, and SHALL be told once.
@@ -466,6 +473,15 @@ approval, so a forged record is not defended against. It can only ever wake a se
 #### Scenario: The record of the switch is not a record
 - **WHEN** `event.json` is `null`, `[]`, `"x"`, half a file or gone
 - **THEN** the good copy is used, he is told once, and no reader fails
+
+#### Scenario: One entry of the record is not a session
+- **GIVEN** a record with an entry that is not an object, first, in the middle or last in any of its lists of sessions
+- **WHEN** `mine`, `status`, `audit`, the rescue or the message gate read it
+- **THEN** it counts as no entry: it lets nothing pass and holds nobody back, and the others are woken as without it
+
+#### Scenario: No entry of the record is a session
+- **WHEN** the record lists sessions and none of them is an object
+- **THEN** the record is damaged: the good copy is used and, without one, the gate denies and `status` says that it is damaged
 
 ### Requirement: Only the machine writes its own switch
 One function SHALL say where the state of the switch is, for whoever reads or writes it. A process SHALL write nothing in the folder

@@ -769,6 +769,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_what_is_missing_is_named_and_he_is_told_once
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_he_is_asked_where_he_types_without_waiting_for_it
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::StatusTests::test_status_and_audit_say_that_the_question_has_not_reached_him
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_one_whose_batch_ended_before_its_place_presents_the_next_one
 - id: AS-DAMAGED-RECORDS
   statement: A damaged record of the relays, of his decisions or of the account before a switch is damage, and neither stops the wakes nor reads as none.
   since: '2027-01-01'
@@ -801,3 +802,20 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_notice_of_a_switch_with_each_part_missing
   - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_hold_of_a_stopped_task
   - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_with_a_library_that_cannot_judge_the_switch_no_notice_passes
+- id: AS-BAD-ENTRY
+  statement: An entry of the record of the switch that is not a session counts as none, for every command and for the message gate; a record with no readable entry is damaged.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_mine_names_the_good_ones_wherever_the_bad_one_is
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_every_command_says_the_same_as_without_them
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_with_only_bad_rows_the_record_is_damaged
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_with_only_bad_rows_the_good_copy_brings_them_back
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_a_record_that_is_not_an_object
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_a_listed_one_passes_wherever_the_bad_row_is_and_one_not_listed_does_not
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_it_denies_with_only_bad_rows_or_a_record_that_is_not_an_object
+- id: AS-HERS-TO-DECIDE
+  statement: A work session that answered neither of its two notices is told to the supervisor of its project, and to the owner only where there is none.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_where_a_supervisor_looks_after_it_only_she_is_told
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_it_is_named_and_the_switch_ends
