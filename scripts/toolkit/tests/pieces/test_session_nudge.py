@@ -1007,98 +1007,35 @@ class TestApiErrors(NudgeTestCase):
 
 
 class TestOpenDialog(NudgeTestCase):
-    def fake_queue(self, exit_code=0):
-        path = os.path.join(self.tmp, 'fake-ask-queue')
-        self.queue_log = os.path.join(self.tmp, 'queue.jsonl')
-        with open(path, 'w') as fh:
-            fh.write('#!/usr/bin/env python3\nimport json,sys\n'
-                     f'open({self.queue_log!r},"a").write(json.dumps(sys.argv[1:])+"\\n")\nsys.exit({exit_code})\n')
-        os.chmod(path, 0o755)
-        os.environ['SESSION_NUDGE_ASK_QUEUE'] = path
+    """Supervision-hierarchy, I2: an item has a reason or is not written. Only the session that asks knows its reason, so the
+    questions of a dialog that stays open are not copied to the queue, where no dialog could ever show them."""
 
-    def queued(self):
-        if not os.path.exists(self.queue_log):
-            return []
-        with open(self.queue_log) as fh:
-            return [json.loads(line) for line in fh]
-
-    def dialog_records(self, minutes_ago, questions=None):
-        questions = questions or [
-            {'question': 'Que version uso?', 'header': 'v', 'options': [{'label': 'La 2', 'description': 'x'},
-                                                                          {'label': 'La 3', 'description': 'y'}]},
-            {'question': 'Y el nombre?', 'header': 'n', 'options': []}]
-        ts = time.time() - minutes_ago * 60
+    def dialog_records(self, minutes_ago):
+        questions = [{'question': 'Que version uso?', 'header': 'v', 'options': [{'label': 'La 2', 'description': 'x'},
+                                                                                 {'label': 'La 3', 'description': 'y'}]},
+                     {'question': 'Y el nombre?', 'header': 'n', 'options': []}]
         return [('assistant', {}, [{'type': 'tool_use', 'id': 'toolu_9', 'name': 'AskUserQuestion',
-                                    'input': {'questions': questions}}], ts)]
+                                    'input': {'questions': questions}}], time.time() - minutes_ago * 60)]
 
-    def test_dialog_open_over_fifteen_minutes_is_queued_once(self):
-        self.fake_queue()
+    def test_an_open_dialog_is_nudged_once_and_never_copied_to_the_queue(self):
+        queue, ran = os.path.join(self.tmp, 'fake-ask-queue'), os.path.join(self.tmp, 'queue.ran')
+        with open(queue, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {ran}\n')
+        os.chmod(queue, 0o755)
+        os.environ['SESSION_NUDGE_ASK_QUEUE'] = queue
         s = self.session(records=self.dialog_records(20))
-        _, out, _ = self.run_cli('stuck', '--send')
-        calls = self.queued()
-        self.assertEqual(len(calls), 2)
-        first = dict(zip(calls[0][1::2], calls[0][2::2]))
-        self.assertEqual(calls[0][0], 'add')
-        self.assertEqual(first['--project'], '/work/proj')
-        self.assertIn('Que version uso?', first['--question'])
-        self.assertIn('La 2 | La 3', first['--question'])
-        self.assertEqual(first['--default'], 'La 2')
-        self.assertEqual(first['--why'], 'diálogo abierto sin respuesta')
-        self.assertEqual(first['--blocks'], 'nada')
-        self.assertEqual(first['--session'], s['cli'])
-        self.assertEqual(dict(zip(calls[1][1::2], calls[1][2::2]))['--default'], 'No hacerlo')
-        self.assertNotEqual(first['--key'], dict(zip(calls[1][1::2], calls[1][2::2]))['--key'])
-        self.assertIn('nudged 1 session(s)', out)  # the QUESTION nudge still goes, the dialog is not counted
+        _, out, _ = self.run_cli('stuck', '--send', '--json')
+        self.assertEqual([row['kind'] for row in json.loads(out)], ['QUESTION'])
         self.run_cli('stuck', '--send')
-        self.assertEqual(len(self.queued()), 2)
-        with open(os.path.join(self.dirs['home'], 'nudges.log')) as fh:
-            self.assertIn('QUEUED OPEN_DIALOG', fh.read())
-
-    def test_dialog_younger_than_fifteen_minutes_is_not_queued(self):
-        self.fake_queue()
-        self.session(records=self.dialog_records(10))
-        self.run_cli('stuck', '--send')
-        self.assertEqual(self.queued(), [])
-
-    def test_dialog_in_the_questions_session_is_never_queued(self):
-        self.fake_queue()
-        self.session(records=self.dialog_records(60), name='Preguntas de la supervisión de demo')
-        self.run_cli('stuck', '--send')
-        self.assertEqual(self.queued(), [])
-
-    def test_answered_dialog_is_not_queued(self):
-        self.fake_queue()
-        recs = self.dialog_records(60)
-        recs.append(('user', {}, [{'type': 'tool_result', 'tool_use_id': 'toolu_9', 'content': 'ok'}], time.time() - 3000))
-        self.session(records=recs)
-        self.run_cli('stuck', '--send')
-        self.assertEqual(self.queued(), [])
-
-    def test_failing_ask_queue_is_logged_and_retried_next_run(self):
-        self.fake_queue(exit_code=1)
-        s = self.session(records=self.dialog_records(30))
-        _, out, _ = self.run_cli('stuck', '--send')
-        self.assertIn('nudged 1 session(s)', out)  # the run goes on
-        with open(os.path.join(self.dirs['home'], 'nudges.log')) as fh:
-            self.assertIn(f'FAILED OPEN_DIALOG {s["cli"]}', fh.read())
-        self.assertEqual(len(self.queued()), 1)  # stopped at the first failing question
-        self.fake_queue(exit_code=0)
-        self.run_cli('stuck', '--send')
-        self.assertEqual(len(self.queued()), 3)  # 1 failed + both questions retried (ask-queue dedupes by --key)
-
-    def test_missing_ask_queue_is_logged_not_raised(self):
-        self.session(records=self.dialog_records(30))
-        code, _, _ = self.run_cli('stuck', '--send')
-        self.assertEqual(code, 0)
-        with open(os.path.join(self.dirs['home'], 'nudges.log')) as fh:
-            self.assertIn('ask-queue not found', fh.read())
+        time.sleep(0.15)
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(len(s['inbox'].received), 1)
 
     def test_the_dialog_is_never_answered(self):
-        self.fake_queue()
         s = self.session(records=self.dialog_records(30))
         self.run_cli('stuck', '--send')
         time.sleep(0.15)
-        for _, msg in [r for r in s['inbox'].received]:
+        for _, msg in s['inbox'].received:
             self.assertNotIn('tool_result', json.dumps(msg))
             self.assertIn('[session-nudge]', msg['message']['content'])
 
@@ -1201,10 +1138,10 @@ class TestConfig(NudgeTestCase):
 
 
 class TestOptionalPieces(NudgeTestCase):
-    """handoff-guard, ask-queue, account-switch and project-pause are siblings of the toolkit that may be absent."""
+    """handoff-guard, account-switch and project-pause are siblings of the toolkit that may be absent."""
 
     def test_everything_absent_still_lists_and_nudges_a_question(self):
-        for var in ('SESSION_NUDGE_HANDOFF_GUARD', 'SESSION_NUDGE_ASK_QUEUE', 'SESSION_NUDGE_ACCOUNT_SWITCH',
+        for var in ('SESSION_NUDGE_HANDOFF_GUARD', 'SESSION_NUDGE_ACCOUNT_SWITCH',
                     'PROJECT_PAUSE_BIN'):
             self.assertFalse(os.path.exists(os.environ[var]), var)
         s = self.session(records=self.ask_records(30))
@@ -1445,7 +1382,6 @@ class SubprojectNudgeTest(NudgeTestCase):
 class TestScan(NudgeTestCase):
     def test_scan_lists_every_kind_and_writes_nothing(self):
         self.fake_handoff_guard()
-        os.environ['SESSION_NUDGE_ASK_QUEUE'] = os.path.join(self.tmp, 'must-not-run')
         shutil.rmtree(self.dirs['home'])  # scan must not even create its state dir
         dlg = TestOpenDialog.dialog_records(self, 30)
         self.session(records=dlg)
@@ -1458,7 +1394,7 @@ class TestScan(NudgeTestCase):
         self.session(status='idle', records=self.final_records('Usage limit 429', minutes_ago=30))
         code, out, _ = self.run_cli('scan')
         self.assertEqual(code, 0)
-        for needle in ('WOULD-QUEUE', 'OPEN_DIALOG', 'WOULD-NUDGE', 'QUESTION', 'HANDOFF', 'APIERR', 'WOULD-DELEGATE',
+        for needle in ('WOULD-NUDGE', 'QUESTION', 'HANDOFF', 'APIERR', 'WOULD-DELEGATE',
                        'WOULD-NOTE   APIFAIL', 'WOULD-LOG', 'nothing sent or written'):
             self.assertIn(needle, out)
         self.assertFalse(os.path.exists(self.dirs['home']))

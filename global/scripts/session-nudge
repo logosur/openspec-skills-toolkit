@@ -36,12 +36,11 @@ How (read from the bundled claude binary 2.1.309, then proved on one session on 
         account's usage is asked with the optional account-switch piece's helpers, only when the CLI and the app are
         in the same organization), APIERR (the turn died on a transient API error, 10 min ago or more: a network
         drop, an overloaded or failing server), APIFAIL (it died on an API error a retry would only repeat: billing,
-        authentication, a certificate, a 4xx without a type), HANDOFF (the
-        turn ended handing work back to the developer, judged by the optional sibling `handoff-guard match`) and
-        OPEN_DIALOG (the same open AskUserQuestion as QUESTION: its questions are copied to `ask-queue`, never
-        answered). With --send, act on the due ones: a question nudge at most once per session per 2 h, a limit
-        nudge once per limit event, a handoff nudge once per final message, an open dialog is queued once (in the
-        optional `ask-queue`), at most --max nudges per run. An APIERR of a session the app keeps a record of
+        authentication, a certificate, a 4xx without a type) and HANDOFF (the turn ended handing work back to the
+        developer, judged by the optional sibling `handoff-guard match`). The questions of an open dialog are not
+        copied to `ask-queue`: only the session that asks knows its reason, and an item without one can never be
+        shown. With --send, act on the due ones: a question nudge at most once per session per 2 h, a limit nudge
+        once per limit event, a handoff nudge once per final message, at most --max nudges per run. An APIERR of a session the app keeps a record of
         (`local_…`) is never sent from here (2026-12-04): a session in bypass holds this script's message, so a cut
         turn stayed still and the held copies piled up. `supervisor-lock revive`, which the app task
         «reanimar-supervisoras» runs every 15 min, wakes it through the app once the API answers again (any session,
@@ -65,12 +64,12 @@ Configuration (checked, a missing or wrong value keeps the default; see global/c
   and `deploy_rule` (the rule file named in the handoff nudge).
   piece `session-nudge`: `handoff_text` (the handoff nudge; `{what}` is what was handed back, `{rule}` the path of the
   deploy rule).
-Optional siblings (absent: that part is skipped, nothing crashes): handoff-guard, ask-queue, account-switch,
+Optional siblings (absent: that part is skipped, nothing crashes): handoff-guard, account-switch,
 project-pause, fallback-mode (while machine-wide fallback is active, `stuck --send` prints HELD fallback and sends
 nothing; a session-scoped force is ignored).
 
 Environment overrides (tests): SESSION_NUDGE_HOME, SESSION_NUDGE_SESSIONS_DIR, SESSION_NUDGE_APP_GLOB,
-SESSION_NUDGE_PROJECTS_DIR, SESSION_NUDGE_HANDOFF_GUARD, SESSION_NUDGE_ASK_QUEUE, SESSION_NUDGE_VERIFY_S,
+SESSION_NUDGE_PROJECTS_DIR, SESSION_NUDGE_HANDOFF_GUARD, SESSION_NUDGE_VERIFY_S,
 SESSION_NUDGE_ACCOUNT_SWITCH, SESSION_NUDGE_FALLBACK_MODE, PROJECT_PAUSE_BIN, SUPERVISOR_RESUME_APPROVAL.
 Exit codes: 0 ok, 1 not delivered (send), 2 usage / unknown target.
 """
@@ -103,8 +102,6 @@ CONNECTION_API_ERRORS = frozenset({'connection_failed', 'request_timeout', 'stre
 CONNECTION_TEXT = re.compile(r"can't reach the api server|connection error|connection (?:refused|reset|timed out)"
                              r"|eai_again|enotfound|econnreset|econnrefused|etimedout|ehostunreach|enetunreach"
                              r"|socket hang up|fetch failed|network (?:error|is unreachable)|request timed out", re.I)
-OPEN_DIALOG_AGE = 900       # s an AskUserQuestion stays open before its questions are copied to ask-queue
-ASK_QUEUE_TIMEOUT = 30      # s for one `ask-queue add`
 CUT_LIKE = re.compile(r'\blimit\b|\b429\b|\bresets\b', re.I)
 CUT_LIKE_MAX_CHARS = 300    # a longer final message is a report that happens to say «limit», not a cut
 HANDOFF_GUARD_TIMEOUT = 10  # s for one `handoff-guard match`
@@ -478,61 +475,6 @@ def unanswered_question(recs):
     return None
 
 
-def open_dialogs(recs):
-    """(epoch, [tool_use item, ...]) of the AskUserQuestion calls of the newest assistant record that have no
-    tool_result after it, or None."""
-    last = max((i for i, r in enumerate(recs) if r['type'] == 'assistant'), default=None)
-    if last is None:
-        return None
-    answered = {it.get('tool_use_id') for r in recs[last + 1:] if r['type'] == 'user'
-                for it in items(r) if it.get('type') == 'tool_result'}
-    calls = [it for it in items(recs[last]) if it.get('type') == 'tool_use' and it.get('name') == 'AskUserQuestion'
-             and it.get('id') not in answered]
-    return (recs[last]['_ts'], calls) if calls else None
-
-
-def dialog_questions(call):
-    """[(question text, default)] of one AskUserQuestion call: the default is the first option's label, or
-    «No hacerlo» when the question has no options."""
-    out = []
-    questions = (call.get('input') or {}).get('questions')
-    for q in questions if isinstance(questions, list) else []:
-        if not isinstance(q, dict) or not str(q.get('question') or '').strip():
-            continue
-        labels = [str(o.get('label') if isinstance(o, dict) else o).strip()
-                  for o in q.get('options') or [] if (o.get('label') if isinstance(o, dict) else o)]
-        text = str(q['question']).strip()
-        if labels:
-            text += '\n\nOpciones: ' + ' | '.join(labels)
-        out.append((text, labels[0] if labels else 'No hacerlo'))
-    return out
-
-
-def ask_queue_path():
-    return os.path.expanduser(os.environ.get('SESSION_NUDGE_ASK_QUEUE', '~/.claude/scripts/ask-queue'))
-
-
-def queue_dialog(cand):
-    """Copy each question of an open dialog to ask-queue. (ok, detail). Stable keys make a retry after a partial
-    failure safe: ask-queue never opens a second item for the same key."""
-    path = ask_queue_path()
-    if not os.path.isfile(path):
-        return False, f'ask-queue not found at {path}'
-    added = 0
-    for n, (call_id, question, default) in enumerate(cand['questions']):
-        cmd = [path, 'add', '--project', cand['reg'].get('cwd') or '', '--question', question, '--default', default,
-               '--why', 'diálogo abierto sin respuesta', '--blocks', 'nada', '--session', cand['cli'],
-               '--key', f'open-dialog:{cand["cli"]}:{call_id}:{n}']
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=ASK_QUEUE_TIMEOUT)
-        except (OSError, subprocess.SubprocessError) as err:
-            return False, f'ask-queue failed after {added} question(s): {err}'
-        if res.returncode != 0:
-            return False, f'ask-queue exit {res.returncode} after {added} question(s): {res.stderr.strip()[:200]}'
-        added += 1
-    return True, f'{added} question(s) copied to ask-queue'
-
-
 RESET = re.compile(r'resets\s+(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),\s*)?'
                    r'(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)\s*\((?P<tz>[^)]+)\)')
 MONTHS = {m: i for i, m in enumerate(
@@ -825,11 +767,6 @@ def find_stuck(min_minutes, now=None, state=None, unclassified=None):
         asked = unanswered_question(recs)
         if asked is not None and reg.get('status') == 'waiting':
             age = now - asked
-            dialog = open_dialogs(recs)
-            questions = [(call['id'], q, d) for call in dialog[1] for q, d in dialog_questions(call)] if dialog else []
-            if questions:
-                out.append(dict(base, kind='OPEN_DIALOG', key=f'd:{cli}:{dialog[1][0]["id"]}', age=age,
-                                ready=age >= OPEN_DIALOG_AGE, questions=questions, every=None, text=''))
             out.append(dict(base, kind='QUESTION', key=f'q:{cli}', age=age, ready=age >= min_minutes * 60,
                             text=QUESTION_TEXT.format(minutes=int(age // 60)), every=QUESTION_EVERY))
             continue
@@ -883,9 +820,6 @@ def describe(cand):
     name = cand['name'] or '-'
     if cand['kind'] == 'QUESTION':
         return f'QUESTION {cand["cli"]} pid={cand["reg"]["pid"]} waiting {int(cand["age"] // 60)} min "{name}"'
-    if cand['kind'] == 'OPEN_DIALOG':
-        return (f'OPEN_DIALOG {cand["cli"]} pid={cand["reg"]["pid"]} open {int(cand["age"] // 60)} min, '
-                f'{len(cand["questions"])} question(s) to copy to ask-queue "{name}"')
     if cand['kind'] == 'HANDOFF':
         return (f'HANDOFF {cand["cli"]} pid={cand["reg"]["pid"]} stopped {int(cand["age"] // 60)} min ago '
                 f'({cand["detail"]}) "{name}"')
@@ -927,7 +861,7 @@ def log_unclassified(cli, text):
 def action_of(cand):
     if cand['kind'] == 'APIERR':
         return 'DELEGATE' if cand.get('revive') else 'NUDGE'
-    return {'OPEN_DIALOG': 'QUEUE', 'APIFAIL': 'NOTE'}.get(cand['kind'], 'NUDGE')
+    return {'APIFAIL': 'NOTE'}.get(cand['kind'], 'NUDGE')
 
 
 def held_row(c):
@@ -942,7 +876,7 @@ def cmd_stuck(args):
     episode = bool(args.send and fallback_mode(now))
     held_cands = []   # the candidates an episode holds: those of every project that does not stay on the plan
     if episode:
-        # Detection is read-only; no socket, ask-queue, state or log write happens for a held candidate.
+        # Detection is read-only; no socket, state or log write happens for a held candidate.
         everything = find_stuck(args.min_minutes, now)
         held_cands = [c for c in everything if not plan_project(c['reg'].get('cwd'))]
         if len(held_cands) == len(everything):
@@ -953,7 +887,7 @@ def cmd_stuck(args):
                     print(f'HELD fallback {describe(cand)}')
                 print('nudged 0 session(s), 0 held')
             return 0
-    done = []     # keys acted on and confirmed (nudged and seen in the transcript, or queued)
+    done = []     # keys acted on and confirmed (nudged and seen in the transcript)
     nudged = []   # keys of the confirmed nudges
     held = []     # keys the socket accepted but the transcript never showed
     delegated = []  # APIERR keys left to `supervisor-lock revive` (nothing sent from here)
@@ -984,40 +918,35 @@ def cmd_stuck(args):
                     changed = True
                     noted.append(cand['key'])
                     continue
-                if cand['kind'] == 'OPEN_DIALOG':
-                    ok, detail = queue_dialog(cand)
-                    log(f'{"QUEUED" if ok else "FAILED"} OPEN_DIALOG {cand["cli"]} {detail}')
-                else:
-                    if attempts >= args.max:
-                        continue
-                    approval = resume_verdict(cand)
-                    if approval is not None and approval[0] == 'DENIED':
-                        # he refused this wake: the event is settled, it is not asked again
-                        log(f'DENIED approval {cand["kind"]} {cand["cli"]} he refused this wake, not sent')
-                        state[cand['key']] = now
-                        changed = True
-                        continue
-                    if approval is not None:
-                        # an expensive wake waits for his yes: the event stays, and the next run asks again
-                        log(f'WAIT approval {cand["kind"]} {cand["cli"]} {approval[1] or "waits for his approval"}')
-                        continue
-                    ok, detail = deliver(cand['reg'], cand['text'], cand['bypass'], verify_s())
-                    if ok and detail != DELIVERED:
-                        attempts += 1
-                        held.append(cand['key'])
-                        state[cand['key']] = state['H:' + cand['key']] = now
-                        changed = True
-                        log(f'HELD {cand["kind"]} {cand["cli"]} not seen in the transcript '
-                            f'(a bypass recipient holds it for the developer)')
-                        continue
-                    log(f'{"SENT" if ok else "FAILED"} {cand["kind"]} {cand["cli"]} {detail}')
-                    attempts += bool(ok)
+                if attempts >= args.max:
+                    continue
+                approval = resume_verdict(cand)
+                if approval is not None and approval[0] == 'DENIED':
+                    # he refused this wake: the event is settled, it is not asked again
+                    log(f'DENIED approval {cand["kind"]} {cand["cli"]} he refused this wake, not sent')
+                    state[cand['key']] = now
+                    changed = True
+                    continue
+                if approval is not None:
+                    # an expensive wake waits for his yes: the event stays, and the next run asks again
+                    log(f'WAIT approval {cand["kind"]} {cand["cli"]} {approval[1] or "waits for his approval"}')
+                    continue
+                ok, detail = deliver(cand['reg'], cand['text'], cand['bypass'], verify_s())
+                if ok and detail != DELIVERED:
+                    attempts += 1
+                    held.append(cand['key'])
+                    state[cand['key']] = state['H:' + cand['key']] = now
+                    changed = True
+                    log(f'HELD {cand["kind"]} {cand["cli"]} not seen in the transcript '
+                        f'(a bypass recipient holds it for the developer)')
+                    continue
+                log(f'{"SENT" if ok else "FAILED"} {cand["kind"]} {cand["cli"]} {detail}')
+                attempts += bool(ok)
                 if ok:
                     state[cand['key']] = now
                     changed = True
                     done.append(cand['key'])
-                    if cand['kind'] != 'OPEN_DIALOG':
-                        nudged.append(cand['key'])
+                    nudged.append(cand['key'])
             for cli, key, text in ([] if episode else unclassified):   # a held project's sessions are not logged
                 if key not in state:
                     log_unclassified(cli, text)
