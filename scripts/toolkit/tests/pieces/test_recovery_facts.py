@@ -219,15 +219,50 @@ class SupervisorTest(Base):
         self.assertEqual((seen['own_step_at'], seen['product_at'], seen['turn_ended']), (sent + 20, None, False))
         self.assertEqual((seen['alarm_rows'], seen['movable_order'], seen['saved_open']), (None, None, None))
 
-    def test_the_gate_of_costs(self):
+    def gate_answer(self, verdict=None, reason='', rule=None):
+        return {'enabled': True, 'results': [{'target': 'local_a', 'verdict': verdict, 'reason': reason, 'rule': rule}]}
+
+    def test_the_gate_of_costs_is_asked_as_stopped_and_only_looks(self):
         admit = module('resume_admit')
-        for answer, gate in ((None, 'go'), ({'local_a': None}, 'go'), ({'local_a': ('DENIED', '')}, 'no'),
-                             ({'local_a': ('WAIT', 'cost')}, 'wait'), ({'local_a': ('WAIT', admit.ERROR_REASON)}, None)):
-            with self.subTest(answer=answer), mock.patch.object(admit, 'admit', return_value=answer):
+        for said, gate in ((None, 'go'), (self.gate_answer('GRANT'), 'go'), (self.gate_answer('GRANT below threshold'), 'go'),
+                           (self.gate_answer('DENIED', 'denied'), 'no'),
+                           (self.gate_answer('DENIED', 'replaced by fresh session'), 'replaced'),
+                           (self.gate_answer('WAIT approval', 'cost', 'tokens'), 'wait'),
+                           (self.gate_answer('WAIT approval', 'fresh', 'handoff'), 'handoff'),
+                           ({'error': {'local_a': ('WAIT', admit.ERROR_REASON)}}, None),
+                           ({'enabled': True, 'results': []}, None)):
+            with self.subTest(said=said), mock.patch.object(admit, 'ask', return_value=said) as ask:
                 self.assertEqual(self.machine.gate('local_a'), gate)
-        self.assertEqual(self.machine.holds('local_a'),
-                         {'replaced': False, 'ordered': None, 'gate': 'go', 'cold': False, 'usage': True, 'service': True, 'memory': True,
-                          'account_switch': False})
+                ask.assert_called_once_with('revive', ['local_a'], peek=True, as_stopped=True)
+
+    def asked_to_send(self, answered_s_ago, said):
+        """The questions `holds` asks of the gate when the last answer of the model is this old."""
+        admit = module('resume_admit')
+        records = [] if answered_s_ago is None else [{'type': 'assistant', '_ts': time.time() - answered_s_ago}]
+        with mock.patch.object(admit, 'ask', return_value=said) as ask, \
+                mock.patch.object(self.facts.transcripts, 'conv_records', return_value=records), \
+                mock.patch.object(self.machine, 'service', return_value=True):
+            holds = self.machine.holds('local_a')
+        return holds, [(call.kwargs['as_stopped'], call.kwargs['peek']) for call in ask.call_args_list]
+
+    def test_at_the_send_a_warm_one_is_asked_the_ordinary_question(self):
+        holds, asked = self.asked_to_send(40 * 60, self.gate_answer('GRANT', 'not-stopped'))
+        self.assertEqual((holds['cold'], holds['gate'], asked), (False, 'go', [(False, True)]))
+
+    def test_at_the_send_a_cold_or_unknown_one_is_asked_as_stopped(self):
+        for age in (90 * 60, None):
+            with self.subTest(age=age):
+                holds, asked = self.asked_to_send(age, self.gate_answer('GRANT', 'approval'))
+                self.assertEqual((holds['cold'], holds['gate'], asked), (True, 'go', [(True, True)]))
+
+    def test_a_cold_one_that_waits_is_filed_for_him_to_answer(self):
+        holds, asked = self.asked_to_send(90 * 60, self.gate_answer('WAIT approval', 'cost', 'tokens'))
+        self.assertEqual((holds['gate'], asked), ('wait', [(True, True), (True, False)]))
+
+    def test_no_answer_of_the_gate_makes_the_machine_unreadable(self):
+        admit = module('resume_admit')
+        with mock.patch.object(admit, 'ask', return_value={'error': {'local_a': ('WAIT', admit.ERROR_REASON)}}):
+            self.assertIn('gate', self.read()['unreadable'])
 
 
 class ProvenTest(Base):

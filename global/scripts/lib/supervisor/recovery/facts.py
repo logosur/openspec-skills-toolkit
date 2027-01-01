@@ -14,11 +14,10 @@ import time
 
 from . import rules
 from .. import (census, handoff, human_turns, lock, memory_gate, providers, recycle, recycle_apply, resume_admit, revival,
-                settings, transcripts, util)
+                settings, stopped, transcripts, util)
 
 INVENTORY_FORMAT = 1
 UNREAD = 'unknown: {} could not be read'
-COLD_MIN = 60
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 _GIT_ACT = re.compile(r'(^|/|\s)git(\s+-\S+(\s+[^-\s]\S*)?)*\s+(merge|rebase|push|pull|cherry-pick|revert)\b')
 _DEPLOY = re.compile(r'(^|[\s/_-])deploy([\s._-]|$)|\brsync\b.*\s\S+:')
@@ -176,16 +175,29 @@ class Machine:
             return 'standby'
         return 'reserve' if providers.fallback_of(project=project) else None
 
-    def gate(self, session):
-        """What the gate of costs says of waking it: `go`, `wait`, `no`, or None when it cannot be read."""
-        answer = resume_admit.admit('revive', [session], peek=True)
-        entry = (answer or {}).get(session)
-        if entry is None:
+    def gate(self, session, as_stopped=True, peek=True):
+        """What the gate of costs says of waking it: `go`, `wait`, `handoff` (only a new session may go on), `no`,
+        `replaced`, or None when it cannot be read. `as_stopped` asks as if its process had ended."""
+        data = resume_admit.ask('revive', [session], peek=peek, as_stopped=as_stopped)
+        if data is None:
             return 'go'
-        verdict, reason = entry
-        if verdict == 'DENIED':
-            return 'no'
-        return None if reason == resume_admit.ERROR_REASON else 'wait'
+        row = next((one for one in data.get('results') or () if one.get('target') == session), None)
+        if row is None:
+            return None
+        verdict = str(row.get('verdict') or '')
+        if verdict.startswith('GRANT'):
+            return 'go'
+        if verdict.startswith('DENIED'):
+            return 'replaced' if str(row.get('reason') or '').startswith('replaced') else 'no'
+        return 'handoff' if row.get('rule') == 'handoff' else 'wait'
+
+    def gate_at_the_send(self, session, cold):
+        """Warm: the ordinary question. Cold, or not known: as stopped, so the fresh lines the stop wrote do not pass
+        for activity; and when it waits, ask again without looking only, so that the question reaches him."""
+        gate = self.gate(session, as_stopped=cold)
+        if cold and gate == 'wait':
+            gate = self.gate(session, peek=False)
+        return gate
 
     def handover(self, session, cli):
         """A recycle, a change of account or a relay in course, or None."""
@@ -228,6 +240,8 @@ class Machine:
         last = self._at(turn.last_step) if turn else None
         limit = row.get('limit_until')
         gate = self.gate(session)
+        if gate is None:
+            unreadable.append('gate')          # no answer stops nothing (R9)
         return {'row': row, 'ordered': self.ordered(session, project), 'unreadable': unreadable,
                 'step_after_row': last is not None and int(last) > seen,
                 'same_process': bool(pid) and census.proc_start(pid) == str(started),
@@ -278,12 +292,14 @@ class Machine:
         """What may hold the message of a stopped supervisor, for `rules.held`."""
         path = self.transcript(session)
         answers = [one['_ts'] for one in (transcripts.conv_records(path) if path else [])
-                   if one['type'] == 'assistant']
+                   if one['type'] == 'assistant' and not one.get('isApiErrorMessage')]
         need = memory_gate.need_pct()
         memory = {'GO': True, 'WAIT': False, 'UNKNOWN': None, None: True}
         project = self.project_of(session)
-        return {'replaced': project is None, 'ordered': self.ordered(session, project), 'gate': self.gate(session),
-                'cold': bool(answers) and self.now() - answers[-1] >= COLD_MIN * 60,
+        cold = not answers or self.now() - answers[-1] >= stopped.stale_after_s()
+        gate = self.gate_at_the_send(session, cold)
+        return {'replaced': project is None or gate == 'replaced', 'ordered': self.ordered(session, project),
+                'gate': gate, 'cold': cold,
                 'usage': providers.account_has_usage(), 'service': self.service(path) is not False,
                 'memory': True if need is None or os.environ.get('SUPERVISOR_MEMORY_GATE') == 'off'
                 else memory.get(memory_gate.verdict(need)[0]),

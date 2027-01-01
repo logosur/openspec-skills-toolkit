@@ -34,7 +34,7 @@ unless the event carries something attached.
   `project-pause` and of the gate (R11, R13)
 - [x] 2.1 `recovery/rules.py`
 - [x] 2.2 `recovery/facts.py`; the readers of `fallback-gate` loaded from its file, without editing it; `recycle.py` lists open git operations by checkout
-- [ ] 2.2b `resume-approval admit --as-stopped` (R9)
+- [x] 2.2b `resume-approval admit --as-stopped` (R9)
 - [ ] 2.2c `stopped.py`: after a stop, only the last answer of the model counts (R10)
 - [x] 2.3 `recovery/record.py`
 - [x] 2.4 `recovery/texts.py`: message and notices

@@ -135,18 +135,19 @@ def identity(session, rows):
     return ids, cwd, title
 
 
-def stopped_info(session, rows=None, now=None):
+def stopped_info(session, rows=None, now=None, as_stopped=False):
     """The full judgement for one session id (a CLI id or an app `local_…` id): {session, ids, busy, cwd, title,
     stopped, reasons, event, last_activity}. `event` is the epoch the stop is known to have begun (the newest evidence
     of the reasons that hold, the last activity when only `idle` holds, None when nothing dates it); `rows` is an
     already-collected CLI registry (census.read_json_files of `~/.claude/sessions/*.json`), read once per caller. A
-    session without a registry row takes its CLI id, folder and title from the app's record (`identity`)."""
+    session without a registry row takes its CLI id, folder and title from the app's record (`identity`).
+    `as_stopped` judges it as if its process had ended, in a turn or not: never a more lenient answer."""
     now = time.time() if now is None else now
     rows = cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [session])
     ids, cwd, title = identity(session, rows)
     info = {'session': session, 'ids': ids, 'busy': _busy(rows), 'cwd': cwd, 'title': title,
             'stopped': False, 'reasons': [], 'event': None, 'last_activity': None}
-    if info['busy']:
+    if info['busy'] and not as_stopped:
         return info   # in a turn: a message is read at its next tool round and starts nothing
 
     paths = []
@@ -160,7 +161,7 @@ def stopped_info(session, rows=None, now=None):
     info['last_activity'] = activity
 
     reasons, events = [], []
-    if not cold_wake.alive(rows):
+    if as_stopped or not cold_wake.alive(rows):
         reasons.append('no-process')
     if activity is not None and now - activity > stale_after_s():
         reasons.append('idle')

@@ -192,23 +192,24 @@ def _app_closure(target, info, now, cfg, decision_rows):
     return None
 
 
-def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False):
+def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False, as_stopped=False):
     """The verdict for every target of one waker (D4). Returns {'enabled', 'results': [{target, verdict, reason,
     tokens, cold_tokens, price, pct, project, rule}]}; the exit code is 0 when every target was granted, else 75.
     Nothing is written with the piece off. With `peek` an approval that grants is not spent: a waker that delivers
     through a message (the sender gate asks again and spends it) only looks; a waker that delivers on its own asks
     without `peek`, and that ask spends. `text` is the waker's message for a waiting target: one string for all, or a
-    {target: text} dict."""
+    {target: text} dict. With `as_stopped` every target is judged as if its process had ended (a hung session is in a
+    turn and would pass unlooked at); with `peek` too it only looks: nothing enters or leaves his batch."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     targets = list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
     if not cfg['enabled']:
         return {'enabled': False, 'results': [{'target': t, 'verdict': GRANT, 'reason': 'off'} for t in targets]}
     with cost.records_scope():   # the call records are read once for every target and every calibration
-        return _admit(source, targets, text, now, cfg, estimator, peek)
+        return _admit(source, targets, text, now, cfg, estimator, peek, as_stopped)
 
 
-def _admit(source, targets, text, now, cfg, estimator, peek):
+def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False):
     stopped = cost.supervisor_module('stopped')
     registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
     if estimator is None:
@@ -230,7 +231,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
                 _write_json('sonnet.json', {'model': model})
         this_call = []
         for target in targets:
-            info = stopped.stopped_info(target, rows=registry, now=now)
+            info = stopped.stopped_info(target, rows=registry, now=now,
+                                        **({'as_stopped': True} if as_stopped else {}))
             est = estimator.estimate(target, info=info)
             price = est['first_call']['price']
             pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
@@ -289,7 +291,9 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
                 row['peek'] = True
             _log_decision(row)
             this_call.append(row)
-            if verdict == WAIT:
+            if as_stopped and peek:
+                pass
+            elif verdict == WAIT:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
                 title = info.get('title')
                 entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],

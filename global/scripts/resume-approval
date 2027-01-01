@@ -13,7 +13,7 @@ __doc__ = """resume-approval: the cost of waking a stopped session, and his appr
                                             calibration yet: nothing is guessed)
   resume-approval calibrate --show [--json]  the list price of one percent point per account and window, with the
                                             sample count, from the readings every watchdog tick stores
-  resume-approval admit --source S --target ID... [--text-file F] [--json]
+  resume-approval admit --source S --target ID... [--text-file F] [--as-stopped] [--json]
                                             the verdict every waker asks for before it delivers: GRANT (not
                                             stopped, or an unspent approval), GRANT below threshold (a cheap wake,
                                             logged with its figure), WAIT approval (expensive by the thresholds of
@@ -176,7 +176,8 @@ def cmd_admit(args):
         except (OSError, ValueError) as err:
             print(f'resume-approval: cannot read {path}: {err}', file=sys.stderr)
             return 2
-    answer = ledger.admit(args.source, args.target, text=text, now=args.now, peek=args.peek)
+    answer = ledger.admit(args.source, args.target, text=text, now=args.now, peek=args.peek,
+                          as_stopped=args.as_stopped)
     if args.json:
         print(json.dumps(answer, ensure_ascii=False, indent=1))
     else:
@@ -192,7 +193,8 @@ def cmd_admit(args):
                 line += f" ({row['reason']})"
             fresh = _fresh_start_text(row.get('figure_from'))
             print(line + (f' · {fresh}' if fresh else ''))
-    if answer['enabled'] and any(r['verdict'] == ledger.WAIT for r in answer['results']):
+    if answer['enabled'] and not (args.as_stopped and args.peek) \
+            and any(r['verdict'] == ledger.WAIT for r in answer['results']):
         sys.stdout.flush()                 # the caller has its answer whatever the next step takes
         batches.sync_quiet(now=args.now)   # the waiting target reaches his queue at once, not at the next tick
     return ledger.exit_code(answer['results'])
@@ -395,6 +397,8 @@ def build_parser():
     p.add_argument('--texts-file', metavar='F', help='a JSON object {target: text}, one text per target')
     p.add_argument('--peek', action='store_true',
                    help='only look: an approval that grants is not spent (the sender gate spends it at the send)')
+    p.add_argument('--as-stopped', action='store_true',
+                   help='judge each target as if its process had ended; with --peek nothing enters his batch')
     p.add_argument('--json', action='store_true')
     p.set_defaults(func=cmd_admit)
     p = sub.add_parser('approved', parents=[common], help='the approvals he gave that no wake has used yet')
