@@ -13,8 +13,10 @@ calls; a command never can.
   round_line(key, settings, since) the line of the round: the mode, the count, or that the control is not working
   unknown_callers(key, since)      calls whose caller could not be known. It raises when the log cannot be read
 
-Certain means read in a command that runs, never in a text that mentions one. Who may run each command of `mission`, and that
-a carrier does not take the place of the root, do not depend on the mode.
+Certain means read in a command that runs, never in a text that mentions one. Only the proven root is stopped: its session, and no
+agent in the event. Any other call passes; when nobody knows its mission it is counted (`unknown`). Who carries a mission has its
+rules too: its worktree, its steps and the commands of `mission`. Only who may run those commands does not depend on the mode:
+`count` denies nothing else.
 
 The log, <supervisor home>/root-gate/<key>.jsonl, has the time, the class, the first word and a sign of each call; never the
 command, which only `root_effects` keeps, cut and without secrets. An error here lets the call through, and is logged and told in the next round.
@@ -45,8 +47,6 @@ WHAT = {'write': 'escribir fuera de la carpeta de supervisión', 'merge': 'integ
         'workflow': 'lanzar un workflow', 'release': 'publicar una versión', 'deploy': 'desplegar', 'install': 'instalar',
         'heavy': 'lanzar trabajos pesados (suites, e2e, navegador) en los huecos de esta máquina',
         'launch': 'lanzar a otro agente sin decir qué misión lleva'}
-# what nobody does whose mission cannot be known: the rest is work, which goes on and is counted (H39)
-PUBLISHES = ('main', 'push', 'merge', 'pr-merge', 'workflow', 'release', 'deploy', 'install')
 
 DEVICES = re.compile(r'/dev/(?!shm/|sd|nvme|mapper/)')
 INTERPRETERS = re.compile(r'(?:python|pypy)[\d.]*|node|nodejs|perl|ruby|php[\d.]*|bun|deno|tsx|ts-node')
@@ -174,15 +174,15 @@ def round_line(key, settings, since, now=None, cwd=None):
             f'{_classes(found[WOULD_DENY])}; negadas {_classes(found[DENY])}.')
     if broken:
         line = f'El control de la supervisora no funciona: {broken} errores en hook-errors.log, y esas llamadas pasaron. ' + line
-    return line + _effects(key, since, cwd)
+    return line + _effects(key, since, cwd, now)
 
 
-def _effects(key, since, checkout):
+def _effects(key, since, checkout, now):
     from . import root_effects
     try:
         if checkout:
-            root_effects.look(key, checkout)
-        return root_effects.round_text(key, since)
+            root_effects.look(key, checkout, now, every=60)         # the watcher may have just looked
+        return root_effects.round_text(key, since, checkout)
     except Exception:           # pylint: disable=broad-except  # what could not be looked at is not «nothing happened»
         util.hook_log('hook-errors.log', f'root-effects\n{traceback.format_exc().rstrip()}')
         return ' Lo que cambió por su efecto no se ha podido mirar.'
@@ -210,8 +210,7 @@ def cmd_root_gate(args):
 class _Call:
     """What one call of a session does, read once."""
 
-    def __init__(self, event, session, lock, settings, unknown=False):
-        self.unknown = unknown                  # nobody knows who calls: bringing the main branch to another one is its work
+    def __init__(self, event, session, lock, settings):
         self.event, self.session, self.lock, self.settings = event, session, lock, settings
         self.checkout = os.path.realpath(lock.get('checkout') or '/')
         self.cwd, given = event.get('cwd'), event.get('tool_input')
@@ -466,7 +465,7 @@ class _Call:
         if sub == 'push':
             return self._push(args, folder)
         if sub in ('merge', 'rebase', 'cherry-pick'):
-            return Verdict(COUNT if {'--abort', '--quit'} & set(args) or self.unknown and not on_main else DENY, 'merge', sub)
+            return Verdict(COUNT if {'--abort', '--quit'} & set(args) else DENY, 'merge', sub)
         if sub == 'commit':
             return Verdict(COUNT, 'commit', 'commit') if '--dry-run' not in args else None
         if sub in ('checkout', 'switch'):
@@ -861,7 +860,7 @@ def _unprepared(mission, place):
 
 
 def _judge(call, caller, key):
-    """([Verdict], text or None) of a call. A text belongs to a denial that does not depend on the mode."""
+    """([Verdict], text or None) of a call. The text is the one of its denial, when it is not that of `_denied`."""
     refused = _may(call, caller, key)
     if refused:
         return [refused[0]], refused[1]
@@ -890,8 +889,7 @@ def _judge(call, caller, key):
     found = call.verdicts()
     if caller == carriers.UNKNOWN:
         mission = [args for args, _folder in _lock_calls(call) if args[:1] == ['mission']]
-        certain = [one for one in found if one.action == DENY and one.cls in PUBLISHES]
-        return certain + ([Verdict(COUNT, carriers.UNKNOWN, found[0].cls if found else 'mission')] if found or mission else []), None
+        return [Verdict(COUNT, carriers.UNKNOWN, found[0].cls if found else 'mission')] if found or mission else [], None
     return found, None
 
 
@@ -901,7 +899,7 @@ def judge(event, caller, settings, session=None):
     lock = _lock_of(session, event)
     if lock is None:
         return Verdict()
-    found, _text = _judge(_Call(event, session, lock, settings, caller == carriers.UNKNOWN), caller, work_role.repository_key(lock))
+    found, _text = _judge(_Call(event, session, lock, settings), caller, work_role.repository_key(lock))
     return found[0] if found else Verdict()
 
 
@@ -930,20 +928,10 @@ def _denied(call, verdict, caller):
                 f'las demás llega al integrar: `{COMMAND} integrate -- <orden del proyecto>`.')
     opens = (f'`{COMMAND} mission open --goal "<qué>" --source "<orden, spec o hallazgo>" --finish "<resultado que se puede mirar>" '
              f'--worktree <ruta> --branch <rama>`')
-    if caller == carriers.UNKNOWN:
-        return (f'De este subagente no se sabe quién es ni qué misión lleva, así que no puede {what}: eso solo lo hace quien se '
-                f'identifica. El resto del trabajo sí puede seguir. Se identifica por cómo se lanzó: su encargo lleva una línea propia '
-                f'«Mission: <id>» y la aplicación guarda junto a su transcripción qué llamada lo lanzó. Ninguna orden escrita aquí '
-                f'sirve para eso. Si tu encargo lleva esa línea, repite la llamada dentro de un minuto, por si ese dato aún no se ha '
-                f'escrito; si sigue igual, guarda lo hecho, termina y díselo a la supervisora, que lanza a otro con esa línea.')
     if verdict.cls == 'launch':
         return carriers._needs_line(0).replace('Cada subagente que lanza la supervisora', 'Cada agente que lanza la supervisora, también '
                                                'desde la terminal, con un Workflow o con una tarea programada,') + (
             ' En un Workflow la línea va en el guion, como comentario: «// Mission: <id>».' if call.tool == root_routes.WORKFLOW else '')
-    if call.event.get('agent_id'):
-        return (f'Este subagente no lleva ninguna misión, así que no puede {what}. No lo intentes de otra forma: termina y '
-                f'devuélvele a la supervisora qué hay que hacer. Ella abre la misión ({opens}) y lanza a quien la lleve con la línea '
-                f'«Mission: <id>».')
     more = ''
     if verdict.cls == 'install':
         more = ' La supervisora no ejecuta acciones, y también instalar es una: lo hace quien lleva la misión, cuando termina.'
@@ -1019,30 +1007,35 @@ def _before(payload, note):
         return ''
     key, now = work_role.repository_key(lock), time.time()
     note['key'] = key
+    caller = carriers.who(payload, key, session)
+    if caller == carriers.ROOT and payload.get('agent_id'):
+        caller = carriers.UNKNOWN               # a call with an agent in it is not the root's, and this one carries no mission
+    note.update(caller=caller, lock=lock)
     if tool in carriers.LAUNCHERS:
         reason = carriers.launch(payload, key, session, now)
         if reason:
-            return reason
-    caller = carriers.who(payload, key, session)
-    note.update(caller=caller, lock=lock)
+            return _launches(payload, caller, 'agent', reason, note, now)
     starts = root_routes.starts(tool, payload['tool_input'], key) if caller in (carriers.ROOT, carriers.UNKNOWN) else None
     if not judged and not starts:
         return ''
-    call = _Call(payload, session, lock, settings, caller == carriers.UNKNOWN) if caller != carriers.OTHER or shell else None
+    call = _Call(payload, session, lock, settings) if caller != carriers.OTHER or shell else None
     if call is None:
         return ''
     note['call'] = call
     if tool.endswith(OPENER):
         elsewhere = _opens_elsewhere(call, caller, key)
         if elsewhere is None:
-            return _opens_session(call, caller, key, now) or ''
-        found, text, always = [elsewhere[0]], elsewhere[1], False
+            reason = _opens_session(call, caller, key, now)
+            return _launches(payload, caller, 'session', reason, note, now) if reason else ''
+        found, text, always = [Verdict(COUNT, carriers.UNKNOWN, 'launch') if caller == carriers.UNKNOWN else elsewhere[0]], elsewhere[1], False
     elif starts:
-        counted = caller == carriers.UNKNOWN and starts[1] not in PUBLISHES
-        found, text, always = [Verdict(COUNT, carriers.UNKNOWN, starts[1]) if counted else Verdict(*starts)], None, False
+        if starts[1] == 'launch':
+            return _launches(payload, caller, starts[2], _denied(call, Verdict(*starts), caller), note, now, starts[0])
+        found, text, always = [Verdict(COUNT, carriers.UNKNOWN, starts[1]) if caller == carriers.UNKNOWN else Verdict(*starts)], None, False
     else:
         found, text = _judge(call, caller, key)
-        always = bool(text)
+        note['found'] = found
+        always = bool(text) and found[0].cls == 'mission'           # who may run each command of `mission`, in any mode
     if not found:
         return ''
     certain = [one for one in found if one.action == DENY]
@@ -1052,7 +1045,24 @@ def _before(payload, note):
             record(key, one, call.word, now, None if one.action != DENY or denies else WOULD_DENY)
     except OSError as exc:                  # the next round says that it cannot be read
         util.hook_log('hook-errors.log', f'root-gate log of {key}: {exc}')
+    if certain and not denies and caller == carriers.ROOT and certain[0].cls == 'launch':
+        from . import root_effects
+        root_effects.launched(key, call.word, {}, now)
     return (text or _denied(call, certain[0], caller)) if denies else ''
+
+
+def _launches(payload, caller, sign, reason, note, now, action=DENY):
+    """A launch without a mission: refused in `deny`, and otherwise written down, and told by `watch` when it is the root's (H11)."""
+    from . import root_effects, settings
+    key, known = note['key'], caller != carriers.UNKNOWN
+    denies = known and action == DENY and mode(settings, now, note['lock'].get('checkout')) == DENY
+    record(key, Verdict(action, 'launch', sign) if known else Verdict(COUNT, carriers.UNKNOWN, 'launch'), payload['tool_name'], now,
+           WOULD_DENY if known and action == DENY and not denies else None)
+    if denies:
+        return reason
+    if caller == carriers.ROOT:
+        root_effects.launched(key, payload['tool_name'], payload['tool_input'], now)
+    return ''
 
 
 def begin(payload):

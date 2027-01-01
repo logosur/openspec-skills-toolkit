@@ -16,6 +16,7 @@ from . import carriers
 
 COUNT, DENY = 'count', 'deny'
 AUTO_MERGE, NEW_TASK, WORKFLOW = '__set_auto_merge', '__create_scheduled_task', 'Workflow'
+STARTS = ('__move_to_cloud', '__run_scheduled_task')            # they start somebody and carry no brief
 SENDERS = ('curl', 'wget', 'http', 'https', 'xh', 'xhs', 'curlie')
 # the class of a path that is not only read
 API = (('pr-merge', r'pulls/[^/]+/merge|merge_requests/[^/]+/merge'), ('merge', r'merges|merge-upstream'), ('release', r'releases(?:/.*)?'),
@@ -120,6 +121,8 @@ def starts(tool, given, key):
     """A tool of the app that merges by itself later, or that starts somebody."""
     if tool.endswith(AUTO_MERGE):
         return None if given.get('enabled') is False else (DENY, 'pr-merge', 'auto-merge')
+    if tool.endswith(STARTS):
+        return COUNT, 'launch', tool.rsplit('__', 1)[-1]
     if tool != WORKFLOW and not tool.endswith(NEW_TASK):
         return None
     texts = list(_strings(given))

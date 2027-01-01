@@ -51,7 +51,7 @@
       ]
     },
     {
-      "matcher": "^(?!(?:Read|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch|TodoWrite|Task(?:Create|Update|List|Get|Output)|AskUserQuestion|mcp__(?:ccd_[a-z_]+|terminal|scheduled-tasks)__(?:list|get|read|search)_.+|Skill|Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|Workflow|SendMessage|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session|mcp__ccd_session_mgmt__send_message|mcp__ccd_turn__wrap_up|mcp__.+__run_in_terminal)$).+$",
+      "matcher": "^mcp__(ccd_pr__set_auto_merge|ccd_session__move_to_cloud|scheduled-tasks__(create|run)_scheduled_task)$",
       "hooks": [
         {
           "type": "command",
@@ -74,11 +74,11 @@
       ]
     },
     {
-      "matcher": "^(?!(?:Read|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch|TodoWrite|Task(?:Create|Update|List|Get|Output)|AskUserQuestion|mcp__(?:ccd_[a-z_]+|terminal|scheduled-tasks)__(?:list|get|read|search)_.+|Skill)$).+$",
+      "matcher": "^(Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|mcp__.+__run_in_terminal)$",
       "hooks": [
         {
           "type": "command",
-          "command": "python3 ~/.claude/hooks/supervised-skills-gate",
+          "command": "in=$(cat); for f in \"${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}\"/root-gate/open/*; do case $in in *'\"'\"${f##*/}\"'\"'*) [ -f \"$f\" ] && { printf %s \"$in\" | python3 ~/.claude/hooks/supervised-skills-gate; break; };; esac; done; :",
           "timeout": 10
         }
       ]
@@ -86,11 +86,11 @@
   ],
   "PostToolUseFailure": [
     {
-      "matcher": "^(?!(?:Read|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch|TodoWrite|Task(?:Create|Update|List|Get|Output)|AskUserQuestion|mcp__(?:ccd_[a-z_]+|terminal|scheduled-tasks)__(?:list|get|read|search)_.+|Skill)$).+$",
+      "matcher": "^(Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|mcp__.+__run_in_terminal)$",
       "hooks": [
         {
           "type": "command",
-          "command": "python3 ~/.claude/hooks/supervised-skills-gate",
+          "command": "in=$(cat); for f in \"${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}\"/root-gate/open/*; do case $in in *'\"'\"${f##*/}\"'\"'*) [ -f \"$f\" ] && { printf %s \"$in\" | python3 ~/.claude/hooks/supervised-skills-gate; break; };; esac; done; :",
           "timeout": 10
         }
       ]

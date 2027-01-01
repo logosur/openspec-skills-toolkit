@@ -155,24 +155,26 @@ not been counted.
 
 ## What the root did, by its effect (H53)
 
-`test_root_effects`: each call goes through the real hook before and after, and in between the change really happens in a
-synthetic repository with a remote of its own. The command given to the hook is `./tools/unknown`, so nothing is found by its text.
+`test_root_effects` and `test_root_gate_refuted`: each call goes through the real hook before and after, and in between the change
+really happens in a synthetic repository with a remote of its own. The command given to the hook is `./tools/unknown`, so nothing is
+found by its text. `LookTest` has the look of the round (another clone, the address of the remote, a branch put back, squash,
+cherry-pick, rebase, tags, a remote that does not answer, no reference moved) and `ShellTest` the command registered after a call.
 
-**Time.** Limit: 50 ms for each call. `ROOT_EFFECTS_COST=40`, `test_root_effects.CostTest`: 1 380 tracked files and 37 worktrees, the
-library compiled, load 22 to 28 on 12 threads. Processor time (user and system) of the whole process, in ms:
+**Time.** `ROOT_EFFECTS_COST=40`, `test_root_effects.CostTest`: 1 380 tracked files and 37 worktrees, the library compiled, load 16 to
+18 on 12 threads. In ms:
 
-| Call | Median | p95 |
-|---|---|---|
-| Starting Python, with nothing in it | 21.0 | 24.9 |
-| After a call of another session, or of one that only reads | 28.1 | 32.7 |
-| After a call of the root, with the look | 54.2 | 66.4 |
-| Before a call of the root, which was 61.1 without this (p95 74.9) | 66.0 | 79.5 |
+| Call | Processor, median | p95 | Clock, median | p95 |
+|---|---|---|---|---|
+| After a call of any other session, or of one that only reads, as registered (a shell) | 1.9 | 3.1 | 2.4 | 7.2 |
+| After a call of the root that can write, with the look | 64.3 | 74.4 | 68.1 | 87.0 |
+| Before a call of the root | 65.4 | 82.4 | 68.9 | 90.1 |
+| Starting Python, with nothing in it | 20.2 | 23.8 | 21.4 | 27.6 |
 
-So what this adds to a call of the root is about 5 before and 33 after, 38 in all, **within the limit**; with the start of the second
-process it is 59, **over it**. That start is the price of any hook after a call. The look itself takes 7. Not measured on a free
-processor. The tools that only read run none of this; a plain read of the shell pays only the second row.
+The limit for the others is 5 ms: their processor time is under it, and so is the median of the clock; its p95 is not, with that load.
+After a call, a tool that cannot write runs nothing, and before it only the tools that the gate judges. The look at the files stops
+at 10 000 tracked files or at 0.1 s. The round asks the remote with a limit of 10 s for each of its two questions.
 
-Not proved: a real session, since the registration of the two new events only works once it is installed.
+Not proved: a real session, since the registration only works once it is installed, and a remote that is not a folder.
 
 ## Who reads a message of his, and with what doubt
 
@@ -220,9 +222,12 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `selftest.py`, end of a turn in prose, without a supervisor | held once | I8 |
 | `test_question_queue_order.test_the_rest_passes`, `test_interruptions.test_the_card_names_its_item_in_its_text` | one item, one question | I3 |
 | `test_supervisor_archive.test_open_and_not_yet_asked` | its item is admitted | H19 |
-| `test_root_gate.LogTest.test_calls_of_somebody_unknown` | the call that passes is `git commit`; `git merge x` is denied | H39 |
-| `test_hierarchy_hook.SubagentTest.test_its_metadata_cannot_be_read` | the edit passes; `integrate` is denied | H39 |
-| `test_supervised_skills_gate.test_the_registered_matcher_is_the_list_of_the_code` | the hook has two more events, and a second entry before the calls | H53 |
+| `test_root_gate.LogTest.test_calls_of_somebody_unknown`, `test_hierarchy_hook.SubagentTest.test_its_metadata_cannot_be_read` | all their calls pass and are counted | H39, only the root is stopped |
+| `test_root_gate.WhoTest`: `…without_a_mission_is_not_the_root`, `test_a_carrier_does_its_work`, `test_who_runs_each_command_of_mission`; `test_hierarchy_hook.SubagentTest.test_without_a_mission`; `test_root_launch.LaunchTest.test_who` | a subagent with `Mission: none` passes and is counted | H11, H39 |
+| `test_root_gate.WhoTest`: `test_it_integrates_only_from_its_worktree`, `test_a_script_that_integrates_is_read_too`, `test_a_carrier_does_not_take_the_place_of_the_root`; `test_hierarchy_hook.SubagentTest.test_a_feature_without_its_steps` | refused in `deny`; in `count` only written down | H11, `count` denies nothing new |
+| `test_root_gate_refuted`: `test_it_only_looks_at_a_run_while_somebody_merges`, `test_no_tool_is_denied` | the merge gives a `MAIN` line, without an author; the session brief has its role | H53; the last one was denied before this change |
+| `test_root_gate_refuted_again.RootDoesItTest`, four cases of a merge or a tag | with the carrier alive, the fact is in the round and the report with who was there, and nobody is woken | H53, scenario «Somebody else was there» |
+| `test_root_gate_refuted_again.OthersTest`, the two of a session | that session has a live process in the synthetic machine | H53: a registered session without a process is not there |
 | `test_supervised_roles_e2e`, scenario 1 | the session carries a mission | H4 |
 | `SubprojectBase.scope_mission` in `test_supervisor_lock` and `selftest.py` | the scope has a mission | H15 |
 | `test_a_scope_is_refused_guard_whatever_its_backlog_says` (was `test_guard_refusal_lists_only_the_own_scope`) | refused always | H1 |

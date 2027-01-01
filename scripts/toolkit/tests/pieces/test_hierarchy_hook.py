@@ -82,10 +82,12 @@ class RootTest(HookBase):
 
 class SubagentTest(HookBase):
     def test_without_a_mission(self):
+        """Decision of the coordinator: one launched without a mission works and is counted (before: it was stopped like the root)."""
         self.assertIn('Mission: none', self.agent('do it'))
         self.assertEqual(self.agent('look\nMission: none', 'toolu_2'), '')
         self.subagent('free', 'toolu_2')
-        self.assertIn('no lleva ninguna', self.file(self.src, session='cli-sup', agent_id='free'))
+        self.assertEqual(self.file(self.src, session='cli-sup', agent_id='free'), '')
+        self.assertEqual(self.log()[-1]['cls'], 'unknown')
         self.assertEqual(self.shell('git log', session='cli-sup', agent_id='free'), '')
 
     def test_it_takes_its_mission_to_the_end(self):
@@ -101,13 +103,17 @@ class SubagentTest(HookBase):
         self.assertTrue(self.shell('supervisor-lock integrate -- make merge', session='cli-sup', cwd=self.tree))
 
     def test_a_feature_without_its_steps(self):
-        self.mode('count')
+        """Decision of the coordinator: in `count` it is only written down (before: refused in both modes)."""
         tree = self.worktree('feature/x')
         rec = self.mission(kind='feature', worktree=False, slug='mine')
         missions.update(self.key, rec['id'], lambda one: one.update(worktree=tree, branch='feature/x', repo=self.repo))
         self.agent(f'Mission: {rec["id"]}')
         self.subagent('a1')
         path = os.path.join(tree, 'src/a.py')
+        self.mode('count')
+        self.assertEqual(self.file(path, session='cli-sup', agent_id='a1'), '')
+        self.assertEqual(self.log()[-1]['cls'], 'steps')
+        self.mode('deny')
         self.assertIn('OpenSpec', self.file(path, session='cli-sup', agent_id='a1'))
         self.prepare(tree, 'mine', gaps=False, ready=False)
         self.assertIn('repasa-spec', self.file(path, session='cli-sup', agent_id='a1'))
@@ -116,11 +122,12 @@ class SubagentTest(HookBase):
         self.assertEqual(self.file(path, session='cli-sup', agent_id='a1'), '')
 
     def test_its_metadata_cannot_be_read(self):
+        """Decision of the coordinator: whoever it is, it is not the root: it passes and is counted (before: it did not integrate)."""
         self.subagent('renamed', call=None, launchId='toolu_1')
         for name in ('renamed', 'missing'):
             self.assertEqual(self.file(self.src, session='cli-sup', agent_id=name), '')
-            self.assertIn('no se sabe quién', self.shell('supervisor-lock integrate -- make merge', session='cli-sup', agent_id=name))
-        self.assertEqual([(one['cls'], one['action']) for one in self.log()], [('unknown', 'count'), ('merge', 'deny'), ('unknown', 'count')] * 2)
+            self.assertEqual(self.shell('supervisor-lock integrate -- make merge', session='cli-sup', agent_id=name), '')
+        self.assertEqual([(one['cls'], one['action']) for one in self.log()], [('unknown', 'count')] * 4)
 
     def test_a_launch_that_another_control_refused(self):
         rec = self.mission()
