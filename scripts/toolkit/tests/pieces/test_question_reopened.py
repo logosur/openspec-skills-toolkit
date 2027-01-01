@@ -25,7 +25,7 @@ def gone(session, key):
 '''
 
 
-class ReopenedTest(QuestionBase):
+class GoneBase(QuestionBase):
     def setUp(self):
         super().setUp()
         scripts = os.path.join(self.tmp, 'scripts')
@@ -41,6 +41,21 @@ class ReopenedTest(QuestionBase):
         self.env['GONE_STATE'] = os.path.join(self.tmp, 'gone.json')
         os.makedirs(os.path.join(self.project, 'openspec'))     # a workspace, so that it has a key
         self.gone({})
+        self.env['SUPERVISOR_APP_SESSIONS_GLOB'] = os.path.join(self.mkdir('app'), '*', '*', 'local_*.json')
+        records = self.mkdir('app/a/o')
+        for session in (OLD, NEW):      # the conversation of each one is there, and nobody answered a dialog in it
+            cli = session.replace('local_', 'cli-')
+            with open(os.path.join(records, session + '.json'), 'w') as fh:
+                json.dump({'sessionId': session, 'cliSessionId': cli, 'cwd': self.project}, fh)
+            self.talk(self.typed('go on'), session=cli)
+
+    def lock_command(self):
+        """The real `supervisor-lock` beside the copy of the queue, with the session double."""
+        scripts = os.path.dirname(test_ask_queue.SCRIPT)
+        shutil.copy(REPO_ROOT / 'global/scripts/supervisor-lock', scripts)
+        self.env.update(ASK_QUEUE_BIN=test_ask_queue.SCRIPT, ASK_GATE_DIR=self.mkdir('gate'),
+                        ASK_GATE_XPROJECT_LOG=os.path.join(self.tmp, 'none.log'))
+        return os.path.join(scripts, 'supervisor-lock')
 
     def gone(self, state):
         with open(self.env['GONE_STATE'], 'w') as fh:
@@ -66,6 +81,8 @@ class ReopenedTest(QuestionBase):
     def due(self):
         return self.run_cli('list', '--due', '--project', self.project).stdout
 
+
+class ReopenedTest(GoneBase):
     def test_five_questions_of_a_replaced_session_are_open_and_due_at_once(self):
         ids = [self.admitted('--order', f'do piece {n}', question=f'Question number {n}?') for n in range(5)]
         self.asked(*ids)
@@ -147,20 +164,18 @@ class ReopenedTest(QuestionBase):
         self.assertEqual(self.status(item), 'asked')
 
     def test_a_closing_card_of_a_session_that_is_gone_may_be_shown_again(self):
-        scripts = os.path.dirname(test_ask_queue.SCRIPT)
-        shutil.copy(REPO_ROOT / 'global/scripts/supervisor-lock', scripts)
-        self.env.update(ASK_QUEUE_BIN=test_ask_queue.SCRIPT, ASK_GATE_DIR=self.mkdir('gate'),
-                        ASK_GATE_XPROJECT_LOG=os.path.join(self.tmp, 'none.log'))
+        command = self.lock_command()
         former, now = (f'{n}0000000-0000-4000-8000-000000000000' for n in (1, 2))
         ask = f'Which phone goes on the page? [{self.admitted()}]'
 
         def denied(session, call):
             event = {'hook_event_name': 'PreToolUse', 'tool_name': 'mcp__ccd_turn__wrap_up', 'session_id': session,
                      'cwd': self.project, 'tool_use_id': call, 'tool_input': {'recap': 'r', 'ask': ask}}
-            done = subprocess.run([sys.executable, os.path.join(scripts, 'supervisor-lock'), 'hook'], input=json.dumps(event),
+            done = subprocess.run([sys.executable, command, 'hook'], input=json.dumps(event),
                                   capture_output=True, text=True, env=self.env, timeout=30)
             self.assertEqual((done.returncode, done.stderr), (0, ''))
             return bool(done.stdout)
+        self.talk(self.typed('go on'), session=former)
         self.assertFalse(denied(former, 'toolu_1'))
         self.assertTrue(denied(now, 'toolu_2'))
         self.gone({former: True})

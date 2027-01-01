@@ -197,9 +197,10 @@ I=$("$Q" add --project "$PROJ" --question '¿Qué teléfono va en la página?' -
 
 | Plant | Look with | Has to come out |
 |---|---|---|
-| `"$Q" asked $I --to local_work`, and the session goes away unanswered: `gone work` | `"$Q" list --due --project "$PROJ"` | Due again at once |
+| `"$Q" asked $I --to local_work`, and the session goes away unanswered, with its conversation still there: `gone work` | `"$Q" list --due --project "$PROJ"` | Due again at once. Without the conversation: not due, and `watch` says `ASKDUE unread` |
 | He answered the dialog and nobody recorded it (a `tool_result` with `toolUseResult.answers` in the transcript) | `dialog work '<the same question>' $I \| why` | `STOPPED`, and it quotes his answer |
-| The same, and the session is gone | `"$Q" list --due --project "$PROJ"` | Due again: he would be asked twice. Judge it: no test says that his answer is recovered from that transcript |
+| The same, and the session is gone | `"$Q" list --due --project "$PROJ"`; `"$Q" pending $I`; `watch` | Not due: `answered` with his words (`test_question_recovered`), and `ASKDUE recovered` once |
+| He dismissed the dialog, or another question is the one he answered, and the session is gone | the same | Due again, with no answer invented |
 | The answer comes late: `"$Q" answer $I --text '600 000 000'` after that | `"$Q" pending $I` | `answered`, with his text; no longer due |
 | A line of the queue is cut: `echo '{"id": "q1", "que' >> "$HOME"/.claude/state/ask-queue/*.jsonl` | `"$Q" list --project "$PROJ"`; `watch` | The rest is listed, exit 0, and the line stays; `watch` says `ASKDUE damaged` |
 | The file cannot be read: `chmod 0` on it | `"$Q" list --project "$PROJ"; echo $?` | Exit 3, and never «no questions» as if all was well. Put it back with `chmod 600` |

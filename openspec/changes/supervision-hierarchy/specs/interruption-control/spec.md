@@ -261,6 +261,14 @@ again, with its reason, its order and the session it was asked in kept. Every re
 session has to remember it. That lost showing SHALL NOT count for the window of the partial batch. When the state of the
 session cannot be read, the item SHALL stay `asked`. An answer that still comes from the former session SHALL be accepted.
 
+He SHALL NOT be asked again what he answered and nobody recorded. Before an item counts as due, and before a dialog with it is
+let through, the conversation where it was asked SHALL be read from that hour for the answer of a dialog to that item: the one
+that names it, or the one with its text. When it is there, the item SHALL be `answered` with his words and the hour of the
+conversation, and the watcher SHALL tell it once. Only an answer proven as his SHALL count: a dialog that he dismissed, that
+ended by itself or that a subagent opened is none. When the conversation cannot be read, or it does not say which question he
+answered, the item SHALL stay `asked` and the watcher SHALL tell it: it SHALL NOT be due because of that. The reading SHALL be
+bounded in time and size, and a conversation that did not change SHALL be read once.
+
 #### Scenario: Five questions in a replaced session
 - **GIVEN** a questions session with five items `asked` two hours ago, replaced by another and still open
 - **WHEN** the queue is listed
@@ -284,3 +292,13 @@ session cannot be read, the item SHALL stay `asked`. An answer that still comes 
 - **GIVEN** an item that is open again, and its dialog still on the screen of the replaced session
 - **WHEN** he answers there
 - **THEN** the item is `answered`, and the new session does not show it
+
+#### Scenario: He had answered and nobody recorded it
+- **GIVEN** an item `asked` in a session that is gone, and in its conversation the dialog with his answer
+- **WHEN** the queue is listed, or another session opens a dialog with that item
+- **THEN** the item is `answered` with his words, the dialog is denied with them, and the watcher tells it once
+
+#### Scenario: Its conversation cannot be read
+- **GIVEN** an item `asked` in a session that is gone, whose conversation is not there
+- **WHEN** the queue is listed
+- **THEN** it is still `asked` and not due, and the watcher says that it is not known whether he answered

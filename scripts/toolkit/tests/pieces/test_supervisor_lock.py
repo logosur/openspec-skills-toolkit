@@ -1168,8 +1168,10 @@ print(json.dumps([guard_report.report_block(owner, 'local_sup', {{}}, 'cli-sup')
                 if 'providers.pause_of(' in line and 'providers.fallback_of(project=' not in line:
                     # `dead_supervisors` wakes a dead supervisor of a fallback project on purpose (fallback-audit):
                     # the revival stands in for the signal of the watcher that died with it, and the gate admits that
-                    # turn once per supervisor and episode. Every other pause site still answers the episode.
-                    if (path.name, function) != ('revival.py', 'dead_supervisors'):
+                    # turn once per supervisor and episode. `target_state` only says what a question about waking a session
+                    # may offer him: an episode holds the wake itself and his yes can wait for its end, as in the list of
+                    # `resume_ledger`. Every other pause site still answers the episode.
+                    if (path.name, function) not in (('revival.py', 'dead_supervisors'), ('evidence.py', 'target_state')):
                         missing.append(f'{path.name}:{number}')
         self.assertEqual(missing, [])
 
@@ -2861,6 +2863,38 @@ class AskDueTest(Base):
         self.assertTrue(lines and lines[0].startswith('ASKDUE damaged '), r.stdout + r.stderr)
         self.assertTrue(any(one.startswith(f'ASKDUE 1 {qid} ') for one in lines), lines)
 
+    def test_the_watcher_tells_an_answer_recovered_from_a_session_that_is_gone_and_one_that_cannot_be_known(self):
+        """Supervision-hierarchy, I16: he is not asked twice because nobody recorded what he answered."""
+        self.env['SUPERVISOR_PROJECTS_DIR'] = self.mkdir('talks')
+        self.mkdir('talks/any')
+        app = self.mkdir('app/a/o')
+        said, lost = self.add('¿Qué puerta?', '--order', 'ya'), self.add('¿Qué color?', '--order', 'también')
+        for session, item in (('local_said', said), ('local_lost', lost)):
+            with open(os.path.join(app, session + '.json'), 'w') as fh:
+                json.dump({'sessionId': session, 'cliSessionId': session.replace('local_', 'cli-'), 'isArchived': True,
+                           'cwd': self.repo_dir}, fh)
+            self.queue('asked', item, '--to', session)
+        args = {'questions': [{'question': '¿Qué puerta?'}], 'metadata': {'source': f'ask-queue:{said}'}}
+        at = datetime.now().astimezone().isoformat()
+        with open(os.path.join(self.tmp, 'talks', 'any', 'cli-said.jsonl'), 'w') as fh:
+            for rec in ({'type': 'assistant', 'timestamp': at, 'message': {'role': 'assistant', 'content': [
+                            {'type': 'tool_use', 'id': 't1', 'name': 'AskUserQuestion', 'input': args}]}},
+                        {'type': 'user', 'timestamp': at, 'message': {'role': 'user', 'content': [
+                            {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]},
+                         'toolUseResult': {'questions': args['questions'], 'answers': {'¿Qué puerta?': 'la verde'}}}):
+                fh.write(json.dumps(rec, separators=(',', ':')) + '\n')
+
+        def lines():
+            r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '2', '--interval', '1')
+            return [one for one in r.stdout.splitlines() if one.startswith('ASKDUE')]
+        told = lines()
+        self.assertEqual([one.split()[1] for one in told], ['recovered', 'unread'], told)
+        self.assertIn(said, told[0])
+        self.assertIn('la verde', told[0])
+        self.assertIn(lost, told[1])
+        self.assertEqual(lines(), [])
+        self.assertTrue(self.queue('pending', said).startswith(f'{said}\tanswered\t'))
+
     def test_the_watcher_announces_a_set_once_and_a_set_with_a_new_id_at_once(self):
         first = self.add('¿Uno?', '--order', 'ya')
         code = LOADER + f'''
@@ -3508,16 +3542,18 @@ print(json.dumps({k: v[0] for k, _, v in revival.stalled_supervisors(revival.STA
 class SubprojectBase(Base):
     """Synthetic repositories and isolated config for the subproject unit tests."""
 
-    def scope_mission(self, scope, key=None):
+    def scope_mission(self, scope, key=None, carrier=None):
         """An open mission that names the scope: nobody takes its lock without one (change supervision-hierarchy, H15)."""
         key = key or self.base['key']
         folder = os.path.join(self.home, '.claude', 'supervisor', 'missions', key)
         os.makedirs(folder, exist_ok=True)
-        made, stamp = 'm-' + hashlib.sha1(scope.encode()).hexdigest()[:8], '2020-01-01T00:00:00+00:00'
+        # opened now, by the clock that the commands under test read: one opened years ago is due and idle from the start
+        made, stamp = 'm-' + hashlib.sha1(scope.encode()).hexdigest()[:8], datetime.now().astimezone().isoformat()
         with open(os.path.join(folder, made + '.json'), 'w') as fh:
             json.dump({'version': 1, 'id': made, 'key': key, 'goal': scope, 'source': {'kind': 'order', 'ref': 'm'},
                        'kind': 'support', 'slug': None, 'scope': scope, 'owner': 'root', 'finish': ['file:README.md'],
-                       'repo': None, 'worktree': None, 'branch': None, 'brief': None, 'carrier': None, 'pending': None,
+                       'repo': None, 'worktree': None, 'branch': None, 'brief': None,
+                       'carrier': {'kind': 'session', 'id': carrier, 'at': stamp} if carrier else None, 'pending': None,
                        'past_carriers': [], 'progress': {'print': '', 'at': stamp}, 'wait': None,
                        'order': {'at': None, 'until': None, 'message': None}, 'remaining': None, 'state': 'open',
                        'opened': stamp, 'history': [{'at': stamp, 'what': 'open'}]}, fh)
@@ -3853,11 +3889,14 @@ class SubprojectCompatibilityTest(SubprojectBase):
         rows = json.loads(sessions.stdout)
         self.assertEqual(len(rows), 1)
         self.assertEqual(set(rows[0]), {'id', 'live', 'status', 'model', 'effort', 'mode', 'cwd', 'title', 'cli',
-                                       'awaiting', 'crashes', 'turns', 'app', 'transcript', 'idle_s'})
+                                       'awaiting', 'crashes', 'turns', 'app', 'transcript', 'idle_s',
+                                       # what each session is in the project (supervision-hierarchy, H3)
+                                       'role', 'owner', 'mission', 'finish', 'deadline'})
         self.assertNotIn('subproject', rows[0])
         line = self.run_cli('sessions', '--dir', repo, env={'SUPERVISOR_APP_SESSIONS_GLOB': app_glob}).stdout
         self.assertRegex(line, r'^local_worker \| live=no \| status=- \| model=- \| effort=- \| mode=- \| idle_s=\d+ '
-                               r'\| awaiting=no \| crashes=0 \| turns=- \| ' + re.escape(repo) +
+                               r'\| awaiting=no \| crashes=0 \| turns=- '
+                               r'\| role=none owner=- mission=- finish=- deadline=- \| ' + re.escape(repo) +
                                r' \| demo-repo · Worker\n$')
 
 
@@ -4401,7 +4440,8 @@ print(json.dumps(sorted(r['id'] for r in lock.collect_sessions(p, False, {{}})))
         self.session('local_plain', plain)
         expected = [{'id': 'local_plain', 'live': True, 'status': 'idle', 'model': None, 'effort': None, 'cwd': plain,
                      'title': 'demo-repo · local_plain', 'cli': 'cli_local_plain', 'awaiting': False, 'crashes': 0,
-                     'turns': None, 'app': False, 'mode': None, 'transcript': None}]
+                     'turns': None, 'app': False, 'mode': None, 'transcript': None,
+                     'role': 'none', 'owner': None, 'mission': None, 'finish': None, 'deadline': None}]
         for extra in ((), ('--all-subprojects',)):
             r = self.run_cli('sessions', '--dir', plain, '--json', *extra)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -4609,6 +4649,7 @@ class SubprojectWatchTest(SubprojectSessionsBase):
     def test_allidle_is_independent_per_lock(self):
         self.acquire_all()
         self.session('local_busy_app', os.path.join(self.repo_path, 'app'), status='busy', updated=2 ** 42)
+        self.scope_mission('busy-app', carrier='local_busy_app')    # without one it is a NOMISSION for the root
         main = self.watch('main', timeout='6', extra=('--all-idle-after', '1'))
         app = self.watch('app-web', timeout='4', extra=('--all-idle-after', '1'))
         self.assertEqual([line.split()[0] for line in main], ['TIMEOUT'], main)   # the root counts app-web's as its own
@@ -5250,7 +5291,7 @@ print(json.dumps(out))
                 with open(path) as fh:
                     self.assertEqual(sorted(json.load(fh)), [qid])
 
-    def test_an_unreadable_scoped_queue_announces_nothing_and_never_widens_the_scope(self):
+    def test_an_unreadable_scoped_queue_says_only_that_and_never_widens_the_scope(self):
         web = self.add('app-web', 'web order', '--order', 'ya')
         self.queue('answer', web, '--text', 'Sí')
         folder = os.path.join(self.home, '.claude', 'state', 'ask-queue')
@@ -5264,7 +5305,11 @@ for scope in ('main', 'marketing'):
     out[scope] = [askdue.askdue_events(project, now=1000.0), sorted(qw.recent_answers(qw.queue_source(project), time.time()))]
 print(json.dumps(out))
 """)
-        self.assertEqual(got, {'main': [[], []], 'marketing': [[], []]})
+        # supervision-hierarchy, I11: the damage is told to each scope, and not one question or answer of another
+        self.assertEqual([[line.split()[:2] for line in got[scope][0]] for scope in ('main', 'marketing')],
+                         [[['ASKDUE', 'damaged']]] * 2)
+        self.assertEqual([got[scope][1] for scope in ('main', 'marketing')], [[], []])
+        self.assertNotIn(web, json.dumps(got))
         self.env['ASK_QUEUE_BIN'] = os.path.join(self.tmp, 'no-ask-queue')
         got = self.call("""
 project = view('marketing')

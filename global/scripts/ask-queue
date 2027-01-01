@@ -221,9 +221,9 @@ def queue_path(root):
 
 
 def read_items(path):
-    """The items of a queue file as they stand now: what was asked in a session that is gone is open again. Raises OSError when
-    the file is there and cannot be read: that is not an empty queue."""
-    return [reopened(item) for item in stored_items(path)]
+    """The items of a queue file as they stand now: what was asked in a session that is gone is open again, unless he answered it
+    there. Raises OSError when the file is there and cannot be read: that is not an empty queue."""
+    return keep_recovered(path, [reopened(item) for item in stored_items(path)])
 
 
 def stored_items(path):
@@ -289,16 +289,65 @@ def session_gone(session, project):
     return answer
 
 
-def reopened(item):
-    """`item`, or a copy that is open again when it was asked in a session that is gone, or its dialog never opened."""
-    if item.get('status') == 'asked' and item.get(NOT_OPENED) is not None \
-            and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h')):
+def reopened(item, named=False):
+    """`item`, or a copy that is open again when it was asked in a session that is gone, or its dialog never opened; answered,
+    when he did answer there and nobody recorded it. While nobody can tell, it stays asked (`unread` says why). `named`: a dialog
+    is about to show this very item."""
+    lost = item.get('status') == 'open' and item.get('asked_lost_ts')
+    if item.get('status') != 'asked' and not lost:
+        return item
+    shut = item.get(NOT_OPENED) is not None and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h'))
+    gone = not lost and session_gone(item.get('asked_to'), item.get('project')) is True
+    if not (lost or shut or gone or named or is_unasked(item)):
+        return item
+    state, text, at = his_answer(item)
+    if state == 'answered':
+        item = {k: v for k, v in item.items() if k not in (NOT_OPENED, 'asked_lost_ts')}
+        when = datetime.fromtimestamp(at, timezone.utc).astimezone().isoformat(timespec='seconds')
+        return dict(item, status='answered', answer=text, answered_ts=when, recovered_from=item.get('asked_to'),
+                    recovered_ts=now_iso())
+    if shut:
         return not_asked(item)
-    if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
+    if not gone or state == 'unknown':
         return item
     item = dict(item, status='open', asked_lost_ts=item.get('asked_ts') or '')
     item.pop('asked_ts', None)
     return item
+
+
+def his_answer(item):
+    """What the conversation where an item was asked says of it: see `late_answers.look`."""
+    since = parse_ts(item.get('asked_ts') or item.get('asked_lost_ts'))
+    if since is None or not SESSION_ID.match(str(item.get('asked_to') or '')):
+        return 'unknown', 'nobody wrote where or when it was asked', None
+    try:
+        return supervisor_part('late_answers').look(item, since.timestamp(), queue_dir())
+    except Exception as err:    # no library here
+        return 'unknown', f'{type(err).__name__}: {err}', None
+
+
+def unread(item):
+    """Why nobody can tell whether he answered an item whose session is gone; '' for any other."""
+    if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
+        return ''
+    state, why, _ = his_answer(item)
+    return why if state == 'unknown' else ''
+
+
+def keep_recovered(path, items):
+    """Write in the queue file the answers that this read recovered, and return `items`. Without the lock at once it is left: the
+    next read finds them again."""
+    found = {i['id']: i for i in items if i.get('recovered_ts') and i.get('status') == 'answered'}
+    try:
+        if not any(i['id'] in found and i.get('status') in UNANSWERED for i in parse_items(path)[0] if found):
+            return items
+        with Locked(path, 0):
+            written = parse_items(path)[0]
+            write_items(path, [found[i['id']] if i['id'] in found and i.get('status') in UNANSWERED
+                               and i.get('asked_to') == found[i['id']].get('asked_to') else i for i in written])
+    except OSError:             # TimeoutError is one of them
+        pass
+    return items
 
 
 # what an item was before `asked`, kept until its dialog opens: the mark counts from then on
@@ -786,7 +835,14 @@ def store_item(args):
                     changes['radical'] = True  # only ever upgraded, never downgraded by a later plain add
                 if (args.resume or args.reason == 'cost') and not existing.get('resume'):
                     changes['resume'] = True
-                changed, lacks, refused = dict(reopened(existing), **changes), [], []
+                now = reopened(existing, True)
+                if now.get('status') not in UNANSWERED:
+                    items[items.index(existing)] = now
+                    write_items(path, items)
+                    print(existing['id'])
+                    print(f'ask-queue: he already answered it in {now["recovered_from"]}: «{now["answer"]}»', file=sys.stderr)
+                    return 0
+                changed, lacks, refused = dict(now, **changes), [], []
                 if args.reason or any(k in changes for k in JUDGED) or not is_admitted(existing):
                     lacks = admit(changed, args)
                     refused = supervisor_part('interruptions').refusals(lacks)
@@ -859,6 +915,8 @@ def cmd_list(args):
         print(f'    default: {i.get("default")}  |  why: {i.get("why")}  |  blocks: {i.get("blocks")}')
         if i.get('status') in UNANSWERED:
             print(f'    reason: {i.get("reason") or "none"}{"" if is_admitted(i) else " (not admitted: no dialog may show it)"}')
+        if unread(i):
+            print(f'    asked in a session that is gone, and it is not known whether he answered: {unread(i)}')
         if i.get('cost'):
             print(f'    cost: {i["cost"]}')
         if i.get('answer'):
@@ -905,10 +963,11 @@ def list_due(paths, as_json, subproject=None):
     return 0
 
 
-def modify_item(item_id, change):
+def modify_item(item_id, change, named=False):
     """Run `change(item)` on the item with this id, in whichever queue file holds it, under that file's lock.
 
-    `change` mutates the item and returns True to have the file rewritten. Returns a copy of the item as it is after,
+    `change` mutates the item and returns True to have the file rewritten. With `named` an answer of his that nobody recorded is
+    looked for first and, when it is there, written instead. Returns a copy of the item as it is after,
     or None when no file holds the id.
     """
     for path in all_queue_files():
@@ -918,8 +977,9 @@ def modify_item(item_id, change):
             items = stored_items(path)
             for n, item in enumerate(items):
                 if item.get('id') == item_id:
-                    items[n] = item = reopened(item)
-                    if change(item):
+                    if named:
+                        items[n] = item = reopened(item, True)
+                    if item.get('recovered_ts') and item.get('status') == 'answered' or change(item):
                         write_items(path, items)
                     return dict(item)
     return None
@@ -928,9 +988,8 @@ def modify_item(item_id, change):
 def find_items(ids):
     found = {}
     for path in all_queue_files():
-        for item in readable_items(stored_items, path):
-            if item['id'] in ids:
-                found[item['id']] = reopened(item)
+        here = [reopened(item, True) for item in readable_items(stored_items, path) if item['id'] in ids]
+        found.update((item['id'], item) for item in keep_recovered(path, here))
     return found
 
 
@@ -946,7 +1005,7 @@ def items_for_gate(ids):
     for path in all_queue_files():
         items, lines = parse_items(path)
         broken += lines
-        found.update((i['id'], reopened(i)) for i in items if i['id'] in ids)
+        found.update((i['id'], i) for i in keep_recovered(path, [reopened(i, True) for i in items if i['id'] in ids]))
     if broken and set(ids) - set(found):
         raise ValueError(f'{broken} unreadable lines in the store of ask-queue')
     for item in found.values():
@@ -1019,7 +1078,7 @@ def cmd_asked(args):
                         asked_n=int(item.get('asked_n') or 0) + 1)
             return True
 
-        item = modify_item(item_id, change)
+        item = modify_item(item_id, change, named=True)
         if item is None:
             print(f'ask-queue: no item {item_id}', file=sys.stderr)
             code = 2

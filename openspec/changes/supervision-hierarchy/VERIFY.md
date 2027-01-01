@@ -102,6 +102,10 @@ the change, or it does not prove the requirement.
 | The control of questions breaks, or takes longer than its limit | The dialog opens | I11 | `test_question_wrapper.GateDoubleTest.test_a_gate_that_crashes_hangs_or_says_nothing_denies…`, `test_question_refuted.FailureTest` |
 | The search of his last message runs out of time | He is counted as away | I11 | `test_ask_gate_dialog_presence.FreeSessionTest.test_a_scan_over_budget_is_not_proof_of_absence` |
 | The same request at the end of seven turns | Shown each time | I8 | `test_question_gate.KindsTest.test_a_closing_card_is_shown_once` |
+| He answered in a dialog, nobody recorded it and the session went away | Due again: he is asked twice | I16 | `test_question_recovered.RecoveredTest`, `test_supervisor_lock.AskDueTest.test_the_watcher_tells_an_answer_recovered…` |
+| A dialog open for 15 minutes | Copied to the queue without a reason, where nothing can show it | I2 | `test_session_nudge.TestOpenDialog.test_an_open_dialog_is_nudged_once_and_never_copied_to_the_queue` |
+| An order with nothing dated on disk | Never told, or idle since the first day of the epoch | H46 | `test_hierarchy_orders.IdleTest.test_an_order_without_any_date_is_unknown_and_never_a_number`, `test_hierarchy_clock.GapsTest.test_a_mission_without_a_date_is_counted_from_what_its_session_did` |
+| A project subject to an episode of the reserve mode, its root without a process | The audit and the watcher ask for what nobody can do then | H20 | `test_hierarchy_findings.…test_an_episode_of_the_reserve_mode_only_silences_a_project_subject_to_it`, `test_mission_cmd.AuditTest` |
 
 ## Cases that must keep passing
 
@@ -196,6 +200,12 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_a_scope_is_refused_guard_whatever_its_backlog_says` (was `test_guard_refusal_lists_only_the_own_scope`) | refused always | H1 |
 | `test_supervisor_kinds` | the expected failure is a pass | H1 |
 | `test_mission_cmd`, texts of the commands still to come, and `test_the_module_alone_runs_nothing` (was `test_run_as_a_module`) | the commands exist; the module refuses | H18, gap R1 |
+| `test_question_reopened` | the sessions have a conversation, with no answered dialog | I16: without one nobody knows whether he answered, and the item stays `asked` |
+| `test_session_nudge.TestOpenDialog`, `TestScan.test_scan_lists_every_kind…` | the questions of an open dialog are not copied to the queue; its five tests of the copy are one that says so | I2: the copy had no reason, so no dialog could show it |
+| `SubprojectBase.scope_mission` in `test_supervisor_lock`, `test_allidle_is_independent_per_lock` | the mission is opened now and not in 2020, and the busy session carries one | H46: the age of a mission is real |
+| `test_fallback_pause_sites…` | `evidence.target_state` is declared | it says what a question may offer him; the episode holds the wake itself |
+| `test_legacy_project_status_list_and_sessions_keep_their_output_shapes`, `test_legacy_output_is_exact_without_declarations` | `sessions --json` has five fields more | H3: what each session is in the project |
+| `test_an_unreadable_scoped_queue_says_only_that_and_never_widens_the_scope` (was `…announces_nothing_and…`) | the damage is told | I11 |
 
 ## Not proved by any test
 

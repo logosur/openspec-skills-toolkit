@@ -12,6 +12,7 @@ from . import census, cloud, kinds, lock, providers, session_roles, subprojects,
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
+RECOVERED_FOR_S = 24 * 3600         # a recovered answer is news this long (`announce_once` forgets what it told after 48 h)
 
 
 def askdue_state(project):
@@ -167,7 +168,29 @@ def _due_events(project, now, owner):
         f'ASKDUE damaged (la cola de preguntas no está entera: {wrong}. Puede haber preguntas para el desarrollador que no salen '
         'en ninguna lista. No la reescribas: haz una copia, recupera la línea y repite `ask-queue list --due`)'))],
         ASKDUE_REANNOUNCE_S, now) if wrong else []
-    return damaged + _due_lines(project, now, owner)
+    return damaged + _former_lines(project, now) + _due_lines(project, now, owner)
+
+
+def _former_lines(project, now):
+    """What his conversations that are gone say: each answer that was recovered from one, told once, and the questions about which
+    nobody can tell."""
+    try:
+        queue = providers.ask_queue_module()
+        scope = subprojects.queue_scope(project)
+        items = [i for i in queue.read_items(queue.queue_path(queue.project_root(project['checkout']))) if queue.in_scope(i, scope)]
+        unread = {i['id']: queue.unread(i) for i in items if i.get('admitted') and queue.unread(i)}
+    except (Exception, SystemExit):     # no queue, or one that cannot be read: `queue_damage` says it
+        return []
+    told = cloud.announce_once(project['key'], 'askrecovered', [(i['id'], (
+        f'ASKDUE recovered {i["id"]} (él ya la contestó el {i["answered_ts"][:16].replace("T", " ")} en {i["recovered_from"]} y nadie '
+        f'lo había apuntado: «{util.clip(i["answer"])}». Ya consta; aplícala y no se la preguntes otra vez)'))
+        for i in items if i.get('status') == 'answered' and i.get('recovered_ts')
+        and util.age_seconds(i['recovered_ts']) < RECOVERED_FOR_S], float('inf'), now)
+    return told + (cloud.announce_once(project['key'], 'askunread', [(','.join(sorted(unread)), (
+        f'ASKDUE unread {len(unread)} {",".join(unread)} (preguntadas en una sesión que ya no está, y no se sabe si las contestó: '
+        f'{"; ".join(dict.fromkeys(unread.values()))}. No salen como pendientes. Mira tú esa conversación: si contestó, '
+        '`ask-queue answer <id> --text "<sus palabras>"`; si no, márcala con `ask-queue asked <id> --to <sesión de preguntas>` y '
+        'preséntasela)'))], ASKDUE_REANNOUNCE_S, now) if unread else [])
 
 
 def _due_lines(project, now, owner):
