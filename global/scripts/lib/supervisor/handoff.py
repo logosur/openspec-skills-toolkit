@@ -103,6 +103,9 @@ def source(rec):
     require(not recycle.open_dialog(path), 'Hay una pregunta en curso.')
     from helper_policy import retired_ids
     owners = lock.all_lock_files()
+    damaged = lock.damaged_lock_files()
+    require(not damaged, f"No se puede leer el cerrojo de supervisión {', '.join(damaged)}: no se sabe de quién es la "
+                         'responsabilidad.')
     require(sid not in retired_ids(owners), 'Sesión auxiliar desactivada.')
     roles = [(owner, field) for owner in owners for field, _, _ in titles.ROLES
              if owner.get(field) == sid]

@@ -247,6 +247,22 @@ class FreshTests(BatchHarness):
             handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
         self.assertIn('--accept', handoff.reserve(self.old, MODEL, NOW + 5))
 
+    def test_a_lock_nobody_can_read_refuses_the_relay_and_tells_both(self):
+        """Without it nobody knows what the original is responsible for: the project would be left without a supervisor."""
+        _, nonce = self.batch_ticket()
+        path = Path(self.dirs['locks']) / 'locks' / (self.key + '.json')
+        good = path.read_text()
+        path.write_text('{"half')
+        with self.assertRaisesRegex(handoff.Refused, 'duplicado'):
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        self.assertEqual('{"half', path.read_text(), 'nothing is written over it')
+        self.assertFalse(handoff.redirected(handoff.read(), [self.old]))
+        self.assertIn('local_child', handoff.refused_notice({'session_id': 'original'}, NOW + 3))
+        with self.assertRaisesRegex(handoff.Refused, self.key):
+            handoff.reserve(self.old, MODEL, NOW + 5)
+        path.write_text(good)
+        self.assertIn('--accept', handoff.reserve(self.old, MODEL, NOW + 5))
+
     def test_no_ticket_for_an_original_that_is_awake(self):
         self.questions_session('local_box', 'proj-a')
         self.waiting('proj-a', 'original', ctx=200000)

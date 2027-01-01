@@ -767,6 +767,12 @@ def all_lock_files():
                               for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))) if isinstance(lock, dict)]
 
 
+def damaged_lock_files():
+    """The names of the lock files that exist and cannot be read: who supervises those projects is not known."""
+    return [os.path.basename(path) for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))
+            if not isinstance(util.read_json(path, None), dict) and os.path.exists(path)]
+
+
 def lock_containing(cwd, locks, session=None):
     """The most specific lock whose project contains `cwd`, else None (the logic of collect_sessions).
 
