@@ -640,16 +640,12 @@ def beat_within(lock, window):
 
 
 def lock_roles():
-    """{local session id: "owner" | "closer"} of the supervisor locks whose heartbeat is within LOOKBACK. Without
-    locks the result is empty, so the selection behaves as if the supervision piece were absent."""
-    roles = {}
-    for lock in supervisor_locks():
-        if not beat_within(lock, LOOKBACK):
-            continue
-        for key, role in (("closer", "closer"), ("session_id", "owner")):   # an owner wins over a closer
-            if isinstance(lock.get(key), str) and lock[key]:
-                roles[lock[key]] = role
-    return roles
+    """{local session id: "owner" | "closer"} of the supervisor locks: every owner (`lock_owners`), and the closers whose
+    heartbeat is within LOOKBACK. Without locks the result is empty, so the selection behaves as if the supervision piece
+    were absent."""
+    roles = {lock["closer"]: "closer" for lock in supervisor_locks()
+             if isinstance(lock.get("closer"), str) and lock["closer"] and beat_within(lock, LOOKBACK)}
+    return roles | {sid: "owner" for sid in lock_owners()}   # an owner wins over a closer
 
 
 def lock_owners():
@@ -684,8 +680,8 @@ ANY_SCOPE = object()   # a session of a lock with no scope field (a repository w
 
 def lock_scopes():
     """{local session id: declared subproject id, or None for main} of the owner, closer and questions session of every
-    live supervisor lock that records a scope: the same liveness windows as `lock_roles` (owner, closer: LOOKBACK) and
-    `mailbox_ids` (questions session: MAILBOX_LOOKBACK), so a stale lock never claims an id. A lock with no
+    supervisor lock that records a scope: the same liveness windows as `lock_roles` (owner: any age; closer: LOOKBACK) and
+    `mailbox_ids` (questions session: MAILBOX_LOOKBACK), so a stale lock claims no id but its supervisor's. A lock with no
     `subproject` field (a repository without subprojects) adds nothing, so its sessions keep the legacy handling. Each
     scoped lock keeps its own entries: nothing is merged by repository. When two live locks name the same session id
     (a reused mailbox), the one with the most recent heartbeat wins, whatever the order of the files (an exact tie goes
@@ -696,9 +692,10 @@ def lock_scopes():
         if "subproject" not in lock:
             continue
         age = beat_age(lock)
+        age = float("inf") if age is None else age
         scope = lock["subproject"] if isinstance(lock["subproject"], str) and lock["subproject"] else None
-        for key, window in (("closer", LOOKBACK), ("mailbox", MAILBOX_LOOKBACK), ("session_id", LOOKBACK)):
-            if not (isinstance(lock.get(key), str) and lock[key] and beat_within(lock, window)):
+        for key, window in (("closer", LOOKBACK), ("mailbox", MAILBOX_LOOKBACK), ("session_id", None)):
+            if not (isinstance(lock.get(key), str) and lock[key] and (window is None or beat_within(lock, window))):
                 continue
             if lock[key] not in freshest or age < freshest[lock[key]]:
                 freshest[lock[key]] = age
@@ -773,7 +770,7 @@ def stopped_sessions(folder, own_session=None):
             asked = asked_ids(queue, rec, scopes.get(rec.get("sessionId"), ANY_SCOPE))
         quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
         if quiet and not role and not asked:
-            continue  # a supervisor on guard may be quiet for hours: its lock heartbeat says it is alive
+            continue  # a supervisor on guard may be quiet for hours: it holds its lock until it releases it
         paused = paused_project(rec.get("cwd"))
         if asked:
             # an open dialog moves neither the activity time nor the transcript, and a cut one needs this kind too:

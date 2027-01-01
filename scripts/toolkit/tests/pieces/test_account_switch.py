@@ -964,12 +964,19 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', ago=120)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
 
-    def test_a_stale_heartbeat_an_archived_or_own_session_are_left_out_but_a_paused_watcher_is_not(self):
+    def test_a_supervisor_is_selected_however_old_its_heartbeat_and_a_closer_only_while_it_beats(self):
+        for cli in ('boss', 'closer'):
+            self.idle(cli, ago=9 * 3600)
+            folder = self.record(cli, lastActivityAt=(time.time() - 9 * 3600) * 1000)
+        for beat in ({'ago': 7 * 3600}, {'ago': 9 * 24 * 3600}, {'heartbeat': 'yesterday'}, {'heartbeat': None}):
+            with self.subTest(beat=beat):
+                self.lock(session_id='local_boss', closer='local_closer', **beat)
+                self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
+
+    def test_an_archived_or_own_session_is_left_out_but_a_paused_watcher_is_not(self):
         self.idle('boss')
         folder = self.record('boss')
-        self.lock(session_id='local_boss', ago=7 * 3600)
-        self.assertEqual(self.selected(folder), {})
-        self.lock(session_id='local_boss', ago=60)
+        self.lock(session_id='local_boss')
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
         # 2026-12-10: a paused supervisor keeps its watcher armed (sleeping), and the switch killed it
         self.assertEqual(self.selected(folder, paused=('/work/demo',)), {'local_boss': 'watcher'})
@@ -977,14 +984,6 @@ class AccountSwitchTest(unittest.TestCase):
         folder = self.record('boss', isArchived=True)
         self.assertEqual(self.selected(folder), {})
         folder = self.record('boss', scheduledTaskId='account-switch-resume')
-        self.assertEqual(self.selected(folder), {})
-
-    def test_a_lock_without_a_readable_heartbeat_selects_nothing(self):
-        self.idle('boss')
-        folder = self.record('boss')
-        self.lock(session_id='local_boss', heartbeat='yesterday')
-        self.assertEqual(self.selected(folder), {})
-        self.lock(session_id='local_boss', heartbeat=None)
         self.assertEqual(self.selected(folder), {})
 
     def test_a_hard_or_soft_cut_keeps_its_kind_over_watcher(self):
@@ -3441,13 +3440,13 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
         self.assertEqual(self.rows(folder)['local_web_box']['asked'], [item])
         self.assertEqual(self.rows(folder)['local_web_box']['subproject'], 'app-web')
 
-    def test_a_scope_of_a_stale_lock_alone_maps_nothing(self):
+    def test_a_stale_lock_maps_its_supervisor_and_nothing_else(self):
         self.three_locks()
         self.lock(key='demo--marketing', session_id='local_mkt', closer='local_mkt_closer', mailbox='local_mkt_box',
                   subproject='marketing', ago=30 * 3600)
         found = self.scoped_map()
-        self.assertNotIn('local_mkt', found)
-        self.assertNotIn('local_mkt_box', found)
+        self.assertEqual(found['local_mkt'], 'marketing')
+        self.assertFalse({'local_mkt_box', 'local_mkt_closer'} & set(found))
         self.assertEqual(found['local_web'], 'app-web')
 
     def test_when_two_live_locks_share_a_session_id_the_most_recently_beaten_wins_whatever_the_file_order(self):
