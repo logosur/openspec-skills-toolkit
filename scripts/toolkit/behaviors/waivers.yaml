@@ -227,8 +227,8 @@ waivers:
   test: scripts/toolkit/tests/pieces/test_actions_manual_only.py::TextsTest::test_the_reload_step_reverses_the_old_one
   reason: The reload file has one entry in force, so there is no older step under it to reverse. What to do with an automatic
     workflow is now proved by test_actions_manual_only.py, test_the_row_of_the_signal_says_what_to_do_with_an_automatic_workflow.
-  order: Redo the supervision in depth and interrupt him only when it is really needed. None of the four questions of the
-    change shows this entry; he decides it apart.
+  order: Redo the supervision in depth and interrupt him only when it is really needed. His answer to question 1 of the change
+    decides this entry.
 - id: SUITE-TEST-46d23781-20270101
   what: suite-test
   test: scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::RoleTextTest::test_a_supervisor_that_reloads_gives_each_session_its_role
@@ -241,5 +241,5 @@ waivers:
   test: scripts/toolkit/tests/pieces/test_supervisor_reserve_text.py::ReserveChangeLogTest::test_the_entry_exists
   reason: The reload file has one entry in force, and the one of the reserve mode went into it. Now proved by test_supervisor_reserve_text.py,
     test_the_entry_in_force_replaces_the_former_ones.
-  order: Redo the supervision in depth and interrupt him only when it is really needed. None of the four questions of the
-    change shows this entry; he decides it apart.
+  order: Redo the supervision in depth and interrupt him only when it is really needed. His answer to question 1 of the change
+    decides this entry.
