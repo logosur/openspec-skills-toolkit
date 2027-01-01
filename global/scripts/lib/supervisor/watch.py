@@ -335,7 +335,7 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'TASKOVERDUE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
                 'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER',
-                'UNACCOUNTED', 'ROOT', 'MAIN', 'ORDERUNMET')
+                'UNACCOUNTED', 'ROOT', 'MAIN', 'ORDERUNMET', 'BUDGET')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_QUIET_S = 300    # with nothing unshown: a new delivery is still found before it settles
 UNSHOWN_POLL_S = 180          # deliverables nobody has shown the developer: scanned at most this often per watcher

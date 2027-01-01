@@ -59,7 +59,8 @@ def _hour(epoch):
 def _fresh():
     """Nothing of a transcript read yet: `work` and `waits` are the spans between two of its records, which no later
     record can change; `last` is its newest record, whose span is still open."""
-    return {'offset': 0, 'ino': None, 'mark': '', 'pending': {}, 'last': None, 'newest': 0, 'work': [], 'waits': []}
+    return {'offset': 0, 'seen': None, 'ino': None, 'mark': '', 'pending': {}, 'last': None, 'newest': 0, 'work': [],
+            'waits': []}
 
 
 def _version():
@@ -136,6 +137,10 @@ def _kept(path):
         stored = util.read_json(_kept_path(path), {})
         state = stored['state'] if isinstance(stored, dict) and stored.get('code') == _version() else _fresh()
     try:
+        st = os.stat(path)
+        if state['offset'] and state['seen'] == [st.st_size, st.st_ino, st.st_mtime_ns]:
+            _READ[path] = state
+            return state                        # nothing new: it is not even opened
         with open(path, 'rb') as fh:
             st = os.fstat(fh.fileno())
             offset = state['offset']
@@ -147,6 +152,7 @@ def _kept(path):
                     state, offset = _fresh(), 0
             fh.seek(offset)
             chunk = fh.read()
+            state['seen'] = [st.st_size, st.st_ino, st.st_mtime_ns]
             end = chunk.rfind(b'\n') + 1
             if end:
                 _advance(state, chunk[:end])
@@ -293,6 +299,11 @@ def report_lines(key, now=None):
             if spans:
                 listed = ', '.join(f'{cause} {int(s // 60)}' for cause, s in sorted(spans.items(), key=lambda p: -p[1]))
                 parts.append(f'{int(sum(spans.values()) // 60)} {word} ({listed})')
+        budget = rec.get('budget')
+        if budget:
+            from . import effort        # it reads the clock of this module
+            used = budget.get('spent') or effort.spent(key, rec, effort.load(key), now)
+            parts.append(f'presupuesto: {used["minutes"]} de {budget["minutes"]} min')
         lines.append(f'«{rec.get("goal")}» ({rec["id"]}): {", ".join(parts)}')
     return lines
 

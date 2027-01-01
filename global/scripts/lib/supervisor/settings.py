@@ -173,6 +173,11 @@ DEFAULTS = {
     'deploy_commands': [],
     'progress_min': {'feature': 60, 'support': 30},
     'order_max_min': 60,
+    'effort': {'classes': {'answer': {'minutes': 15, 'mtok': 10}, 'small': {'minutes': 45, 'mtok': 40},
+                           'normal': {'minutes': 180, 'mtok': 150}, 'large': {'minutes': 480, 'mtok': 400},
+                           'helper': {'minutes': 30, 'mtok': 10}},
+               'root_hour_mtok': 20, 'check_min': {'touched': 10, 'full': 45}, 'wait_asks': 2, 'review_rounds': 1,
+               'serial_files': 5, 'standing_cores': 0.05},
     'round_min': 30,
     'order_idle_min': 120,
     'wait_share_max_pct': 50,
@@ -343,6 +348,15 @@ def deploy_commands(cwd=None):
 def _minutes_of(*values):
     """The first of `values` that is a positive, finite number of minutes."""
     return next(v for v in values if _is_number(v) and math.isfinite(v) and v > 0)
+
+
+def effort(*path):
+    """A positive number of the block `effort`, by its path: `effort('classes', 'small', 'minutes')`."""
+    def at(block):
+        for name in path:
+            block = block.get(name) if isinstance(block, dict) else None
+        return block
+    return _minutes_of(at(CONFIG.get('effort')), at(DEFAULTS['effort']))
 
 
 def progress_min(kind='feature', cwd=None):

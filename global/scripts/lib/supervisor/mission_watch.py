@@ -22,7 +22,7 @@ import time
 import traceback
 from collections import namedtuple
 
-from . import (backlog, carriers, census, closing, human_turns, mission_clock, mission_cmd, mission_progress, missions,
+from . import (backlog, carriers, census, closing, effort, human_turns, mission_clock, mission_cmd, mission_progress, missions,
                projects, providers, settings, subprojects, util, work_steps, lock as lock_mod)
 
 POLL_S = 60
@@ -90,7 +90,7 @@ def left_out(key):
     return f'LEFT OUT {", ".join(entries)}: asleep by order' if entries else ''
 
 
-def findings(key, now=None, clocks=True):
+def findings(key, now=None, clocks=True, look=True):
     now = time.time() if now is None else now
     view = _root_view(key)
     if not view:
@@ -123,6 +123,10 @@ def findings(key, now=None, clocks=True):
             out += _clocks(key, project, records, asleep, now, out)
         except Exception:       # pylint: disable=broad-except
             _log('the clocks')
+    try:
+        out += [Finding(*one) for one in effort.findings(key, owner, records, lambda rec: _skipped(rec, asleep), now, look)]
+    except Exception:       # pylint: disable=broad-except
+        _log('the budgets')
     return out
 
 
@@ -636,7 +640,8 @@ def stop_block(owner, local, now=None):
     # the clocks cost a read of every transcript and of the queue: only when one of their lines was printed
     clocks = any(name.startswith('CLOCK ') for name in (_load(key).get('told') or {}))
     # a reading of the usage window that nobody here can take holds no turn
-    pending = [one for one in told(key, findings(key, now, clocks)) if one.subject != 'pace unknown']
+    pending = [one for one in told(key, findings(key, now, clocks, look=False)) if one.subject != 'pace unknown'
+               and (one.kind != 'BUDGET' or effort.HOLDS in one.facts)]     # a budget line with product holds nothing
     once = [one for one in pending if one.subject in HELD_ONCE]
     lasting = [one for one in pending if one.subject not in HELD_ONCE]
     rounds, notice = 0, False

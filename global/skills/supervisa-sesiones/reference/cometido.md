@@ -15,7 +15,9 @@ trabajo se queda parado.
 2. `supervisor-lock role --session <tu id>` te dice tu papel, tu cometido y tu final; `supervisor-lock mission show <id>`, lo
    que ya hay hecho. (`supervisor-lock` es `~/.claude/scripts/supervisor-lock`.)
 3. Si relevas a otro, empieza por guardar en un commit lo que dejó suelto en tu worktree. No rehagas lo que esté bien.
-4. Si `role` dice `none`, tu cometido es lo que él te ha pedido en esta sesión. Declara tu papel, empieza ya y dile a la
+4. Critica tu encargo: lo que el final no necesita va a una nota (`mission budget <id> --lower --why`; `BUDGET` pide una salida). Cada
+   ayudante lleva `Budget: <min> min, check touched` y, si revisa, `Review: <pieza>`. Las pruebas se parten antes de lanzarlas.
+5. Si `role` dice `none`, tu cometido es lo que él te ha pedido en esta sesión. Declara tu papel, empieza ya y dile a la
    raíz en una línea qué haces y cuál es el final.
 
 ## Tu papel: feature o apoyo

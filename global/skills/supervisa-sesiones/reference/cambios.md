@@ -49,20 +49,15 @@ que respondiera de ellas.
 **Proyecto en pausa:** solo recargas. Lees, marcas `--skill-seen` y rearmas tu vigilante. No reanudas el trabajo, no abres ni
 escribes a ninguna sesión y no tocas las rutinas; los puntos 3 a 7 los haces cuando él lo reanude.
 
-## 2027-01-01: el trabajo en segundo plano tiene un límite y da cuenta de sí
+## 2027-01-01: lo que tarda tiene límite y presupuesto
 
-1. Relee en `vigilancia.md` las filas `TASKREVIEW`, `REVIEWLATE` y `TASKOVERDUE`, y lee `tareas-en-segundo-plano.md`.
-   Motivo: registrar una revisión bastaba para que algo atascado siguiera horas sin que lo supieras. Ahora el reloj es del
-   trabajo; desde su límite (30 min) quien lo lanzó dice qué ha producido, en qué se le va el tiempo y a qué hora acaba; y a ti
-   te llega cuando no lo dice, cuando su hora pasa o cuando pasa de 120 min, hasta que decidas con `--decide`.
-2. Rearma el vigilante: el que tienes armado no trae `TASKOVERDUE`.
-3. Una vez ahora: `supervisor-lock review` con tus propias tareas y registra las que salgan `DUE`.
+1. Relee `tareas-en-segundo-plano.md` y las filas `TASKREVIEW`, `REVIEWLATE`, `TASKOVERDUE` y `BUDGET` de `vigilancia.md`.
+2. Una vez: rearma el vigilante, y registra con `supervisor-lock review` tus tareas que salgan `DUE`.
 
 ## 2027-01-01: una suite que la nube dejaría en cola empieza en esta máquina si hay hueco
 
-Motivo: la nube corría una suite de cada proyecto a la vez, y las peticiones esperaban allí una hora o más con huecos libres
-aquí, porque nadie miraba esta máquina al pedirlas. Ahora la nube corre hasta tres de cada proyecto a la vez, y lo que no cabe
-allí empieza aquí si hay hueco.
+Motivo: las peticiones esperaban en la nube con huecos libres aquí. Ahora corre hasta tres por proyecto, y lo que no cabe
+empieza aquí si hay hueco.
 
 1. Lee «Si la nube la dejaría en cola» en `trabajos-pesados.md` y la lista de `piezas-opcionales.md`.
 2. Una vez, en tu proyecto: `cloud-tests check`. A cada suite de `without=` que pueda correr en la máquina del desarrollador
