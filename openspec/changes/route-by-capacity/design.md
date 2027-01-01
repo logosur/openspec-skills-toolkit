@@ -188,7 +188,15 @@ never judged. The remote is asked once, for the head of the queue, just before s
 ## D14 — Quiet jobs (LR21, LR22)
 
 The pool gets real slots (`count + quiet_extra_slots` lock files), so every reader that walks the slots sees every job. The count becomes a
-budget: the sum of the weights of the jobs that are not quiet. The use is measured as in D9, per job instead of together, with the same
-rule for what cannot be measured. A quiet job that starts to work is not stopped: nobody else enters until the budget allows it, and the
+budget: the sum of the weights of the jobs that are not quiet. Who enters keeps to those places; who reads the slots walks every lock
+file there is, because lowering a setting stops nobody.
+
+The use is measured as in D9, per job instead of together, with the same rule for what cannot be measured. On a full machine that is not
+enough: a job without its turn uses as little as an idle one. So the time its threads waited for a processor is added (second field of
+`/proc/<pid>/task/<tid>/schedstat`, thread by thread, since those of a thread that ended go away with it). `cpu.pressure` of the job's own
+cgroup remembers what ended between two looks, but it only completes the other: it counts one wait where many threads wait, and the kernel
+averages it over the processors a thread went through (a loop that used 62 % of a thread and waited 38 % read 16 %).
+
+A quiet job that starts to work is not stopped: nobody else enters until the budget allows it, and the
 memory, I/O and CPU rules bound the rest. A `--no-wait` try has no time to measure: it uses the last measurement that a waiter or `status`
 wrote, if it is less than a minute old, and otherwise nobody is quiet.
