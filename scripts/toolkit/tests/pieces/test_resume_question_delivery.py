@@ -516,8 +516,8 @@ class ReviveQuestionTests(ApiErrorBase):
         self.assertIn('QUESTION local_q batches=b1,b2 attempt=1/3', out.stdout)
 
 
-class DeliveryEndToEnd(Base):
-    """The real `resume-approval`, `supervisor-lock revive` and sender gate, from the owed wake to the settled one."""
+class DeliveryWorld(Base):
+    """The real `resume-approval`, `supervisor-lock revive` and sender gate over the throwaway world."""
 
     def setUp(self):
         super().setUp()
@@ -546,6 +546,17 @@ class DeliveryEndToEnd(Base):
                              env=self.env, timeout=120)
         self.assertEqual(0, out.returncode, out.stderr)
         return json.loads(out.stdout)['hookSpecificOutput']['permissionDecision'] if out.stdout.strip() else 'allow'
+
+    def reason(self, target, text, cwd=None):
+        payload = {'tool_name': SEND_TOOL, 'session_id': 'cccccccc-1111-4111-8111-111111111111', 'cwd': cwd or self.config_dir,
+                   'permission_mode': 'bypassPermissions', 'tool_input': {'session_id': target, 'message': text}}
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=self.env, timeout=120)
+        return json.loads(out.stdout)['hookSpecificOutput']['permissionDecisionReason']
+
+
+class DeliveryEndToEnd(DeliveryWorld):
+    """From the owed wake to the settled one."""
 
     def deliver_once(self):
         """The question goes to a questions session that is itself stopped and expensive, exactly once."""
@@ -592,13 +603,6 @@ class DeliveryEndToEnd(Base):
         self.revive('--sent', 'local_q', '--delivery', 'delivered')
         self.assertGreater(self.open_one()[1]['wake']['delivered_at'], before['wake']['delivered_at'])
         self.assertEqual('deny', self.send('local_q', again['message']))
-
-    def reason(self, target, text):
-        payload = {'tool_name': SEND_TOOL, 'session_id': 'cccccccc-1111-4111-8111-111111111111', 'cwd': self.config_dir,
-                   'permission_mode': 'bypassPermissions', 'tool_input': {'session_id': target, 'message': text}}
-        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
-                             env=self.env, timeout=120)
-        return json.loads(out.stdout)['hookSpecificOutput']['permissionDecisionReason']
 
     def test_a_late_notice_of_a_switch_is_told_who_delivers_the_wake_he_approved(self):
         with open(os.path.join(self.dirs['config'], 'supervision.json'), 'w') as fh:

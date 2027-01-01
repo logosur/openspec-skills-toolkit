@@ -94,10 +94,63 @@ def questions_sessions(project, cfg):
             continue
         found = [{'local': sid, 'cli': rec.get('cliSessionId'), 'title': rec.get('title')}
                  for sid, rec in sorted(records.items())
-                 if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), name)]
+                 if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), name)
+                 and not _replaced(sid, rec.get('cliSessionId'))]
         if found:
-            return found
+            return sorted(found, key=cannot_be_told)     # one that can be told goes first
     return []
+
+
+def _replaced(*ids):
+    handoff = cost.supervisor_module('handoff')
+    return handoff.redirected(handoff.read(), [i for i in ids if i])
+
+
+def cannot_be_told(session):
+    """True for a questions session no automatic message reaches: it is stopped, and its thread is over the limit of the piece
+    (`fresh_context_tokens`) or was already relayed. The gate refuses it; whoever plans or reports must know it first."""
+    ids = [i for i in (session.get('local'), session.get('cli')) if i]
+    return bool(ids) and cost.supervisor_module('handoff').protected(ids) \
+        and cost.supervisor_module('stopped').stopped(ids[0])[0]
+
+
+LONG_WHY = 'su sesión de preguntas tiene un hilo largo y ningún aviso la reabre'
+LONG_WHO = ('La hará una sesión de preguntas nueva, que abre su supervisora (`supervisor-lock handoff --questions`), o la '
+            'primera sesión en la que escribas')
+
+
+def blocked(batch):
+    """Why the question of a batch cannot reach him through its questions session, or '' when it can or already has."""
+    sessions = batch.get('questions_sessions') or []
+    return LONG_WHY if sessions and not _delivered(batch) and all(cannot_be_told(s) for s in sessions) else ''
+
+
+def blocked_for(ids):
+    """{batch id: why} of the open batches that wait for a relay of the questions session `ids` (a lock's `mailbox`)."""
+    found = {bid: blocked(b) for bid, b in open_batches().items()
+             if set(ids) & _askers(b) and set(b.get('targets') or []) - _askers(b)}
+    return {bid: why for bid, why in found.items() if why}
+
+
+def not_reached(ids):
+    """Why the question about the session `ids` has not reached him, or ''."""
+    return next((blocked(b) for b in open_batches().values() if set(ids) & set(b.get('targets') or [])), '')
+
+
+def new_asker(old, session, now=None):
+    """The questions session `old` (its ids) was relayed: `session` {local, cli, title} asks from now on about every open batch
+    it had, and it is being told now. Returns those batches."""
+    now, moved = cost.now_of(now), []
+    with ledger._lock():
+        stored = _batches()
+        for bid, batch in sorted(open_batches(stored).items()):
+            if set(old) & _askers(batch):
+                batch.update(questions_sessions=[session], updated=now)
+                batch['wake'] = dict(_wake(batch.get('project'), batch, now), delivered_at=now)
+                moved.append(bid)
+        if moved:
+            ledger._write_json('batches.json', stored)
+    return moved
 
 
 def notify(title, text):
@@ -205,10 +258,12 @@ def _wake(project, batch, now):
 
 
 def _readdress(project, batch, sessions, now):
-    """Owe the wake to a questions session that still exists: the one a batch was opened for may have been archived and
-    replaced since, and a batch opened without any may have one now. Without a readable answer nothing changes."""
+    """Owe the wake to a questions session that still exists and can be told: the one a batch was opened for may have been
+    archived, replaced or grown too long since, and a batch opened without any may have one now. Without a readable answer
+    nothing changes."""
     current = {s['local'] for s in sessions}
-    if not sessions or (batch.get('wake') or {}).get('session') in current:
+    better = blocked(batch) and sessions and not cannot_be_told(sessions[0])
+    if not sessions or (batch.get('wake') or {}).get('session') in current and not better:
         return
     batch['questions_sessions'] = sessions
     batch['wake'] = _wake(project, batch, now)
@@ -368,8 +423,11 @@ def sync(now=None, cfg=None):
         _readdress(project, batch, sessions, now)
         _merge(batches, mine, item_id, now)
         batch.update(targets=targets, updated=now)
-        if grown:
-            notices.append((project, item_id, view, bool(batch.get('questions_sessions'))))
+        why = blocked(batch)
+        if grown or why and not batch.get('blocked_told'):
+            notices.append((project, item_id, view, bool(batch.get('questions_sessions')), why))
+        if not why:
+            batch.pop('blocked_told', None)
         report.append({'id': item_id, 'project': project, 'targets': targets, 'status': 'open', 'new': grown,
                        'queued': True})
     with ledger._lock():
@@ -383,29 +441,33 @@ def sync(now=None, cfg=None):
         ledger._write_json('batches.json', stored)
     _note_unresolved(unresolved, now, cfg)
     if len(notices) > 1 and cfg.get('notify', True):      # an account switch stops every project at once: one notice
-        rows = sum(len(view['rows']) for _, _, view, _ in notices)
+        rows = sum(len(view['rows']) for _, _, view, *_ in notices)
         text = (f"{_sessions(rows)} de {', '.join(sorted(p for p, *_ in notices))}. Se te pregunta en sus sesiones de "
                 'preguntas o, si no pueden, en la primera sesión en la que escribas.')
+        long = sorted(p for p, *_, why in notices if why)
+        if long:
+            text += f" La pregunta aún no te ha llegado en {', '.join(long)}: {LONG_WHY}."
         if notify(NOTIFY_TITLE, text):
-            for _, item_id, _, _ in notices:
-                _stamp_notified(item_id, now)
+            for _, item_id, _, _, why in notices:
+                _stamp_notified(item_id, now, blocked=bool(why))
         notices = []
-    for project, item_id, view, has_session in notices:
+    for project, item_id, view, has_session, why in notices:
         if cfg.get('notify', True):
-            where = f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
+            where = f'La pregunta aún no te ha llegado: {why}. {LONG_WHO}' if why \
+                else f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
                 else 'sin sesión de preguntas del proyecto: `resume-approval list` las muestra'
             percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
             amount = ('relevo con resumen' if view.get('fresh') else _total_words(view['total']) + percent)
             if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}."):
-                _stamp_notified(item_id, now)
+                _stamp_notified(item_id, now, blocked=bool(why))
     return {'enabled': True, 'batches': report}
 
 
-def _stamp_notified(item_id, now):
+def _stamp_notified(item_id, now, blocked=False):
     with ledger._lock():
         stored = _batches()
         if isinstance(stored.get(item_id), dict):
-            stored[item_id]['notified_at'] = now
+            stored[item_id].update({'notified_at': now}, **({'blocked_told': now} if blocked else {}))
             ledger._write_json('batches.json', stored)
 
 
@@ -424,15 +486,15 @@ def tick_lines(now=None, cfg=None):
     result = sync_quiet(now=now, cfg=cfg)
     if not result or not result['enabled']:
         return []
-    return [f"RESUME-WAKE {w['batch']} {w['session']} | {w['text']}" for w in pending_wakes()]
+    return [f"RESUME-WAKE {w['batch']} {w['session']} | {w['text']}" for w in pending_wakes() if not w['blocked']]
 
 
 def pending_wakes(delivered=False):
-    """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd}]. A batch whose only stopped
+    """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd, blocked}]. A batch whose only stopped
     session is the one that would ask has nothing to decide, and owes none. With `delivered`, also those already
     delivered whose batch is still open: `revive` looks whether their dialog was lost with its process."""
     elsewhere = desk.held_elsewhere()   # one session is already asking him about these
-    return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'))
+    return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'), blocked=blocked(b))
             for bid, b in sorted(open_batches().items())
             if bid not in elsewhere and isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
 

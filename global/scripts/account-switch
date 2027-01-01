@@ -3784,6 +3784,17 @@ def audit_resumed(event):
     return _check("resumed", title, "ok", [summary] + deferred)
 
 
+def approval_words(row):
+    """A row that waits for his yes, and, when the question has not reached him, why: nobody may read that it waits for him."""
+    try:
+        import resume_batch
+        why = resume_batch.not_reached([i for i in (row["sessionId"], row.get("cliSessionId")) if i])
+    except Exception:
+        why = ""
+    return f"necesita tu visto bueno por lo que cuesta y la pregunta no te ha llegado: {why}" if why \
+        else "espera tu visto bueno por lo que cuesta"
+
+
 def supervisors_stopped(event):
     """Every supervisor listed in the event that has not worked since the switch, with the one reason that holds it, whether
     or not the switch was closed: [{sessionId, title, why, denied}]."""
@@ -3795,7 +3806,7 @@ def supervisors_stopped(event):
             continue
         why = s.get("resume_why") or ("cupo" if s.get("resume_deferred") else None)
         adm = event.get("admission") or {}
-        words = {"aprobación": "espera tu visto bueno por lo que cuesta",
+        words = {"aprobación": approval_words(s),
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
                  "cupo": "no consta que el CLI esté ya en la cuenta nueva, y sin eso no se sabe su uso"

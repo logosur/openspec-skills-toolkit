@@ -1015,6 +1015,9 @@ def plan_resume_questions(data, now, live, targets, lines):
             lines.append(f'WAIT-QUESTION {sid} {key}: woken for another reason in this run')
         elif hold:
             lines.append(f'{hold[0]}-QUESTION {sid} {key}: {hold[1]}')
+        elif all(w.get('blocked') for w in wakes):     # the gate would refuse it: no plan, no attempt
+            lines.append(f'LONG-QUESTION {sid} {key}: {wakes[0]["blocked"]}; its supervisor opens a fresh one '
+                         '(`supervisor-lock handoff --questions`), or the first session he types in asks him')
         elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
             lines.append(f'GIVEUP-QUESTION {sid} {key} attempts={entry["attempts"]}: the desktop notice named the batch')
         elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:

@@ -330,6 +330,8 @@ def cmd_list(args):
         sessions = ', '.join(s.get('local') or '?' for s in batch.get('questions_sessions') or []) or 'none found'
         wake = batch.get('wake')
         state = 'no wake owed' if not wake else ('wake sent' if wake.get('delivered_at') else 'wake owed')
+        why = batches.blocked(batch)
+        state = f'not asked yet: {why}' if why else state
         print(f"{batch['id']}  {batch['project']}  {len(batch.get('targets') or [])} session(s)  "
               f"questions session: {sessions}  [{state}]")
         for target in batch.get('targets') or []:

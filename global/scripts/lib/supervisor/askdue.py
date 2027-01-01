@@ -7,7 +7,7 @@ Reading the queue is advisory: any failure gives no line and never changes what 
 """
 import traceback
 
-from . import cloud, providers, subprojects, util
+from . import census, cloud, lock, providers, subprojects, util
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
@@ -50,8 +50,35 @@ def askdue_line(project, state=None):
             f'respuesta (f5-decisiones.md, «Antes del final»))')
 
 
+def long_questions(owner):
+    """[(batch id, line)] of the questions about stopped sessions that wait for a fresh questions session: the registered one is
+    stopped with a long thread, so no notice reopens it and only its supervisor can open the one that takes over."""
+    box = (owner or {}).get('mailbox')
+    if not box:
+        return []
+    try:
+        import resume_batch
+        import resume_cost
+        if not resume_cost.load()['enabled']:
+            return []
+        waiting = sorted(resume_batch.blocked_for(census.session_aliases(box)))
+    except Exception:
+        util.hook_log('askdue-errors.log', traceback.format_exc().rstrip())
+        return []
+    return [(bid, f'ASKDUE {bid} (hay sesiones paradas que esperan su visto bueno y la pregunta no le ha llegado: tu sesión de '
+                  f'preguntas tiene un hilo largo y ningún aviso la reabre. Ejecuta ahora `~/.claude/scripts/supervisor-lock '
+                  f'handoff --questions --session {owner.get("session_id")}` y abre la que indica: toma el relevo y se lo '
+                  'pregunta)') for bid in waiting]
+
+
 def askdue_events(project, now=None):
-    """The ASKDUE line through announce_once: once per set of due ids, again after ASKDUE_REANNOUNCE_S."""
+    """The ASKDUE lines through announce_once: once per set of due ids, again after ASKDUE_REANNOUNCE_S."""
+    long = long_questions(lock.Store().read(project['key']))
+    return (cloud.announce_once(project['key'], 'longquestion', long, ASKDUE_REANNOUNCE_S, now) if long else []) \
+        + _due_events(project, now)
+
+
+def _due_events(project, now):
     state = askdue_state(project)
     line = askdue_line(project, state) if state else None
     if not line:

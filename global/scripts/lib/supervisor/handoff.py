@@ -101,12 +101,14 @@ def background_work(sid, cli, cwd):
     return bool(tasks) if tasks is not None else bool(recycle.running_subagents(process))
 
 
-def source(rec):
+def source(rec, questions=False):
+    """Who the original is and that it can be replaced now. With `questions` it is a stopped questions session: a dialog it
+    left open in a process that is gone cannot be answered any more, and holds nothing."""
     sid, cwd = rec['sessionId'], os.path.realpath(rec['cwd'])
     require(stopped._paused_marker(cwd) is None, 'Proyecto en pausa o reserva.')
     require(not background_work(sid, rec['cliSessionId'], cwd), 'Trabajo en segundo plano en curso.')
     path, _ = transcripts.session_files(rec['cliSessionId'], cwd)
-    require(not recycle.open_dialog(path), 'Hay una pregunta en curso.')
+    require(questions and not recycle.cli_record(sid) or not recycle.open_dialog(path), 'Hay una pregunta en curso.')
     from helper_policy import retired_ids
     owners = lock.all_lock_files()
     damaged = lock.damaged_lock_files()
@@ -163,15 +165,16 @@ def refused_notice(payload, now):
                      f"nadie más con él. Si esa sesión sigue abierta, archívala con archive_session." for r in said)
 
 
-def reserve(target, model, now, batch=None):
-    """A ticket is not a wake grant. The stopped source stays pending until the child accepts."""
+def reserve(target, model, now, batch=None, opener=None):
+    """A ticket is not a wake grant. The stopped source stays pending until the child accepts. `opener` is the supervisor that
+    replaces its own stopped questions session (`reserve_questions`)."""
     import resume_ledger as ledger
     import resume_cost as cost
     require(cost.sonnet_version(model), 'Falta configurar required_sonnet.')
     rec = record(target)
-    require_asleep(target, batch, now)
-    project, owner, identity = source(rec)
-    parents = openers(project, identity, batch)
+    require_asleep(target, batch or opener, now)
+    project, owner, identity = source(rec, questions=bool(opener))
+    parents = [opener] if opener else openers(project, identity, batch)
     with ledger._lock():
         items = {k: v for k, v in read().items() if v.get('to') or v['expires'] > now
                  or (v.get('refused') and not v.get('told') and v['refused']['at'] > now - TOLD_FOR)}
@@ -184,22 +187,53 @@ def reserve(target, model, now, batch=None):
         nonce = secrets.token_hex(16)
         items[nonce] = dict(identity, model=model, created=now, expires=now + TTL, parents=parents,
                             batch=batch.get('id') if batch else None, target=target,
-                            event=waiting.get('event') if waiting else None,
+                            event=waiting.get('event') if waiting else None, questions=bool(opener),
                             desk=(batch or {}).get('desk'))
         save(items)
+    when, last = 'solo en turno del usuario', 'No dupliques el trabajo ni cierres el original.'
+    if opener:
+        when, last = 'ahora', ('Cuando `supervisor-lock status` nombre la nueva en `mailbox`, archiva la anterior con '
+                               'archive_session. No le envíes ningún mensaje a ninguna de las dos.')
     extra = ('Incluye un resumen de hasta 1600 caracteres con la petición actual, decisiones, restricciones, '
-             'archivos, pruebas, trabajos en curso, bloqueos y próximo paso. Omite secretos.' if not batch else
+             'archivos, pruebas, trabajos en curso, bloqueos y próximo paso. Omite secretos.' if not batch and not opener else
              'No envíes el contexto de la sesión de preguntas.')
     title = next((title for _, sid, title in titles.expected_titles(owner) if sid == identity['old']), None)
     label = json.dumps(title, ensure_ascii=False) if title else 'según el objetivo del trabajo'
-    return (f"Para {identity['old']} solo en turno del usuario, abre una sesión limpia con start_session, "
+    return (f"Para {identity['old']} {when}, abre una sesión limpia con start_session, "
             f"modelo Sonnet más reciente disponible (mínimo {model}), mismo directorio {json.dumps(identity['cwd'])}, "
             f"título {label} y permisos sin ampliar. Sin fork, --resume, clear ni mensajes al origen. "
             f"El prompt debe empezar por «{MARK} Antes de trabajar, identifica tu ID local con get_session self y ejecuta "
             f"~/.claude/scripts/supervisor-lock handoff --accept {nonce} --session <tu-ID-local>. "
             "Solo con RELEVO OK continúa desde el resumen y Obsidian. En otro caso detente». "
             f"{extra} Si no puedes transferir el trabajo de forma segura, avisa y déjalo pendiente. "
-            "No dupliques el trabajo ni cierres el original.")
+            f"{last}")
+
+
+def reserve_questions(session, now):
+    """The ticket of a fresh questions session, for the supervisor whose registered one is stopped with a long thread: no
+    notice reopens that thread, so what it had to ask him would never be asked. It needs no message of his: nothing is
+    woken, and the fresh session only asks."""
+    import resume_cost as cost
+    cfg = cost.load()
+    require(cfg['enabled'] and cfg['fresh_context_tokens'] > 0, 'Relevo desactivado.')
+    rec = record(session)
+    sid, cli = rec['sessionId'], rec['cliSessionId']
+    require(os.environ.get('CLAUDE_CODE_SESSION_ID', cli) == cli
+            and os.environ.get('CLAUDE_CODE_HOST_SESSION_ID', sid) == sid, 'Identidad distinta.')
+    boxes = {o['mailbox'] for o in lock.all_lock_files() if o.get('session_id') == sid and o.get('mailbox')}
+    require(len(boxes) == 1, 'Solo la supervisora releva a su sesión de preguntas registrada.')
+    box = record(boxes.pop())
+    require(protected([box['sessionId'], box['cliSessionId']]), 'La sesión de preguntas no tiene un hilo largo: no hace falta.')
+    require(stopped.stopped(box['sessionId'], now=now)[0], 'La sesión de preguntas está despierta: pregunta ella.')
+    return reserve(box['sessionId'], usable_model(cfg), now, opener=sid)
+
+
+def usable_model(cfg):
+    """The newest Sonnet seen on this machine, never under the configured floor; None without a floor."""
+    import resume_cost as cost
+    import resume_ledger as ledger
+    floor, seen = cfg['required_sonnet'], ledger._read_json('sonnet.json', {}).get('model')
+    return max((floor, seen), key=cost.sonnet_version) if cost.sonnet_version(floor) else None
 
 
 def prompt(payload):
@@ -216,11 +250,7 @@ def prompt(payload):
     if not cost.needs_fresh((info or {}).get('ctx_now'), cfg):
         return ''
     try:
-        import resume_ledger as ledger
-        floor = cfg['required_sonnet']
-        seen = ledger._read_json('sonnet.json', {}).get('model')
-        model = max((floor, seen), key=cost.sonnet_version) if cost.sonnet_version(floor) else None
-        return reserve(sid, model, cost.now_of(None))
+        return reserve(sid, usable_model(cfg), cost.now_of(None))
     except Refused as exc:
         return f'Contexto largo. {exc} Evita duplicar trabajo o releer la conversación.'
 
@@ -271,8 +301,8 @@ def take_over(ticket, rec, items, store, now):
     """The checks of the original and the transfer. Refused leaves it as it was."""
     import resume_ledger as ledger
     sid, cli = rec['sessionId'], rec['cliSessionId']
-    info = require_asleep(ticket['target'], ticket['batch'], now)
-    project, owner, identity = source(record(ticket['old']))
+    info = require_asleep(ticket['target'], ticket['batch'] or ticket.get('questions'), now)
+    project, owner, identity = source(record(ticket['old']), questions=bool(ticket.get('questions')))
     require(all(ticket[k] == v for k, v in identity.items()), 'El origen o la supervisión cambió.')
     pending = ledger._read_json('pending.json', {})
     entry = pending.get(ticket['target'])
@@ -291,6 +321,16 @@ def take_over(ticket, rec, items, store, now):
         pending.pop(key, None)
     ledger._write_json('pending.json', pending)
     return project, field, packet
+
+
+def present(ticket, rec, now):
+    """What a fresh questions session has to ask at once: the batches of the one it replaces, which are its own from now on."""
+    import resume_batch
+    fresh = {'local': rec['sessionId'], 'cli': rec['cliSessionId'], 'title': rec.get('title')}
+    moved = resume_batch.new_asker((ticket['old'], ticket['cli']), fresh, now)
+    resume_batch.sync_quiet(now=now)       # the original leaves the list: nobody asks about it any more
+    return ''.join(f'Pregúntale ahora: ejecuta `~/.claude/scripts/resume-approval show {bid} --dialog` y preséntaselo en un '
+                   'diálogo.\n' for bid in moved if bid in resume_batch.open_batches())
 
 
 def accept(nonce, session, now, directory):
@@ -313,16 +353,19 @@ def accept(nonce, session, now, directory):
     if ticket['batch']:
         import resume_batch
         resume_batch.settle_handoff(ticket['batch'], ticket['target'], now)
+    if field == 'mailbox':
+        packet = present(ticket, rec, now) + packet
     role = {k: role for k, role, _ in titles.ROLES}.get(field, 'sesión de trabajo')
     instructions = (' Carga supervisa-sesiones, confirma el beat y rearma la espera para tu ID.'
                     if field == 'session_id' else '')
     return f'RELEVO OK · {role} · {project["key"]}.{instructions}\n{packet}'
 
 
-def cmd_accept(args):
+def cmd_handoff(args):
     import resume_cost as cost
     try:
-        print(accept(args.accept, args.session, cost.now_of(None), os.getcwd()))
+        now = cost.now_of(None)
+        print(reserve_questions(args.session, now) if args.questions else accept(args.accept, args.session, now, os.getcwd()))
         return 0
     except (OSError, ValueError) as err:
         print(f'Relevo pendiente. {err}', file=sys.stderr)

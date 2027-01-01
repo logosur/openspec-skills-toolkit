@@ -1370,12 +1370,16 @@ def resume_deny(sid: str, to: str, label: str, reason: str, figures: str, where:
     return True
 
 
-def deny_old_thread(sid, to, label):
+def deny_old_thread(sid, to, label, notice=False):
+    """`notice`: the text was the question about stopped sessions. Its sender learns who asks it instead."""
     log(sid, "deny-old-thread", to, label)
     json.dump({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": "Hilo largo o ya relevado. No reintentes ni despiertes el original. "
                                     "Comprueba la nueva sesión o deja el relevo pendiente para el turno del usuario."
+                                    + (" La pregunta no se pierde: la hace una sesión de preguntas nueva, que abre la supervisora "
+                                       "de ese proyecto con `supervisor-lock handoff --questions`, o la primera sesión en la que "
+                                       "él escriba." if notice else "")
     }}, sys.stdout)
     return True
 
@@ -1390,6 +1394,9 @@ def resume_where(ids, project) -> tuple:
             if set(ids) & set(batch.get("targets") or []):
                 batch_text = f", en el lote {bid}"
                 project = project or batch.get("project")
+                if resume_batch.blocked(batch):
+                    return ("una sesión de preguntas nueva, porque la suya tiene un hilo largo (la abre su supervisora), o la "
+                            "primera sesión en la que él escriba"), batch_text
                 break
         if project:
             where = f"«{resume_cost.supervisor_module('settings').questions_title(project)}»"
@@ -1407,7 +1414,7 @@ def resume_exception(payload, sid, to, text, ids, label):
             from supervisor import handoff
             if handoff.protected(ids):
                 if notice:
-                    return deny_old_thread(sid, to, label)
+                    return deny_old_thread(sid, to, label, notice=True)
                 exempt = False
         except Exception as exc:
             log(sid, "resume-handoff-error", to, type(exc).__name__)

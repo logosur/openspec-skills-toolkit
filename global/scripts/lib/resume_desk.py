@@ -33,9 +33,11 @@ def _alive(session, rows):
 
 
 def can_ask(batch, rows, now):
-    """Whether a questions session of this batch is there to ask: it runs, it does not wait for his yes itself, and the
-    question has reached it or was only just sent."""
+    """Whether a questions session of this batch is there to ask: it runs, it can be told (`resume_batch.blocked`), it does not
+    wait for his yes itself, and the question has reached it or was only just sent."""
     import resume_batch
+    if resume_batch.blocked(batch):
+        return False
     wake = batch.get('wake') or {}
     reached = wake.get('delivered_at') or now - (wake.get('requested_at') or 0) <= OWED_S
     waits = resume_batch._askers(batch) & (set(batch.get('targets') or []) | set(ledger.pending()))

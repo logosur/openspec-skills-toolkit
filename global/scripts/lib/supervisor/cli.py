@@ -20,8 +20,11 @@ def add_session_commands(add):
     mode.add_argument('--read', metavar='ID', help='read delivery status and any answer')
     p.add_argument('--session', help='expected supervisor local ID, required to reply')
     p.add_argument('--text', help='plain text reply')
-    p = add('handoff', handoff.cmd_accept, session=True, directory=False)
-    p.add_argument('--accept', required=True, help='one-use ticket for a fresh Desktop Sonnet session')
+    p = add('handoff', handoff.cmd_handoff, session=True, directory=False)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--accept', metavar='TICKET', help='one-use ticket for a fresh Desktop Sonnet session')
+    mode.add_argument('--questions', action='store_true', help='for a supervisor: the ticket and the order to open now a fresh '
+                      'questions session in place of its registered one, stopped with a thread no notice may reopen')
     p = add('project', projects.cmd_project, json_out=True, scoped=True)
     p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
     p = add('brief', brief.cmd_brief, scoped=True)
