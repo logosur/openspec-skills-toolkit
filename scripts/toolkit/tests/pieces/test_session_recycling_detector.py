@@ -6,6 +6,7 @@ import subprocess
 import time
 
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
+from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 
 STAMP = '2026-12-05T10:00:00Z'
 
@@ -378,6 +379,7 @@ class BlockerTest(Base):
         self.assertEqual(added.returncode, 0, added.stderr)
         item = added.stdout.strip().split()[0]
         self.assertIsNone(self.held('local_box'))                      # only queued: nothing was shown to the developer yet
+        sign_stored(self.env['ASK_QUEUE_DIR'], 'datum')                # only an item with a reason and a signature is shown
         shown = subprocess.run(['python3', queue, 'asked', item, '--to', 'local_box'], capture_output=True, text=True,
                                env=self.env)
         self.assertEqual(shown.returncode, 0, shown.stderr)

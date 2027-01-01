@@ -85,7 +85,8 @@ class FreshTests(BatchHarness):
         self.assertEqual(3, subprocess.run(command, env=env, capture_output=True).returncode, 'without his message: no')
         self.assertFalse(handoff.read())
         stamps = [datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') for t in (NOW - 60, time.time())]
-        self.transcript('here', [{'type': 'user', 'timestamp': s, 'message': {'content': 'resume it'}} for s in stamps],
+        self.transcript('here', [{'type': 'user', 'origin': {'kind': 'human'}, 'timestamp': s, 'message': {'content': 'resume it'}}
+                                 for s in stamps],
                         cwd=self.project('proj-b'))
         out = subprocess.run(command, env=env, capture_output=True, text=True, cwd=self.project('proj-b'))
         self.assertEqual(0, out.returncode, out.stderr)

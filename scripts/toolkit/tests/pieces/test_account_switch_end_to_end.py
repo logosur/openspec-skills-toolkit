@@ -94,7 +94,8 @@ class SwitchEndToEnd(SwitchWorld):
         self.tick()
         asked = self.asked()
         self.assertEqual(set(self.sups), (asked | set(self.sent)) & set(self.sups))
-        self.transcript('here', [{'type': 'user', 'timestamp': self.iso(self.now - 5), 'message': {'content': 'todas'}}],
+        self.transcript('here', [{'type': 'user', 'origin': {'kind': 'human'}, 'timestamp': self.iso(self.now - 5),
+                                  'message': {'content': 'todas'}}],
                         cwd=self.project('elsewhere'))
         batches.answer('desk', approve=sorted(asked), now=self.now)
         os.environ.pop('CLAUDE_CODE_SESSION_ID')

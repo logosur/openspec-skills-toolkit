@@ -7,6 +7,7 @@ Everything runs in the synthetic home of the child-skills tests; the machine mea
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -325,7 +326,10 @@ class OpenGateTest(CloserBase):
         self.assertIn('Las sesiones de informes están desactivadas en demo', reason)
         self.assertIn('supervisor-lock reports-session on --order', reason)
         # work sessions with a title that looks like theirs: their brief says their role, as that of every work session
-        brief = '[rol de la sesión] apoyo: cuadrar las ventas\nx'
+        made = self.lock_cli('mission', 'open', '--goal', 'the sales add up', '--source', 'order: his', '--finish', 'commit',
+                             '--dir', self.repo)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        brief = f'[rol de la sesión] apoyo: cuadrar las ventas\nMission: {re.search("m-[0-9a-f]+", made.stdout).group(0)}\nx'
         self.assertIsNone(self.opens('Informes de ventas de demo', prompt=brief))
         self.assertIsNone(self.opens('Preguntas de la supervisión de demo'))
         self.assertIsNone(self.opens('Arregla el cierre de la caja', prompt=brief))

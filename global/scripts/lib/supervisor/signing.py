@@ -86,7 +86,9 @@ def root_of(project, subproject=None):
     locks = [one for one in lock.all_lock_files() if os.path.realpath(str(one.get('checkout') or '')) == place
              and one.get('subproject') in (None, '', 'main', subproject)]
     locks.sort(key=lambda one: one.get('subproject') != subproject)
-    awake = [one for one in locks if not lock.is_stale(one) and not asleep.lock(one) and not providers.pause_of(one.get('checkout'))]
+    # a root whose project is paused or in reserve mode reads no round either: another signs
+    awake = [one for one in locks if not lock.is_stale(one) and not asleep.lock(one)
+             and not (providers.pause_of(one.get('checkout')) or providers.fallback_of(project=one.get('checkout')))]
     return (awake[0] if awake else None), locks
 
 

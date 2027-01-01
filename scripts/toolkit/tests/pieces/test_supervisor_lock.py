@@ -28,10 +28,11 @@ from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
-SUBCOMMANDS = ('coordinate', 'handoff', 'project', 'brief', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'unshown', 'waits', 'queue-exit',
+SUBCOMMANDS = ('coordinate', 'handoff', 'project', 'brief', 'registry-dir', 'inventory', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'unshown', 'waits', 'queue-exit',
                'slot-decision', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'closer',
-               'reports-session', 'role', 'steps', 'review', 'mode', 'list', 'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'revive', 'report',
+               'reports-session', 'role', 'mission', 'root-gate', 'steps', 'review', 'mode', 'list', 'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'recover',
+               'revive', 'report',
                'wake-next', 'hook', 'self-test')
 EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',
            'git', 'span',
@@ -2826,7 +2827,7 @@ class AskDueTest(Base):
     def add(self, question, *extra, blocks='la tarea ordenada'):
         item_id = self.queue('add', '--project', self.repo_dir, '--question', question, '--default', 'Esperar',
                              '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *DATUM, *extra)
-        sign_stored(self.env['ASK_QUEUE_DIR'])
+        sign_stored(self.env.get('ASK_QUEUE_DIR') or os.path.join(self.env['HOME'], '.claude/state/ask-queue'))
         return item_id
 
     def test_beat_tells_the_owner_on_stderr_when_an_ordered_item_is_due(self):
@@ -5182,7 +5183,7 @@ class SubprojectQuestionsWakeTest(SubprojectTitleBase):
     def add(self, scope, question, *extra):
         item_id = self.queue('add', '--project', self.dirs[scope], '--question', question, '--default', 'Esperar',
                              '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *DATUM, *extra)
-        sign_stored(self.env['ASK_QUEUE_DIR'])
+        sign_stored(self.env.get('ASK_QUEUE_DIR') or os.path.join(self.env['HOME'], '.claude/state/ask-queue'))
         return item_id
 
     def call(self, body):

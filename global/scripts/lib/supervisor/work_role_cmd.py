@@ -132,7 +132,7 @@ def _declare(args, caller):
     new = work_role.change(target.ids, run)
     util.hook_log('hook.log', f'work-role {target.app or target.cli} {role} by {by} {by_id or ""} '
                               f'slug={new.get("slug") or "-"}: {new.get("why", "")[:200]}')
-    return target, place, new
+    return target, place, new, folder
 
 
 def _describe(session, place, rec):
@@ -171,7 +171,7 @@ def cmd_role(args):
         util.die('say which role: feature or support', 2)
     try:
         if args.role:
-            session, place, rec = _declare(args, caller)
+            session, place, rec, folder = _declare(args, caller)
         else:
             session, folder = _target(args.session) if args.session else (caller, os.getcwd())
             rec = work_role.read(*session.ids) or {}
@@ -180,7 +180,7 @@ def cmd_role(args):
         print(f'REFUSED: {exc}. No se ha cambiado nada.', file=sys.stderr)
         return EXIT_REFUSED
     data = _describe(session, place, rec)
-    data['in_project'] = _in_project(session, os.getcwd() if session is caller else folder)
+    data['in_project'] = _in_project(session, folder)
     print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else
           f'{_role_line(data)}\nen el proyecto: {in_project_text(data["in_project"]).partition("=")[2]}')
     return 0

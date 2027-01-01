@@ -141,7 +141,7 @@ class SwitchTests(hard.World):
         path = os.path.join(self.tmp, 'fake-lock.py')
         with open(path, 'w') as fh:
             fh.write("import time\n\ndef session_files(sid, cwd):\n    return ['transcript']\n\n"
-                     "def last_human_input(path, cutoff):\n    return time.time() - 60\n")
+                     "def last_proven_human_input(path, cutoff):\n    return time.time() - 60\n")
         return dict(os.environ, SUPERVISOR_LOCK_BIN=path, CLAUDE_CODE_SESSION_ID='local_me')
 
     def test_a_yes_he_gave_before_is_not_delivered(self):

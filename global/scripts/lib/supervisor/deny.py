@@ -180,7 +180,7 @@ def deny_attached_mailbox(parent):
               f'detach_session y session_id "self", y después vuelve a lanzar la misma pregunta. Este aviso sale una sola '
               f'vez: el reintento pasa aunque la app no te deje pasarte a nivel superior.')
     return _deny(reason, 'Pásate a nivel superior con la herramienta detach_session y session_id "self", y vuelve a lanzar la misma '
-                         f'pregunta: todavía cuelgas de la sesión {parent} y le saldría en la ventana de esa. Este aviso sale una '
+                         f'pregunta. Eres la sesión de preguntas y todavía cuelgas de la sesión {parent}: le saldría en la ventana de esa. Este aviso sale una '
                          'sola vez: el reintento pasa.')
 
 

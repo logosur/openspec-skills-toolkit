@@ -116,6 +116,12 @@ probes:
     exit: [2]
     stdout: empty
     stderr_contains: 'valid scopes: main, app-web, marketing'
+  - name: a mission of the scope app-web is opened first, without which it has no supervisor
+    repo: demo-repo
+    config_json: *declared
+    args: [mission, open, --goal, carry app-web, --source, 'order: probe', --finish, commit, --scope, app-web]
+    exit: [0]
+    contains: m-
   - name: the first supervisor of a scope acquires its own lock
     repo: demo-repo
     config_json: *declared
@@ -128,6 +134,12 @@ probes:
     args: [acquire, --session, probe-app-two, --subproject, app-web]
     exit: [3]
     contains: [HELD, '--app-web']
+  - name: a mission of the scope marketing is opened first, without which it has no supervisor
+    repo: demo-repo
+    config_json: *declared
+    args: [mission, open, --goal, carry marketing, --source, 'order: probe', --finish, commit, --scope, marketing]
+    exit: [0]
+    contains: m-
   - name: another scope and main acquire beside it
     repo: demo-repo
     config_json: *declared
