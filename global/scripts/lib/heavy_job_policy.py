@@ -38,7 +38,7 @@ LIGHT = 'light'
 SHORT = 'short'
 # kinds that never take the short lane (design D2)
 SHORT_EXCLUDED_KINDS = frozenset({'ml', 'emulator', 'render', 'e2e'})
-# how often a running full-pool job looks at its pool's queue to decide on its demotion (heavy-job DEMOTE_POLL_S)
+# how often a running job of two or more slots looks at its pool's queue to decide on its demotion (heavy-job DEMOTE_POLL_S)
 DEMOTE_POLL_S = 30.0
 
 # key -> (default, kind): 'num' accepts fractions, 'int' only whole numbers; every value is a finite number >= 0
@@ -214,7 +214,7 @@ class JobResult:
     start: float
     end: float
     overstay: bool = False    # stopped at `short_max_s` in the short lane
-    demoted: bool = False     # a full-pool job that gave back all slots but one, or a job that entered with fewer than its weight
+    demoted: bool = False     # a job that gave back all slots but one, or a job that entered with fewer than its weight
 
     @property
     def wait(self):
@@ -260,8 +260,8 @@ def simulate(trace, policy, s, cpu_slots=2):
 
     `policy` is `'old'` (strict head-of-line on `cpu_slots` slots, no short lane, no limit, no demotion) or `'new'` (the
     settings `s`: bounded pass-by with reservation, the short lane with its limit, ban and one slot per repository, and
-    the demotion of a full-pool job that holds the pool while somebody waits, the entry of a reserved first one with fewer slots
-    than its weight). It uses the functions of this module for
+    the demotion of a job that holds two or more slots while somebody waits for one, the entry of a reserved first one with
+    fewer slots than its weight). It uses the functions of this module for
     every decision. Memory and pressure admission are not simulated: `can_start` is only «the weight fits the free
     slots». `short_max_s` 0 means no limit."""
     if policy not in ('old', 'new'):
@@ -294,7 +294,7 @@ def simulate(trace, policy, s, cpu_slots=2):
             job.held = min(job.weight, state['free'])
             job.demoted = job.held < job.weight
             state['free'] -= job.held
-            if new and job.held == cpu_slots >= 2 and s.full_pool_hold_max_s > 0:
+            if new and job.held >= 2 and s.full_pool_hold_max_s > 0:
                 push(now + s.full_pool_hold_max_s, 'demote', job)
         push(job.end, 'end', job)
 
@@ -369,8 +369,8 @@ def simulate(trace, policy, s, cpu_slots=2):
                 else:
                     state['free'] += job.held
                     job.held = 0
-            elif kind == 'demote' and job.running and not job.demoted and job.held == cpu_slots:
-                if cpu_queue:
+            elif kind == 'demote' and job.running and job.held >= 2:
+                if any(waiting.weight > state['free'] for waiting in cpu_queue):
                     state['free'] += job.held - 1
                     job.held, job.demoted = 1, True
                 else:

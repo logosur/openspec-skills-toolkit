@@ -15,8 +15,8 @@ It installs the toolkit with this override into a throwaway `HOME` and runs ever
 
 1. `install --dry-run`, then `install` and `status`;
 2. `verify`: the contract probes of every installed piece, with this override's values;
-3. the pieces' own self-tests: `supervisor-lock self-test`, `test-account self-test` and, on a desktop session
-   (it needs a running `gvfs` process), `process-kill-gate --self-test`;
+3. the pieces' own self-tests: `supervisor-lock self-test`, `test-account self-test` and
+   `process-kill-gate --self-test`, next to a process of its own that is named like one of a desktop session;
 4. `drift` (the install matches toolkit + override) and a second `install` that must change nothing;
 5. `services` (units written as files, nothing enabled, a no-op `systemctl` for the pieces), `doctor`, `manifest` and
    `doctor --against` its own manifest;

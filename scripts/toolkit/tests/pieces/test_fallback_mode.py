@@ -38,6 +38,7 @@ from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import message_frames as MF
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/fallback-mode')
 LIB = str(REPO_ROOT / 'global/scripts/lib')
@@ -9660,9 +9661,8 @@ class RunDiskBoundTests(RunBase):
             except FileNotFoundError:
                 return []
         self.addCleanup(lambda: [B.remove_tree(path) for path in left()])
-        runner = subprocess.Popen([sys.executable, SCRIPT, '_run', run_id], env=self.env(FALLBACK_MODE_NOW=str(NOW)),
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                  start_new_session=True)
+        runner = tied_popen([sys.executable, SCRIPT, '_run', run_id], env=self.env(FALLBACK_MODE_NOW=str(NOW)),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.addCleanup(runner.wait)
         self.addCleanup(lambda: runner.poll() is None and os.killpg(runner.pid, signal.SIGKILL))
         deadline = time.monotonic() + 60
@@ -13842,9 +13842,9 @@ time.sleep(300)'''
     def test_opencode_launcher_a_stop_leaves_no_process_and_no_directory(self):
         mark = f'opencode-stopped-{os.getpid()}'
         self.stand_in(self.SILENT % mark)
-        process = subprocess.Popen([sys.executable, self.LAUNCHER, '--provider', 'alpha'], cwd=self.clone,
-                                   env=dict(self.env(), FALLBACK_MODE_RUN_ID=self.RUN_ID), stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        process = tied_popen([sys.executable, self.LAUNCHER, '--provider', 'alpha'], cwd=self.clone,
+                             env=dict(self.env(), FALLBACK_MODE_RUN_ID=self.RUN_ID), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: process.poll() is None and process.kill())
         deadline = time.monotonic() + 60
         while not self.alive(mark) and time.monotonic() < deadline:

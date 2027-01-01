@@ -511,7 +511,7 @@ Reglas:
      /tmp/<run>.tests.tsv (una linea `resultado<TAB>id` por test) y /tmp/<run>.result.json. Espera a que exista
      /tmp/<run>.result.json mirando cada pocos minutos, sin pasar de timeout_min + 5 minutos. No corras el comando por
      tu cuenta ni lo repitas.
-  3. Escribe el resultado en JSON en /tmp/<run>.draft.json (no en runs/): run, suite, sha, tree; exit, duration_s, cores, tests_file y tests_counts tal como
+  3. Escribe el resultado en JSON en /tmp/<run>.draft.json (no en runs/): run, suite, sha, tree; exit, duration_s, cores, machine, tests_file y tests_counts tal como
      los da /tmp/<run>.result.json; summary (una linea: tests, aserciones, fallos), failures (hasta 30 nombres de tests
      que fallaron: las lineas failed y error de /tmp/<run>.tests.tsv si existe, si no los del log), log_tail (las
      ultimas 120 lineas de /tmp/<run>.log) y finished_at (ISO 8601). Si /tmp/<run>.result.json trae artifact_branch,
@@ -1122,6 +1122,13 @@ def not_here_note(e):
     return f" not_here={json.dumps(e['not_here'], ensure_ascii=False)}" if e.get('not_here') else ''
 
 
+def machine_note(result):
+    """' cpu_busy_pct=48 cpu_taken_pct=3' of the machine a cloud run had: whether a slow one waited, or had less machine."""
+    machine = result.get('machine')
+    return ''.join(f' cpu_{key}={machine[key]}' for key in ('busy_pct', 'taken_pct')
+                   if isinstance(machine.get(key), int)) if isinstance(machine, dict) else ''
+
+
 def describe(rid, e, now, data=None):
     st = e.get('state')
     if st in ('done', 'local'):
@@ -1129,7 +1136,7 @@ def describe(rid, e, now, data=None):
         src = 'local' if st == 'local' else 'cloud'
         return (f"DONE {rid} exit={r.get('exit')} source={src} suite={e['suite']} sha={e['sha'][:12]} "
                 f"duration_s={r.get('duration_s')} summary={json.dumps(r.get('summary', ''), ensure_ascii=False)}"
-                + scope_note(e) + (f" where={HERE} log={r.get('log') or '-'}" if st == 'local' and on_this_machine(e) else ''))
+                + machine_note(r) + scope_note(e) + (f" where={HERE} log={r.get('log') or '-'}" if st == 'local' and on_this_machine(e) else ''))
     if running_here(e):
         return (f"PENDING {rid} where={HERE} suite={e['suite']} sha={e['sha'][:12]} age_min={int((now - e['created']) / 60)} "
                 f"deadline_in_min={int((e['deadline'] - now) / 60)} "

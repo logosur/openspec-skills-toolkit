@@ -214,9 +214,9 @@ piece `heavy-job`):
     empty. Every other rule is asked with its whole weight, and the time in which one of them says no is not counted, save the
     pause after another start. It runs on
     like a demoted one (`demoted` in the ledger, with `partial`).
-  - Demotion: a `run` whose weight is the whole pool (2 or more) and that has held every slot for
-    `full_pool_hold_max_min` (30) while somebody waits gives back all its slots but the first and runs on (once;
-    `demoted` in the ledger and the interventions log). A full-pool `hold` is never demoted (`no-demote` in status).
+  - Demotion: a `run` that has held two or more slots for `full_pool_hold_max_min` (30) while somebody waits for a slot
+    gives back all its slots but the first and runs on (once; `demoted` in the ledger and the interventions log). Who waits
+    for anything else (memory, pressure) gets none. A `hold` is never demoted (`no-demote` in status).
   - Kept turn: a waiter that leaves unadmitted (SIGTERM, SIGINT, SIGHUP, `stop` of a queued detached job,
     `--max-wait`, or killed and found dead) leaves a tombstone of its key (repository, pool, weight and argv after
     `--`; never the label or the options). The same job requested again within `keep_turn_window_min` (60) gets its
@@ -228,6 +228,8 @@ piece `heavy-job`):
     settle, I/O pressure...); the clock restarts only when the need is met or the job is no longer a reserved head with a
     free slot. `heavy-job memory --wait` inside a job's slot answers once and says so.
   - Short lane: `run --short`, see Usage; exit 80 past `short_max_s`.
+  - New version: a waiter that sees another program or configuration installed loads it again in the same process, with its
+    ticket, its job id and its clocks (`reload_program`); one that does not load, or does not know how to go on, is not taken.
   - History: every job appends `queued`, `admitted`, `demoted`, `overstay`, `cancelled`, `ended`, `kept-turn` and
     `turn-lost` to ~/.local/state/heavy-job/history.jsonl ($HEAVY_JOB_HISTORY, `history_max_lines`); `heavy-job
     report` reads it.
@@ -424,8 +426,11 @@ if __name__ == '__main__':
     os.environ.pop('HEAVY_JOB_IMPORT_RETRIED', None)       # the retry is over: the jobs this script starts must not inherit it
 
 try:
-    from toolkit_config import load as _load_raw_config, load_checked as _load_config
+    from toolkit_config import config_dir as _config_dir, load as _load_raw_config, load_checked as _load_config
 except ImportError:
+    def _config_dir():
+        return os.path.expanduser('~/.claude/toolkit/config')
+
     def _load_config(piece, defaults):
         return dict(defaults)
 
@@ -1604,6 +1609,9 @@ def owner_alive(mark):
 
 def new_job_id():
     return f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}-{os.urandom(2).hex()}'
+
+
+JOB_MARKS = ('HEAVY_JOB_ID', 'HEAVY_JOB_OWNER', 'HEAVY_JOB_STATE', 'HEAVY_JOB_KIND')
 
 
 def job_env(job_id, owner_pid, spec, kind):
@@ -4277,8 +4285,8 @@ def pool_state(spec):
                  'holder': info if held else None}
         if held:
             entry['fd_holders'] = fd_holders(directory, i, (info or {}).get('job_id'))
-            if info and info.get('mode') == 'hold' and spec['n'] >= 2 and len(info.get('slots') or []) >= spec['n']:
-                info['no_demote'] = True     # a full-pool hold has no wrapper to give slots back (design D4)
+            if info and info.get('mode') == 'hold' and len(info.get('slots') or []) >= 2:
+                info['no_demote'] = True     # a hold has no wrapper to give slots back (design D4)
         elif info is not None:
             stale.append({'slot': i, 'shown': spec['offset'] + i, 'info': info})
         slots.append(entry)
@@ -4328,6 +4336,7 @@ VITALS_FILE = 'vitals.json'
 VITALS_FRESH_S = 600        # a stored sample older than this is not a baseline
 VITALS_KEEP_S = 30          # the stored baseline moves forward only when the window is at least this long
 VITALS_SAMPLE_S = 1.0       # the window of a sample taken on the spot
+VITALS_WRITTEN_KIB = 1024   # a tree that writes this much to disk in the window is working
 
 
 def span_text(seconds):
@@ -4394,6 +4403,24 @@ def tree_totals(root, pids):
     return ticks, rss
 
 
+def tree_written(root, pids):
+    """KiB the processes of `pids` have sent to disk so far (their finished children included: the kernel adds them to who
+    waited for them), False when one of them cannot be read, or None on a system that does not count it."""
+    total = None
+    for pid in pids:
+        try:
+            with open(os.path.join(root, str(pid), 'io'), 'rb') as handle:
+                data = handle.read()
+        except PermissionError:
+            return False
+        except OSError:                     # it ended meanwhile, or the kernel does not count
+            continue
+        found = re.search(rb'^write_bytes: (\d+)', data, re.M)
+        if found:
+            total = (total or 0) + int(found.group(1)) // 1024
+    return total
+
+
 def detached_output_age(info, now):
     """Seconds since the detached job's log last changed, or None for an attached job or an unreadable log."""
     job_id = info.get('detached')
@@ -4418,9 +4445,23 @@ def vitals_verdict(cpu, output_age, window, running_s, min_cpu, stale_s):
     return 'stalled'
 
 
+def verdict_by_disk(written, before, window):
+    """What the disk says of a job that would be `stalled`: no CPU and no output, but it may be saving files. `progressing`
+    when it wrote enough in the window, `unknown` when it wrote something or nobody knows when in a window of more than
+    VITALS_FRESH_S, when that cannot be read, or when the window is too short to tell for a job that has written before;
+    `stalled` otherwise: not one more byte since the last look, however old."""
+    if written is None:
+        return 'stalled'
+    if written is False or not isinstance(before, int) or isinstance(before, bool):
+        return 'unknown'
+    if written - before >= VITALS_WRITTEN_KIB and window <= VITALS_FRESH_S:
+        return 'progressing'
+    return 'unknown' if written != before or (window < VITALS_KEEP_S and written) else 'stalled'
+
+
 def job_vitals(holders, now=None, sleep=time.sleep):
-    """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`
-    and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
+    """Fill `vitals` on each holder dict (the info of a running job): `tree_cpu_pct`, `tree_rss_kib`, `output_age_s`,
+    `written_kib` (what its processes sent to disk in the window; None without a reading) and `verdict`. CPU is measured against the previous sample stored in the state dir when it is younger than
     VITALS_FRESH_S, else over one second on the spot. `container` says that the job works through a container client: its
     processes are not in the tree, so what would be `stalled` is `unknown`. Never raises: a failure leaves the verdict
     `unknown`."""
@@ -4434,7 +4475,8 @@ def job_vitals(holders, now=None, sleep=time.sleep):
     clk = os.sysconf('SC_CLK_TCK') or 100
     work = []
     for info in holders:
-        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'container': False, 'verdict': 'unknown'}
+        vitals = {'tree_cpu_pct': None, 'tree_rss_kib': None, 'output_age_s': None, 'written_kib': None, 'container': False,
+                  'verdict': 'unknown'}
         info['vitals'] = vitals
         try:
             vitals['output_age_s'] = detached_output_age(info, now)
@@ -4449,35 +4491,43 @@ def job_vitals(holders, now=None, sleep=time.sleep):
             key = f'{info["pid"]}:{info.get("started_ts")}'
             base = stored.get(key) if isinstance(stored.get(key), dict) else None
             if base and 0 < now - base.get('ts', 0) <= VITALS_FRESH_S:
-                work.append((info, vitals, key, pids, ticks, now, base, False))
+                work.append((info, vitals, key, pids, ticks, now, base, base, False))
             else:
-                work.append((info, vitals, key, pids, ticks, now, {'ts': now, 'ticks': ticks}, True))
+                sample = {'ts': now, 'ticks': ticks, 'written': tree_written(root, pids)}
+                # what was written is a running total: the last figure is good for a comparison however old it is
+                last = base if base and base.get('ts', now) < now else sample
+                work.append((info, vitals, key, pids, ticks, now, sample, last, True))
         except Exception:
             continue
     if any(item[-1] for item in work):
         sleep(VITALS_SAMPLE_S)
     end = now + VITALS_SAMPLE_S if any(item[-1] for item in work) else now
     fresh = {}
-    for info, vitals, key, pids, ticks, taken, base, spot in work:
+    for info, vitals, key, pids, ticks, taken, base, last, spot in work:
         try:
             if spot:
                 pids2 = tree_pids(root, int(info['pid']))
                 if pids2 is None:
                     continue
                 ticks2, rss = tree_totals(root, pids2)
+                written = tree_written(root, pids2)
                 vitals['tree_rss_kib'] = rss
                 window, delta = end - base['ts'], ticks2 - base['ticks']
-                latest = {'ts': end, 'ticks': ticks2}
+                latest = {'ts': end, 'ticks': ticks2, 'written': written}
             else:
+                written = tree_written(root, pids)
                 window, delta = taken - base['ts'], ticks - base['ticks']
-                latest = {'ts': taken, 'ticks': ticks}
+                latest = {'ts': taken, 'ticks': ticks, 'written': written}
             cpu = round(100 * delta / clk / window, 1) if window > 0 and delta >= 0 else None
             vitals['tree_cpu_pct'] = cpu
             started = info.get('started_ts')
             running = (end - started) if isinstance(started, (int, float)) else None
             vitals['verdict'] = vitals_verdict(cpu, vitals['output_age_s'], window, running, min_cpu, stale_s)
-            if vitals['container'] and vitals['verdict'] == 'stalled':
-                vitals['verdict'] = 'unknown'
+            before = last.get('written')
+            if all(isinstance(value, int) and not isinstance(value, bool) for value in (written, before)):
+                vitals['written_kib'] = max(0, written - before)
+            if vitals['verdict'] == 'stalled':
+                vitals['verdict'] = 'unknown' if vitals['container'] else verdict_by_disk(written, before, latest['ts'] - last['ts'])
             fresh[key] = latest if (spot or window >= VITALS_KEEP_S) else base
         except Exception:
             continue
@@ -4501,6 +4551,8 @@ def vitals_text(vitals):
         parts.append(f'CPU del árbol {vitals["tree_cpu_pct"]:.0f} %')
     if vitals.get('tree_rss_kib') is not None:
         parts.append(f'RSS {gib(vitals["tree_rss_kib"])}')
+    if vitals.get('written_kib'):
+        parts.append(f'escrito en disco desde la última mirada {vitals["written_kib"] / 1024:.1f} MiB')
     if vitals.get('output_age_s') is not None:
         parts.append(f'salida hace {span_text(vitals["output_age_s"])}')
     return ', '.join(parts[:1]) + (' — ' + ', '.join(parts[1:]) if len(parts) > 1 else '')
@@ -5558,21 +5610,30 @@ def acquire(weight, max_wait, no_wait, who=None, spec=None, job_id=None):
     if spec['name'] == SHORT_POOL:
         who['short'] = True
         who['repo'] = repo_key(who.get('cwd')) or ''
-    stamp = None
-    if not no_wait:
+    resumed = _RESUMED.pop() if _RESUMED else None
+    stamp = resumed['ts'] if resumed else None
+    who.update(resumed['turn'] if resumed else {})
+    if not no_wait and not resumed:
         kept = take_tombstone(directory, who['key'], job_id, fairness_settings())
         if kept:
             stamp, who['kept_turn'] = kept
             print(f'heavy-job: este mismo trabajo salió de la cola hace poco: recupera su turno de llegada '
                   f'({time.strftime("%H:%M:%S", time.localtime(stamp / 1e9))}).', file=sys.stderr)
-    ticket = None if no_wait else enqueue(directory, dict(who, weight=weight, queued=now_iso(), pool=spec['name']),
-                                          stamp)
+    if resumed and resumed['ticket']:
+        ticket = resumed['ticket']
+        update_ticket(ticket, **who, weight=weight)
+    else:
+        ticket = None if no_wait else enqueue(directory, dict(who, weight=weight, queued=now_iso(), pool=spec['name']),
+                                              stamp)
     _WAITING.clear()
     _WAITING.update(job=job_id, who=who, pool=spec['name'], weight=weight, ticket=ticket)
-    if ticket is not None:
+    if resumed:
+        _WAITING.update(waits=resumed.get('waits') or {}, wait_mark=resumed.get('wait_mark'))
+        hear_signals()           # from here on one that stops it leaves its record and keeps its turn
+    elif ticket is not None:
         ledger_queued(who, spec['name'], weight, ticket['ts'])
     try:
-        return wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec, job_id, need_pct=who.get('need'))
+        return wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec, job_id, need_pct=who.get('need'), resumed=resumed)
     finally:
         leave_queue(ticket)  # after the slots are stamped, so the next waiter finds them held
         _WAITING.clear()
@@ -5744,18 +5805,125 @@ def need_timeout_exit(need_pct, block, waited_s):
     sys.exit(EX_TEMPFAIL)
 
 
-def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id=None, need_pct=None):
+RESUME_ENV = 'HEAVY_JOB_RESUME'
+RESUME_VERSION = '1'             # of what one program hands over to the next one; another number is another agreement
+RESUME_CHECK = '_resume-check'
+RELOAD_RETRY_S = 300
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_LOADED = []                     # what this process runs (program_stamp), only when it runs as a program
+_RESUMED = []                    # what the program this process ran before left for this one, until `acquire` takes it
+_RELOAD = {'seen': None, 'after': 0.0}
+
+
+def program_stamp(paths=None):
+    """{path: (mtime, size, inode) or None} of `paths`, by default what this process has loaded: the script, its modules and
+    its config files."""
+    if paths is None:
+        files = [getattr(module, '__file__', None) for module in list(sys.modules.values())]
+        paths = [os.path.realpath(__file__), *(os.path.join(str(_config_dir()), f'{piece}.json') for piece in ('heavy-job', 'supervision')),
+                 *(path for path in files if path and os.path.dirname(os.path.realpath(path)) == LIB_DIR)]
+    found = {}
+    for path in paths:
+        try:
+            st = os.stat(path)
+            found[path] = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            found[path] = None
+    return found
+
+
+def reload_program(ticket, state):
+    """Load the program again when what is installed is no longer what this waiter runs (LR26): a job may wait for hours, and
+    it would decide with the rules of the day it arrived. The process is the same one (`exec`), and so are its pid and the
+    lock of its ticket, so nobody sees it leave the queue. Two polls in a row must see the same files (the installer
+    replaces them one by one), and the new program must load, read this command line and say that it takes what this one
+    hands over: if not, this one stays and looks again in `RELOAD_RETRY_S`. A signal that arrives while it loads waits for
+    the handlers of the new program (`hear_signals`)."""
+    if not _LOADED or ticket is None:
+        return
+    stamp = program_stamp(_LOADED[0])
+    if stamp == _LOADED[0]:
+        return
+    if stamp != _RELOAD['seen']:
+        _RELOAD.update(seen=stamp, after=0.0)
+        return
+    if time.monotonic() < _RELOAD['after']:
+        return
+    _RELOAD['after'] = time.monotonic() + RELOAD_RETRY_S
+    try:
+        os.getcwd()              # the new program asks for it: a folder that is gone would end the job here
+        out = subprocess.run([sys.executable, sys.argv[0], RESUME_CHECK, '--', *sys.argv[1:]], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=60)
+        if out.returncode != 0 or out.stdout.strip() != RESUME_VERSION or program_stamp(_LOADED[0]) != stamp:
+            return
+        print('heavy-job: el programa o su configuración han cambiado mientras espero: lo vuelvo a cargar sin perder mi puesto.',
+              file=sys.stderr)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.set_inheritable(ticket['fd'], True)
+        # /proc shows the environment a program starts with, and the end of a job stops what carries its mark there: a
+        # detached runner started without the mark of the job that asked for it, and goes on without it
+        shown = _environ_of(os.getpid()) or {}
+        env = {key: value for key, value in os.environ.items() if key not in JOB_MARKS or key in shown}
+        env[RESUME_ENV] = json.dumps(dict(
+            state, v=RESUME_VERSION, pid=os.getpid(), fd=ticket['fd'], path=ticket['path'], ts=ticket['ts'],
+            **{key: _WAITING.get(key) for key in ('job', 'pool', 'waits', 'wait_mark')}))
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        os.execve(sys.executable, [sys.executable, *sys.argv], env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        hear_signals()
+        os.set_inheritable(ticket['fd'], False)
+        print(f'heavy-job: no pude volver a cargar el programa ({exc}); sigo con el que tengo.', file=sys.stderr)
+
+
+def hear_signals():
+    """Let the signals through that `reload_program` held back while the program loaded."""
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+
+
+def take_resumed():
+    """Read what the program this process ran before left (`reload_program`), out of the environment of the jobs. Its ticket is
+    the file whose lock this process still holds; `ticket` is None when that file is gone, and the job goes back to the
+    queue with the same arrival and what the ticket said about its turn (`turn`)."""
+    text = os.environ.pop(RESUME_ENV, None)
+    if text is None:
+        return
+    try:
+        left = json.loads(text)
+    except ValueError:
+        left = None
+    if not isinstance(left, dict) or left.get('v') != RESUME_VERSION or left.get('pid') != os.getpid():
+        hear_signals()
+        return
+    left.update(ticket=None, turn={})
+    try:
+        os.set_inheritable(left['fd'], False)
+        mine = os.fstat(left['fd'])
+        info = json.loads(os.pread(left['fd'], mine.st_size, 0))
+        left['turn'] = {key: info[key] for key in ('priority', 'kept_turn') if key in info}
+        there = os.stat(left['path'])
+        if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
+            left['ticket'] = {'fd': left['fd'], 'path': left['path'], 'ts': left['ts'],
+                              'info': {key: value for key, value in info.items() if key not in ('pid', 'queued_ts')}}
+    except (OSError, ValueError, AttributeError):
+        pass
+    _RESUMED.append(left)
+
+
+def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id=None, need_pct=None, resumed=None):
     """The waiting loop of `acquire`. `asked` is the weight the job asked for. The number of slots of the pool is read
     again on every poll, and with it the weight that fits: a waiter that kept the number it found on arrival would stand
-    first in the queue blind to the slots added since, and hold back everybody behind it."""
+    first in the queue blind to the slots added since, and hold back everybody behind it. `resumed` has the clocks of the
+    program this process ran before (`reload_program`)."""
+    resumed = resumed or {}
     spec = spec or pool_spec(CPU_POOL)
     n, weight = spec['n'], min(asked, spec['n'])
     poll = float(os.environ.get('HEAVY_JOB_POLL', '5'))
     threshold = spec['threshold']
     settle = spec['settle']
     which = f' {POOL_OF[spec["name"]]}' if light_slot_count() > 0 else ''
-    started = time.monotonic()
-    announced = None
+    started = resumed.get('started') or time.monotonic()
+    announced = resumed.get('announced')
     fair = fairness_settings()
     loaded = []
 
@@ -5763,10 +5931,11 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
         if not loaded:
             loaded.append(memory_settings())
         return loaded[0]
-    need_unmet_since = None       # since when a reserved head with a free slot has not had its declared need
-    disk_since = None             # since when the free disk is what holds this waiter, without a break
-    partly_s, partly_at, blind = 0.0, None, True     # how long it could have entered with fewer slots, the last look that found so
-    # (None: that look found something else), and whether the last look found no slot at all (LR24)
+    need_unmet_since = resumed.get('need_unmet_since')      # since when a reserved head with a free slot has not had its declared need
+    disk_since = resumed.get('disk_since')      # since when the free disk is what holds this waiter, without a break
+    # how long it could have entered with fewer slots, the last look that found so (None: that look found something else),
+    # and whether the last look found no slot at all (LR24)
+    partly_s, partly_at, blind = resumed.get('partly_s') or 0.0, None, not resumed
     scan_age = scan_share_s()     # how old a scan may be this poll: 0 once a shared one would let the job in
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
     demotable = passes and ticket['info'].get('mode') != 'hold'     # a hold keeps the slots it asked for
@@ -5996,6 +6165,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
             print(f'heavy-job: {lead}. Ocupan:', file=sys.stderr)
             print('\n'.join(lines), file=sys.stderr)
             announced = block['reason']
+        if fresh['n'] > 0:       # a pool that was turned off keeps who waits in it, and a new program would not know its size
+            reload_program(ticket, {'started': started, 'announced': announced, 'partly_s': partly_s,
+                                    'need_unmet_since': need_unmet_since, 'disk_since': disk_since})
         scan_age = scan_share_s()
         wait = min(poll, max_wait - elapsed) if limited else poll
         if block['wait']:
@@ -6122,8 +6294,8 @@ def need_memory_arg(args):
     need = getattr(args, 'need_memory', None)
     if need is None and getattr(args, 'kind', None) == classifier.STACK:
         need = stack_need_pct()      # a container start waits for its share of the RAM like any declared need
-    if need is None:
-        return None
+    if need is None or _RESUMED:         # a waiter that loaded the program again was let in already
+        return need
     reserve = memory_settings()['memory_reserve_pct']
     if not 0 <= need <= 100:
         die('heavy-job: --need-memory es un porcentaje de la RAM total, entre 0 y 100')
@@ -6448,14 +6620,35 @@ def yield_due(state, mine, config, now, track, cache=None):
 
 
 def demotion_due(spec, directory, slots, info, fair):
-    """True when a full-pool run (weight = pool size >= 2) has held every slot for `full_pool_hold_max_min` and its pool's
-    queue has a live ticket (design D4)."""
-    if fair.full_pool_hold_max_s <= 0 or spec['n'] < 2 or len(slots) < spec['n']:
+    """True when a run has held two or more slots for `full_pool_hold_max_min`, a live ticket of its pool waits for a slot and
+    the ones this run would give back let it in (design D4). One that waits for memory or for the pressure to go down would
+    not enter with one more, whether it says so itself (its reason, or its `partly`) or has not got as far as asking."""
+    if fair.full_pool_hold_max_s <= 0 or len(slots) < 2:
         return False
     started = info.get('started_ts')
     if not isinstance(started, (int, float)) or time.time() - started < fair.full_pool_hold_max_s:
         return False
-    return bool(read_queue(directory, prune=False))
+    waiting = [item for item in read_queue(directory, prune=False)
+               if item['info'].get('reason') == 'slots' and not isinstance(item['info'].get('partly'), str)]
+    return bool(waiting) and room_after_giving(pool_spec(spec['name']), directory, slots[1:], waiting)
+
+
+def room_after_giving(spec, directory, given, waiting):
+    """Would one of the `waiting` tickets start, with what there is then, if the slots `given` were free? Not when they make no
+    room (those of a quiet job do not count, or unwrapped jobs take them), nor when any other admission rule says no."""
+    n = spec['n']
+    shown = mark_covered(scan_unwrapped()) if scan_enabled() else []
+    unwrapped = counted_unwrapped(shown)
+    taken = slots_taken([u for u in unwrapped if unwrapped_pool(u) == spec['name']])
+    quiet = quiet_alone(quiet_jobs(spec, directory), directory, shown)
+    held = held_slots(directory, places_of(spec))
+    left = [i for i in held if i not in given]
+    room = free_weight(n, spec, left, busy_slots(directory, left, quiet), taken)
+    if room <= max(0, free_weight(n, spec, held, busy_slots(directory, held, quiet), taken)):
+        return False
+    can_start = admission_context(spec, directory, n, left, unwrapped, memory_settings, quiet)
+    return any(can_start(ticket_of(item['info'], item['ts'], min(item['info'].get('weight') or 1, room), spec['name']))
+               for item in waiting)
 
 
 def demote(spec, directory, slots, fds, info):
@@ -6467,7 +6660,7 @@ def demote(spec, directory, slots, fds, info):
     for i in give:
         remove_info(directory, i, info.get('pid'))
     info.update(weight=1, slots=[keep], slot=keep, shown_slots=[spec['offset'] + keep], demoted_from=n,
-                demoted_at=now_iso())
+                demoted_at=now_iso(), partial=False)      # it did hold these, whatever it asked for
     write_info(directory, keep, info)
     for handle in give_fds:
         try:
@@ -6478,17 +6671,17 @@ def demote(spec, directory, slots, fds, info):
     del fds[1:]
     ledger('demoted', info.get('job_id'), **{'from': n, 'to': 1})
     label = info.get('label') or ' '.join(info.get('argv') or [])[:60]
-    log_intervention(f'demoted: job {info.get("job_id")} «{label}» ({info.get("project") or "?"}) held all {n} slots of '
-                     f'its pool past full_pool_hold_max_min with a job waiting; it keeps slot {spec["offset"] + keep} '
+    log_intervention(f'demoted: job {info.get("job_id")} «{label}» ({info.get("project") or "?"}) held {n} slots '
+                     f'past full_pool_hold_max_min with a job waiting for one; it keeps slot {spec["offset"] + keep} '
                      'and runs on')
-    print(f'heavy-job: este trabajo ocupaba los {n} huecos y hay trabajos esperando: sigue en marcha con un solo hueco '
+    print(f'heavy-job: este trabajo ocupaba {n} huecos y hay trabajos esperando uno: sigue en marcha con un solo hueco '
           f'({spec["offset"] + keep}) y deja los demás a la cola.', file=sys.stderr)
 
 
 def wait_for_exit(proc, args, spec, directory, slots, info, fds=None, deadline=None, on_deadline=None):
     """`proc.wait()`. A resumable detached job under an enabled yield is also looked at every YIELD_POLL_S: when
     `yield_due` says so the runner writes HEAVY_JOB_YIELD_FILE once and records when in the holder's json, so `status`
-    can say `yield-late` if the job does not stop in time. A full-pool run (with its slot `fds`) is looked at every
+    can say `yield-late` if the job does not stop in time. A run with two or more slots (its `fds`) is looked at every
     DEMOTE_POLL_S ($HEAVY_JOB_DEMOTE_POLL): once `demotion_due`, it is demoted, once. With a `deadline` (monotonic; a
     short-lane job's `short_max_s`), `on_deadline()` is called once when it passes and the wait goes on until the
     command ends. Nothing else ever kills; any error here is ignored."""
@@ -6496,7 +6689,7 @@ def wait_for_exit(proc, args, spec, directory, slots, info, fds=None, deadline=N
     yield_file = os.environ.get('HEAVY_JOB_YIELD_FILE')
     yielding = bool(getattr(args, 'resumable', False) and config['enabled'] and yield_file)
     fair = fairness_settings()
-    demoting = fds is not None and spec['n'] >= 2 and len(slots) >= spec['n'] and fair.full_pool_hold_max_s > 0
+    demoting = fds is not None and len(slots) >= 2 and fair.full_pool_hold_max_s > 0
     if not yielding and not demoting and deadline is None:
         return proc.wait()
     polls = [3600.0]
@@ -6919,14 +7112,18 @@ def hold_argv(cmd, job_id, label, fds=()):
 
 
 def cmd_run(args):
-    if getattr(args, 'detach', False):
+    if _RESUMED:
+        # a waiter that loaded the program again: it was let into that queue already
+        kind, spec = resolve_kind(args), pool_spec(_RESUMED[0]['pool'])
+    elif getattr(args, 'detach', False):
         return run_detached(args)
-    cloud_stop_note(os.getpid())  # a note left for a dead process that had this pid is not about this job
-    app_build_guard(args)
-    kind = resolve_kind(args)
-    spec = short_route(args, kind, start_pool(args, kind))
-    cloud_guard(args, spec)
-    parent = nested_job(spec)
+    else:
+        cloud_stop_note(os.getpid())  # a note left for a dead process that had this pid is not about this job
+        app_build_guard(args)
+        kind = resolve_kind(args)
+        spec = short_route(args, kind, start_pool(args, kind))
+        cloud_guard(args, spec)
+    parent = None if _RESUMED else nested_job(spec)
     if parent:
         # Already inside a slot of this pool: a second slot would wait for the one this very process holds (a
         # deadlock with one slot) and double-count the work. The command runs inside the parent's slot.
@@ -6937,10 +7134,11 @@ def cmd_run(args):
             die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
         except PermissionError:
             die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for signum in STOP_SIGNALS:
         signal.signal(signum, stopped_while_waiting)
-    ask_priority_for_self(args)
-    job_id = getattr(args, 'detached_id', None) or new_job_id()
+    if not _RESUMED:
+        ask_priority_for_self(args)
+    job_id = getattr(args, 'detached_id', None) or (_RESUMED[0]['job'] if _RESUMED else new_job_id())
     fds, slots, directory, weight = acquire(resolve_weight(args, kind), args.max_wait, args.no_wait,
                                             waiter_info(args, kind, 'run', spec), spec, job_id)
     env = dict(os.environ, **slot_env(spec, slots, args.label), **job_env(job_id, os.getpid(), spec, kind))
@@ -7069,12 +7267,15 @@ def cmd_run(args):
 
 
 def cmd_hold(args):
-    cloud_stop_note(os.getpid())
-    app_build_guard(args)
-    kind = resolve_kind(args)
-    spec = short_route(args, kind, start_pool(args, kind))     # `hold --short` is a usage error
-    cloud_guard(args, spec)
-    parent = nested_job(spec)
+    if _RESUMED:
+        kind, spec = resolve_kind(args), pool_spec(_RESUMED[0]['pool'])      # as in cmd_run
+    else:
+        cloud_stop_note(os.getpid())
+        app_build_guard(args)
+        kind = resolve_kind(args)
+        spec = short_route(args, kind, start_pool(args, kind))     # `hold --short` is a usage error
+        cloud_guard(args, spec)
+    parent = None if _RESUMED else nested_job(spec)
     if parent:
         print(f'heavy-job: dentro del hueco del trabajo {parent}; no pido otro', file=sys.stderr)
         try:
@@ -7083,10 +7284,11 @@ def cmd_hold(args):
             die(f'heavy-job: no encuentro el comando {args.cmd[0]!r}', 127)
         except PermissionError:
             die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # exec resets them for the command
+    for signum in STOP_SIGNALS:  # exec resets them for the command
         signal.signal(signum, stopped_while_waiting)
-    ask_priority_for_self(args)
-    job_id = new_job_id()
+    if not _RESUMED:
+        ask_priority_for_self(args)
+    job_id = _RESUMED[0]['job'] if _RESUMED else new_job_id()
     fds, slots, directory, weight = acquire(resolve_weight(args, kind), args.max_wait, args.no_wait,
                                             waiter_info(args, kind, 'hold', spec), spec, job_id)
     for handle in fds:
@@ -7232,11 +7434,15 @@ def write_json(path, data, mode=0o600):
 
 
 def runner_alive(job_id, pid):
-    """True while `pid` is still this job's runner (not a recycled pid)."""
+    """True while `pid` is still this job's runner (not a recycled pid). A process that is loading a program has no command
+    line for a moment (`reload_program`): an empty one is looked at twice."""
     if not pid:
         return False
-    argv = _argv_of(pid) or []
-    return '_detached' in argv and job_id in argv
+    argv = _argv_of(pid)
+    if argv is None and os.path.exists(f'/proc/{pid}'):
+        time.sleep(0.02)
+        argv = _argv_of(pid)
+    return '_detached' in (argv or []) and job_id in argv
 
 
 def detached_state(job_id):
@@ -7393,15 +7599,17 @@ def cmd_detached_runner(args):
     os.close(log)
     sys.stdout = os.fdopen(1, 'w', buffering=1, closefd=False)
     sys.stderr = os.fdopen(2, 'w', buffering=1, closefd=False)
-    os.environ.clear()
-    os.environ.update(job.get('env') or {})
-    # the launcher's environment may hold tokens: once loaded it lives only in this process, not on disk
-    write_json(os.path.join(base, 'job.json'), {k: v for k, v in job.items() if k != 'env'})
+    if not _RESUMED:             # a runner that loaded the program again has it already
+        os.environ.clear()
+        os.environ.update(job.get('env') or {})
+        # the launcher's environment may hold tokens: once loaded it lives only in this process, not on disk
+        write_json(os.path.join(base, 'job.json'), {k: v for k, v in job.items() if k != 'env'})
     runner = {'pid': os.getpid(), 'started': now_iso(), 'admitted': None}
     write_json(os.path.join(base, 'runner.json'), runner)
     code = 1
     try:
-        os.chdir(job['cwd'])
+        if not _RESUMED:         # it is there already, also when the folder has got another name since
+            os.chdir(job['cwd'])
         resumable = bool(job.get('resumable'))
         yield_file = os.path.join(base, YIELD_FILE)
         if resumable:
@@ -7880,6 +8088,7 @@ def build_parser():
     p.add_argument('--json', action='store_true')
     p.add_argument('--limit', type=int, default=20)
     sub.add_parser('_detached').add_argument('job_id')
+    sub.add_parser(RESUME_CHECK)
     p = sub.add_parser(GUARD_COMMAND)
     p.add_argument('--job-id', required=True)
     p.add_argument('--state', required=True)
@@ -7894,8 +8103,17 @@ def build_parser():
     return parser
 
 
-def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
+def cmd_resume_check(args):
+    """Hidden: a waiter asks the installed program whether it can go on with what that waiter hands over and with its
+    command line (after the `--`): one that this program does not take ends here, as it would end there."""
+    if args.cmd:
+        parse_line(args.cmd)
+    print(RESUME_VERSION)
+    return 0
+
+
+def parse_line(argv):
+    """The arguments of a command line, with the command after the `--` in `cmd`; ends with 2 when it is not valid."""
     after = []
     if '--' in argv:
         i = argv.index('--')
@@ -7914,12 +8132,17 @@ def main(argv=None):
         parser.error(f'{args.command}: no admite comando')
     if args.command == 'priority' and args.cmd:
         parser.error('priority: no admite comando')
+    return args
+
+
+def main(argv=None):
+    args = parse_line(list(sys.argv[1:] if argv is None else argv))
     handlers = {'run': cmd_run, 'hold': cmd_hold, 'status': cmd_status, 'scan': cmd_scan, 'classify': cmd_classify,
                 'priority': cmd_priority, 'memory': cmd_memory, 'wait': cmd_wait, 'logs': cmd_logs, 'stop': cmd_stop, 'jobs': cmd_jobs,
                 'report': cmd_report,
                 'sample': cmd_sample, 'samples': cmd_samples, 'oom-avoid': cmd_oom_avoid, 'session-scope': cmd_session_scope,
                 'wake-admit': cmd_wake_admit, 'wakes': cmd_wakes,
-                '_detached': cmd_detached_runner, GUARD_COMMAND: cmd_guard}
+                '_detached': cmd_detached_runner, GUARD_COMMAND: cmd_guard, RESUME_CHECK: cmd_resume_check}
     try:
         return handlers[args.command](args)
     except KeyboardInterrupt:
@@ -7930,4 +8153,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    _LOADED.append(program_stamp())
+    take_resumed()
     sys.exit(main())

@@ -18,6 +18,7 @@ import unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4)))
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT  # noqa: E402
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 
@@ -75,8 +76,8 @@ class FairnessCase(unittest.TestCase):
                               timeout=timeout)
 
     def spawn(self, *args, env=None):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=env or self.env, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=env or self.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
@@ -228,8 +229,8 @@ class QueueCase(FairnessCase):
         return self.spawn(*args, '--', sys.executable, '-c', code, script=script), marker
 
     def spawn(self, *args, env=None, script=None):
-        proc = subprocess.Popen([sys.executable, script or SCRIPT, *args], env=env or self.env, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, script or SCRIPT, *args], env=env or self.env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
@@ -572,6 +573,52 @@ class DemotionTest(QueueCase):
         self.assertIsNone(big.poll())
 
 
+class DemotionInABiggerPoolTest(DemotionTest):
+    """The same in a pool of three, where a run of weight 2 never holds every slot: what counts is that somebody waits for
+    a slot. The tests of `DemotionTest` run here too, next to a job of weight 1 that fills the pool."""
+    slots = '3'
+
+    def setUp(self):
+        super().setUp()
+        self.third = None
+
+    def starter(self, name, weight=1, extra=(), sleep=30, script=None):
+        started = super().starter(name, weight, extra, sleep, script)
+        if name == 'F':
+            self.fill()
+        return started
+
+    def spawn(self, *args, **kwargs):
+        proc = super().spawn(*args, **kwargs)
+        if args[0] == 'hold':
+            self.fill()
+        return proc
+
+    def hj(self, *args, **kwargs):
+        out = super().hj(*args, **kwargs)
+        if '--detach' in args:
+            self.fill()
+        return out
+
+    def fill(self):
+        """Once the job of weight 2 has its two slots, somebody else takes the third."""
+        if self.third is None:
+            self.third = ()
+            self.wait_held(1)
+            self.third = self.holder('third')
+            self.wait_held(2)
+
+    def test_who_waits_for_something_else_gets_no_slot(self):
+        big, big_marker = self.starter('F', weight=2)
+        self.release(self.third[1])
+        self.third[0].wait(timeout=20)
+        self.env['HEAVY_JOB_MIN_AVAIL_GIB'] = '100000'
+        waiter, marker = self.starter('W')                # a slot is free: it waits for memory
+        self.wait_until(lambda: (self.entry_of(waiter) or {}).get('reason') == 'memory', what='W waiting for memory')
+        time.sleep(1.8)
+        self.assertEqual(self.slot_json(0)['weight'], 2)
+        self.assertIsNone(self.started_at(marker))
+
 
 class KeepTurnTest(QueueCase):
     """Design D5: a job that leaves the queue unadmitted leaves a tombstone of its key; a re-request of the same job
@@ -584,8 +631,8 @@ class KeepTurnTest(QueueCase):
         marker = os.path.join(self.tmp, f'started-{name}')
         code = f'import time; open({marker!r}, "w").write(repr(time.time()))'
         args = ['run', '--label', label or name, *extra, '--', sys.executable, '-c', code]
-        proc = subprocess.Popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd or self.tmp,
-                                start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *args], env=self.env, cwd=cwd or self.tmp,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         self.wait_registered(proc)
         return proc, marker
@@ -672,9 +719,9 @@ class KeepTurnTest(QueueCase):
         self.job('B')
         self.cancel(first)
         code = f'import time; open({os.path.join(self.tmp, "started-A")!r}, "w").write(repr(time.time()))'
-        takers = [subprocess.Popen([sys.executable, SCRIPT, 'run', '--label', 'A', '--', sys.executable, '-c', code],
-                                   env=self.env, cwd=self.tmp, start_new_session=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        takers = [tied_popen([sys.executable, SCRIPT, 'run', '--label', 'A', '--', sys.executable, '-c', code],
+                             env=self.env, cwd=self.tmp, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True) for _ in range(2)]
         self.procs.extend(takers)
         for taker in takers:
             self.wait_registered(taker)

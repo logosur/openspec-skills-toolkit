@@ -985,6 +985,24 @@ def waive(args, root: Path) -> tuple[bool, str]:
 
 # ------------------------------------------------------------------------------------------------------------- main
 
+def tests_ran(test_ids: list[str], record: Path) -> bool:
+    """The same verdict as `run_tests`, without running them again: `record` says how each test of the suite ended in a run
+    of this same code (`scripts/cloud/suite_shards.py run --record`). One that is not there did not run: it is red."""
+    try:
+        ended = json.loads(record.read_text(encoding='utf-8'))['tests']
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f'behavior-check: {record} is not a record of a run: {exc}', file=sys.stderr)
+        return False
+    bad = [(t, ended.get(unittest_name(t), 'not run')) for t in test_ids]
+    bad = [(t, how) for t, how in bad if how != 'passed']
+    for test_id, how in bad:
+        print(f'FAIL: {test_id}: {how} (a contract test must run and pass)')
+    print(f'behavior-check: {len(test_ids) - len(bad)} of {len(test_ids)} contract tests passed in the recorded run')
+    if bad:
+        print(f'FAILED (failures={len(bad)})')
+    return not bad
+
+
 def main(argv=None, root: Path | None = None, presence=None) -> int:
     ap = argparse.ArgumentParser(prog='behavior_check', description=__doc__.split('\n\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -994,6 +1012,7 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
     p = sub.add_parser('run')
     p.add_argument('--base')
     p.add_argument('--all', action='store_true')
+    p.add_argument('--ran', metavar='FILE', help='take how the tests ended from the record of a run instead of running them')
     p.add_argument('contracts', nargs='*')
     p = sub.add_parser('list')
     p.add_argument('contracts', nargs='*')
@@ -1064,7 +1083,7 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
         print(f'behavior-check: run contracts={",".join(names) or "-"} tests={len(tests)}')
         if not tests:
             return 0
-        return 0 if run_tests(tests, root) else 1
+        return 0 if (tests_ran(tests, Path(args.ran)) if args.ran else run_tests(tests, root)) else 1
     if args.cmd == 'waive':
         if args.skip and not args.suite_test:
             print('--skip goes with --suite-test')

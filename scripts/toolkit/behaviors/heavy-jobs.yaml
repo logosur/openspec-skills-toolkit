@@ -173,6 +173,20 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::PartialEntryTest::test_the_limit_with_quiet_jobs
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::MayEnterPartlyTest::test_only_a_reserved_job_of_the_cpu_pool_that_needs_two_or_more
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulatorMechanicsTest::test_a_reserved_head_enters_with_the_slot_there_is
+- id: HJ-WAITER-RELOADS
+  statement: A job that waits loads the program again, in the same process and with its ticket, its job id, its environment and its
+    clocks, when another program or configuration is installed; one that does not load or cannot go on is not taken.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_waiter_goes_on_with_the_new_version_and_keeps_its_place
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_detached_job_keeps_its_environment_and_its_id
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_version_that_cannot_go_on_is_not_taken
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_new_configuration_counts_for_who_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_its_clocks_go_on
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_detached_waiter_outlives_the_job_that_asked_for_it
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_stop_while_it_loads_is_heard
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_what_let_it_in_is_not_asked_again
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_version_that_changes_while_it_is_tried_is_not_taken
 - id: HJ-FULL-POOL-DEMOTED
   statement: A run that holds every slot of its group while someone waits gives back all but one and keeps running, once;
     a hold is never demoted.
@@ -184,6 +198,16 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_a_hold_is_never_demoted_and_status_says_no_demote
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_status_does_not_list_the_demoted_job_on_a_released_slot
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_demotion_happens_once_and_is_in_the_ledger
+- id: HJ-LONG-JOB-GIVES-BACK
+  statement: A run that has held two or more slots for long gives back all but one when someone waits for a slot, in a group of
+    any size; who waits for anything else, such as memory, gets none.
+  since: e97eaa5a 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionInABiggerPoolTest::test_a_full_pool_run_gives_back_all_but_one_slot_while_someone_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionInABiggerPoolTest::test_a_hold_is_never_demoted_and_status_says_no_demote
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionInABiggerPoolTest::test_who_waits_for_something_else_gets_no_slot
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::PartialEntryTest::test_a_long_job_gives_a_slot_to_who_enters_with_it
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::PartialEntryTest::test_it_keeps_it_when_who_waits_lacks_anything_else
 - id: HJ-KEEP-TURN
   statement: A job that left the queue unadmitted and is requested again within the window gets its arrival back, once per
     tombstone and never ahead of a developer-priority ticket; another repository is another job.
@@ -445,6 +469,13 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_measured_rule_says_its_value_and_its_limit
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_first_one_that_needs_more_room_than_there_is
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::ClosedPlaceTest::test_an_empty_slot_that_nobody_can_take_is_not_called_free
+- id: HJ-VITALS-DISK
+  statement: A running job that would be called stalled is not when its processes write to disk; what cannot be told is unknown.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_vitals.py::TreeVitalsTest::test_a_job_that_writes_to_disk_is_not_stalled
+  - scripts/toolkit/tests/pieces/test_heavy_job_vitals.py::TreeVitalsTest::test_writes_that_cannot_be_told_are_not_called_stalled
+  - scripts/toolkit/tests/pieces/test_heavy_job_vitals.py::TreeVitalsTest::test_a_hung_job_that_wrote_once_is_stalled_however_far_apart_the_looks
 - id: HJ-VITALS-CONTAINER
   statement: A running job with a live container client in its tree is never called stalled; `vitals.container` says why its
     verdict is unknown.

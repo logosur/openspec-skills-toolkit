@@ -82,4 +82,24 @@ Second pass, on LR19 to LR22:
 | G-27 | Slots above the count would be invisible to `status` and to the guards | D14: real slots for every reader |
 | G-28 | A container job looks quiet because its work hangs from another process | LR21, «A job in a container» |
 
+Third pass, on LR26, found when the change was installed on a machine with a queue:
+
+| ID | Gap | Resolved in |
+|----|-----|-------------|
+| G-29 | A job that waits does not know of the version installed meanwhile | LR26 |
+| G-30 | The environment of a detached job is taken off the disk when it starts: a second start would find none | LR26, «A detached job» |
+| G-31 | The installer replaces the files one by one, and a rollback may bring a program that knows nothing of this | LR26, «A version that cannot go on» |
+| G-32 | `exec` shows the environment of a detached job in `/proc`, with the mark of the job that asked for it: the end of that one stops it | LR26, «The job that asked for a detached one ends» |
+| G-33 | A signal between the start of the new program and its handlers ends the job without a record | LR26, «A stop while it loads» |
+| G-34 | The program that is loaded is not the one that was tried, or does not take an option of the job | LR26, «A version that changes while it is tried» |
+| G-35 | With a third slot no job fills the pool, so nobody gives a slot back any more | LR27 |
+| G-36 | A slot given back to somebody who waits for memory only hides the real weight of the job | LR27, «Who waits lacks memory» |
+| G-37 | A job that saves files and says nothing reads as `stalled`, and somebody may stop it | LR29 |
+| G-38 | The guard of the suite compares numbers: a lost test and one more cancel out | D20 |
+| G-39 | With no slot free, who waits for memory says only that it needs a slot, and the long job gives one back for nothing | LR27, «Who waits lacks memory» |
+| G-40 | The slots of a quiet job do not count: giving them back makes no room | LR27, «Slots that make no room» |
+| G-41 | A job that wrote once and hung is never `stalled` for who looks every quarter of an hour | LR29, «Nothing at all» |
+| G-42 | A file of tests that leaves half way with exit code 0 reads as `ok` in its line; one that hangs does not say in which test | D20; the guard was already red |
+| G-43 | A step of the example depends on a process of a test that runs next to it | the example starts its own |
+
 Gaps pending (mejora + apply): 0

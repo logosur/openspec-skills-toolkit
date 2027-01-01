@@ -12,10 +12,15 @@
 # green GitHub Actions run, the number to compare with). The steps are the ones the retired
 # .github/workflows/validate-toolkit.yml ran, in the same order.
 #
-# The `discover` step is the long one (4987 tests, 2616 s in series), so it runs in parallel: scripts/cloud/suite_shards.py
-# splits the test files into one shard per core, runs each in its own process with its own HOME and TMPDIR, prints their
-# output one after another and fails when the shards ran another number of tests than `discover` finds.
-#   FULL_SUITE_SHARDS=N          number of shards (default: `nproc`); 1 runs `unittest discover` in series, as before
+# The `discover` step is the long one (7545 tests, over an hour in series), so it runs in parallel:
+# scripts/cloud/suite_shards.py runs each test file in its own process with its own HOME and TMPDIR, several at a time and
+# the longest first, prints their output one after another and fails when they ran another number of tests than `discover`
+# finds. The from-zero try-out, which needs nothing of it, runs next to it. The contract tests are part of `discover`, so
+# the contracts step reads how they ended there instead of running them again: one that was skipped or is missing is red.
+#   FULL_SUITE_WORKERS=N         test files that run at a time (default: three for every two cores, because the tests wait
+#                                for something half of their time: one per core used 48 % of the processor)
+#   FULL_SUITE_SHARDS=N          split the files beforehand into N shards, all at once; 1 runs `unittest discover` in series
+#                                and the contract tests on their own
 #   FULL_SUITE_SHARD_TIMEOUT_S=S seconds a shard may run before it is killed and reported as failed (default 2100)
 #   FULL_SUITE_SHARED_HOME=1     shards keep the real HOME and TMPDIR instead of their own
 # After the steps it prints how many seconds each took. Sourcing this file only defines the functions; nothing runs.
@@ -54,19 +59,57 @@ run_step() {
   return 0
 }
 
-# discover_step: the `discover` step, in shards of one process each, or in series when FULL_SUITE_SHARDS is 1.
+# start_aside <label> <command...>: run it next to the steps that follow; finish_aside waits for it and reports it as a step.
+start_aside() {
+  aside_label=$1; shift
+  aside_dir=$(mktemp -d)
+  echo "=== $aside_label: started next to the steps that follow"
+  (
+    started=$SECONDS
+    "$@" >"$aside_dir/log" 2>&1
+    echo "$? $((SECONDS - started))" >"$aside_dir/end"
+  ) &
+  aside_pid=$!
+}
+
+replay_aside() { cat "$aside_dir/log"; return "$aside_code"; }
+
+finish_aside() {
+  local took=0
+  wait "$aside_pid"
+  aside_code=1   # cut before it could say how it ended
+  [ -s "$aside_dir/end" ] && read -r aside_code took <"$aside_dir/end"
+  run_step "$aside_label" replay_aside
+  step_seconds[${#step_seconds[@]}-1]="$aside_label: ${took}s, next to the others"
+  rm -rf "$aside_dir"
+}
+
+# discover_step: the `discover` step, one process per test file, or in series when FULL_SUITE_SHARDS is 1. In parallel it
+# leaves how every test ended in $ended_record.
+ended_record=""
 discover_step() {
-  local label="toolkit tests (discover)" shards=${FULL_SUITE_SHARDS:-}
-  [ -n "$shards" ] || shards=$(nproc 2>/dev/null || echo 1)
-  case $shards in ''|*[!0-9]*|0) shards=1 ;; esac
-  if [ "$shards" -le 1 ]; then
+  local label="toolkit tests (discover)" shards=${FULL_SUITE_SHARDS:-0} workers=${FULL_SUITE_WORKERS:-}
+  [ -n "$workers" ] || workers=$(( ($(nproc 2>/dev/null || echo 1) * 3 + 1) / 2 ))
+  case $shards in *[!0-9]*) shards=1 ;; esac
+  case $workers in *[!0-9]*|0) workers=1 ;; esac
+  if [ "$shards" -eq 1 ]; then
     run_step "$label" python3 -m unittest discover -s scripts/toolkit/tests -t .
   else
     local extra=()
+    [ "$shards" -eq 0 ] && extra+=(--workers "$workers")
     [ "${FULL_SUITE_SHARED_HOME:-}" = "1" ] && extra+=(--shared-home)
+    ended_record=$(mktemp)
     run_step "$label" python3 scripts/cloud/suite_shards.py run --shards "$shards" \
-      --timeout "${FULL_SUITE_SHARD_TIMEOUT_S:-2100}" ${extra[@]+"${extra[@]}"}
+      --timeout "${FULL_SUITE_SHARD_TIMEOUT_S:-2100}" ${extra[@]+"${extra[@]}"} --record "$ended_record"
   fi
+}
+
+# contracts_step: every contract test ran and passed: read from the discover step, or run here when that one ran in series.
+contracts_step() {
+  local ran=()
+  [ -n "$ended_record" ] && ran=(--ran "$ended_record")
+  run_step "behaviour contracts run" python3 -m scripts.toolkit.behavior_check run --all ${ran[@]+"${ran[@]}"}
+  [ -z "$ended_record" ] || rm -f "$ended_record"
 }
 
 summary() {
@@ -89,9 +132,10 @@ main() {
   run_step "privacy check tests" python3 -m unittest scripts/test_privacy_check.py
   run_step "privacy check" python3 scripts/privacy-check.py
   run_step "behaviour contracts check" python3 -m scripts.toolkit.behavior_check check --base origin/main --cloud
-  run_step "behaviour contracts run" python3 -m scripts.toolkit.behavior_check run --all
+  start_aside "try from zero" bash examples/override-full/try.sh
   discover_step
-  run_step "try from zero" bash examples/override-full/try.sh
+  contracts_step
+  finish_aside
   summary
 }
 

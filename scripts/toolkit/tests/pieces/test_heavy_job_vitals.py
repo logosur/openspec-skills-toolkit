@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 SANDBOX = tempfile.mkdtemp(prefix='heavy-job-vitals-home-')
@@ -68,9 +69,13 @@ class VitalsCase(unittest.TestCase):
         with open(os.path.join(base, 'status'), 'w') as handle:
             handle.write(f'Name:\tjob\nVmRSS:\t{rss_kib} kB\n')
 
-    def store_sample(self, pid, started, ago, ticks):
+    def store_sample(self, pid, started, ago, ticks, **more):
         with open(os.path.join(self.state, HJ.VITALS_FILE), 'w') as handle:
-            json.dump({f'{pid}:{started}': {'ts': self.now - ago, 'ticks': ticks}}, handle)
+            json.dump({f'{pid}:{started}': {'ts': self.now - ago, 'ticks': ticks, **more}}, handle)
+
+    def written(self, pid, kib):
+        with open(os.path.join(self.proc, str(pid), 'io'), 'w') as handle:
+            handle.write(f'rchar: 1\nwchar: 999999999\nread_bytes: 5\nwrite_bytes: {kib * 1024}\ncancelled_write_bytes: 0\n')
 
     def stored(self, pid, started):
         with open(os.path.join(self.state, HJ.VITALS_FILE)) as handle:
@@ -168,6 +173,70 @@ class TreeVitalsTest(VitalsCase):
         self.log(30)                                                 # its output says more than the tree
         self.assertEqual(self.read(info)['verdict'], 'progressing')
 
+    def quiet_job(self, **sample):
+        """A job without CPU and without output for twenty minutes, looked at two minutes ago."""
+        info = self.holder(running_s=1800, detached=True)
+        self.process(100, 1, ticks=500)
+        self.process(101, 100, ticks=1500)
+        self.log(1200)
+        self.store_sample(100, info['started_ts'], 120, 2000, **sample)
+        return info
+
+    def test_a_job_that_writes_to_disk_is_not_stalled(self):
+        for kib, verdict in ((9000, 'progressing'), (4010, 'unknown'), (4000, 'stalled')):
+            info = self.quiet_job(written=4000)
+            self.written(100, 0)
+            self.written(101, kib)
+            vitals = self.read(info)
+            self.assertEqual((vitals['verdict'], vitals['written_kib']), (verdict, kib - 4000))
+            self.assertEqual('escrito en disco' in HJ.vitals_text(vitals), kib != 4000)
+        with open(os.path.join(self.state, HJ.VITALS_FILE)) as handle:
+            self.assertEqual([sample['written'] for sample in json.load(handle).values()], [4000])
+
+    def test_writes_that_cannot_be_told_are_not_called_stalled(self):
+        info = self.quiet_job()                                       # a sample of the version before: no figure to compare
+        self.written(101, 9000)
+        self.assertEqual(self.read(info)['verdict'], 'unknown')
+        info = self.quiet_job(written=4000)                            # a child that took its figure with it
+        self.written(101, 100)
+        vitals = self.read(info)
+        self.assertEqual((vitals['verdict'], vitals['written_kib']), ('unknown', 0))
+        info = self.quiet_job(written=4000)
+        with mock.patch.object(HJ, 'tree_written', return_value=False):
+            vitals = self.read(info)
+        self.assertEqual((vitals['verdict'], vitals['written_kib']), ('unknown', None))
+        os.remove(os.path.join(self.state, HJ.VITALS_FILE))             # one second is too short for who saves now and then
+        self.written(101, 9000)
+        self.assertEqual(self.read(info)['verdict'], 'unknown')
+
+    def test_a_hung_job_that_wrote_once_is_stalled_however_far_apart_the_looks(self):
+        """What it wrote is a running total: the last figure is good for the next look, also when its processor sample is old."""
+        path = os.path.join(self.state, HJ.VITALS_FILE)
+        for kib, verdict in ((9000, 'stalled'), (20000, 'unknown')):      # it wrote, but nobody knows when
+            info = self.quiet_job(written=9000)
+            self.written(101, kib)
+            with open(path) as handle:
+                stored = json.load(handle)
+            for sample in stored.values():
+                sample['ts'] -= 11 * 60
+            with open(path, 'w') as handle:
+                json.dump(stored, handle)
+            self.assertEqual(self.read(info)['verdict'], verdict)
+
+    def test_the_disk_of_this_process_is_read(self):
+        path = os.path.join(self.tmp, 'file')
+        before = HJ.tree_written('/proc', [os.getpid()])
+        if before is None:
+            self.skipTest('this kernel does not count what a process writes')
+        with open(path, 'wb') as handle:
+            handle.write(os.urandom(3 << 20))
+            handle.flush()
+            os.fsync(handle.fileno())
+        after = HJ.tree_written('/proc', [os.getpid()])
+        if os.stat(path).st_blocks and after == before:
+            self.skipTest('the temporary folder is not on a disk')
+        self.assertGreaterEqual(after - before, 3072)
+
     def test_unreadable_tree(self):
         info = self.holder(pid=4242)
         vitals = self.read(info)
@@ -211,8 +280,8 @@ class StatusTest(VitalsCase):
     def test_status_of_a_real_held_slot_carries_the_vitals(self):
         env = dict(os.environ, HEAVY_JOB_SLOTS='1', HEAVY_JOB_LIGHT_SLOTS='0', HEAVY_JOB_POLL='0.2',
                    HEAVY_JOB_MIN_AVAIL_GIB='0', HEAVY_JOB_SETTLE='0')
-        proc = subprocess.Popen([sys.executable, SCRIPT, 'hold', '--label', 'emu', '--', 'sleep', '30'], env=env,
-                                start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, 'hold', '--label', 'emu', '--', 'sleep', '30'], env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         def stop():
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
