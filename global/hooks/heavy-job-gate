@@ -337,8 +337,9 @@ def main():
     append('decisions.log', '%s session=%s cwd=%s kind=%s why=%s cmd=%s' % (
         now_iso(), payload.get('session_id') or '-', payload.get('cwd') or '-', kind, why, command[:200]))
     if light:
-        shared = ('Instalar dependencias no compila apps ni corre tests: usa los %s huecos del resto, que no esperan '
-                  'a la cola de compilar y tests. ' % light)
+        what = 'El análisis estático' if kind == getattr(classifier, 'STATIC', None) else 'Instalar dependencias'
+        shared = ('%s no compila apps ni corre tests: usa los %s huecos del resto, que no esperan '
+                  'a la cola de compilar y tests. ' % (what, light))
     elif slots:
         shared = ('En este equipo compilar apps y correr tests de todos los proyectos comparten %s huecos. ' % slots)
     else:
