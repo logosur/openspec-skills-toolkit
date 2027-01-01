@@ -151,8 +151,8 @@ que el equipo se queda sin memoria.
     la cola de la nube.
   - Un rojo de aquí se mira como cualquier otro, pero no se reutiliza: la siguiente petición va a la nube. Lo que exige un
     resultado de la nube (compilar una app, publicar) lo pide con `request --cloud`.
-  - Una petición que lleva `outdated_after_min` (30) en cola, sin nadie que la espere y con la rama ya en otro commit, caduca
-    (`EXPIRED … reason=outdated`): no se corre en local, se pide la del commit de ahora.
+  - Una petición que lleva `outdated_after_min` (30) en cola, sin nadie que la espere y con un commit que ya no es el de
+    ninguna rama, caduca (`EXPIRED … reason=outdated`): no se corre en local, se pide la del commit de ahora.
   - Una suite del proyecto sin `here` que podría correr aquí es trabajo pendiente de su receta: `cloud-tests check` las lista.
     Lo decide cada máquina con la clave `here` de la pieza `cloud-tests` (`auto`: solo donde caben dos trabajos a la vez).
 - **Solo los tests afectados (2026-12-11, «solo hay que correr las que estén afectadas por el cambio, no todas»):**
@@ -163,9 +163,9 @@ que el equipo se queda sin memoria.
   motivo escrito: `--suite full --why "<motivo>"`; sin él se redirige a los afectados (`REDIRECTED`). En local,
   `heavy-job` la rechaza con 79 sobre un cambio acotado salvo `CLOUD_TESTS_FULL_WHY='<motivo>' heavy-job run …`, y un
   79 no se reintenta igual: se piden los afectados o se escribe el motivo. Se vuelve a `heavy-job` si contesta `LOCAL`,
-  `LAUNCH_FAILED`, `EXPIRED` o `MISMATCH`, y el resultado local se anota con `record-local`. `QUEUED` es esperar turno
-  (ya se ha mirado si cabía aquí), y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local. Mientras la misma suite corre o
-  espera turno en `cloud-tests` para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un
+  `LAUNCH_FAILED`, `EXPIRED` (menos `outdated`) o `MISMATCH`, y el resultado local se anota con `record-local`. `QUEUED` es
+  esperar turno (ya se ha mirado si cabía aquí), y `PREFLIGHT_FAILED` (6) se arregla y se vuelve a pedir, nunca en local.
+  Mientras la misma suite corre o espera turno en `cloud-tests` para el mismo código, o si ya pasó en verde, `heavy-job` no la lanza (sale con 76): un
   76 no se reintenta, se espera ese run.
 - **Un run en verde de la nube es la evidencia:** para el mismo commit se cita (`cloud-tests result <run>`, y por test
   `result <run> --tests --grep <patrón>`) en lugar de repetir la suite en local. Ningún encargo prohíbe `cloud-tests` a

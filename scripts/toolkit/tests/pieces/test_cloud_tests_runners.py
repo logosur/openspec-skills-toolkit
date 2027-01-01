@@ -141,6 +141,25 @@ class RunnersTest(CloudBase):
         self.assertEqual((self.launches(), self.sessions()), (3, [self.entry(rid)['session']]))
         self.assertEqual(len(self.read_ledger()['retired']), 2)
 
+    def test_a_silent_runner_does_not_make_the_next_ones_wait(self):
+        """Without an answer in time it is the network: one is asked, not all of them with the ledger locked."""
+        first, second = self.ask(), self.ask('plain')
+        self.finish(first)
+        self.finish(second)
+        self.poll()
+        mod = self.module()
+        proj, now, asked = mod.Project(self.proj), time.time(), []
+        for limit, calls in ((0, 1), (60, 2)):
+            with self.subTest(limit=limit), unittest.mock.patch.multiple(
+                    mod, FOLLOWUP_TIMEOUT_S=limit, launch_runner=lambda *_: (None, 'no network'),
+                    send_followup=lambda _proj, session, _line: (asked.append(session), (False, ''))[1]):
+                data = self.read_ledger()
+                data['runs'] = {'Q': dict(data['runs'][first], state='queued', created=now)}
+                asked.clear()
+                mod.dispatch(proj, data, now)
+                self.assertEqual(len(asked), calls)
+                self.assertEqual(sum(bool(r.get('dead')) for r in mod.runners(data)), calls)
+
     def test_the_most_is_a_setting_of_the_machine(self):
         del self.env['CLOUD_TESTS_RUNNERS_MAX']
         for written, most in ((2, 2), (1, 1), (0, 1), ('many', 3), (None, 3)):
@@ -262,6 +281,67 @@ class OutdatedTest(CloudBase):
         self.change_run(rid, here_returned='its job here died before the end')
         self.assertEqual(self.its_turn(rid)[0]['state'], 'expired')
 
+    def test_the_same_code_asked_again_with_another_commit(self):
+        long_ago = time.time() - 31 * 60
+        self.first = self.ask('plain')
+        rid = self.ask(word='QUEUED')
+        self.change_run(rid, created=long_ago, queued_at=long_ago)
+        self.git('commit', '-q', '--amend', '-m', 'other words', cwd=self.proj)
+        self.git('push', '-qf', 'origin', 'main', cwd=self.proj)
+        self.assertEqual(self.ask(word='WAIT'), rid)
+        e, _ = self.its_turn(rid)
+        self.assertEqual((e['state'], e['sha']), ('sent', self.head()))
+        self.assertEqual([r['sha'] for r in self.requests() if r['run'] == rid], [self.head()])
+
+    def test_its_commit_is_now_in_another_branch(self):
+        self.git('checkout', '-qb', 'work', cwd=self.proj)
+        self.new_commit('w', push=False)
+        self.git('push', '-q', 'origin', 'work', cwd=self.proj)
+        self.first = self.ask('plain')
+        rid = self.ask(word='QUEUED')
+        self.change_run(rid, redispatched=1)
+        self.git('push', '-q', 'origin', 'work:main', ':work', cwd=self.proj)
+        self.assertEqual(self.its_turn(rid)[0]['state'], 'sent')
+
+    def test_somebody_waits_for_the_one_it_replaced(self):
+        mod = self.module()
+        self.first = self.ask('plain')
+        old = self.ask(word='QUEUED')
+        self.new_commit('b')
+        rid = self.ask(word='QUEUED')
+        self.assertEqual(self.entry(old)['superseded_by'], rid)
+        self.new_commit('c')
+        self.change_run(rid, redispatched=1)
+        with mod.wait_mark(old, fcntl.LOCK_SH):
+            self.assertEqual(self.its_turn(rid)[0]['state'], 'sent')
+
+    def test_somebody_waited_for_it_a_moment_ago(self):
+        rid = self.waiting(redispatched=1)
+        self.assertEqual(self.cli('wait', rid, '--timeout', '0', cwd=self.proj).returncode, 75)
+        mod = self.module()
+        data, now = self.read_ledger(), time.time()
+        self.assertTrue(mod.wanted(data, rid, now))
+        self.assertFalse(mod.wanted(data, rid, now + mod.WAIT_GRACE_S))
+        self.assertEqual(self.its_turn(rid)[0]['state'], 'sent')
+
+    def test_it_comes_back_and_the_newer_one_had_expired(self):
+        cut = self.ask()
+        self.new_commit()
+        newer = self.ask(word='QUEUED')
+        self.change_run(newer, state='expired', expired_reason='launch_failed', finished=time.time())
+        self.change_run(cut, limit_cuts=1, deadline=time.time() - 1, waited_at=time.time())
+        self.poll()
+        self.assertEqual(self.entry(cut)['state'], 'sent')
+
+    def test_it_allows_no_local_run_of_the_full_suite(self):
+        rid = self.waiting(redispatched=1)
+        mod = self.module()
+        common, tree = mod.Project(self.proj).common, self.entry(rid)['tree']
+        self.assertEqual(self.its_turn(rid)[0]['expired_reason'], 'outdated')
+        self.assertFalse(mod.expired_full_run(common, tree, 'unit'))
+        self.change_run(rid, expired_reason='launch_failed')
+        self.assertTrue(mod.expired_full_run(common, tree, 'unit'))
+
     def test_somebody_waits_for_it(self):
         rid = self.waiting(redispatched=1)
         wait = subprocess.Popen([sys.executable, SCRIPT, 'wait', rid, '--timeout', '60', '--interval', '60'], env=self.env,
@@ -302,6 +382,8 @@ class OutdatedTest(CloudBase):
         self.assertEqual(left(None), 'queued')
         self.git('remote', 'set-url', 'origin', os.path.join(self.tmp, 'nowhere.git'), cwd=self.proj)
         self.assertIsNone(mod.remote_heads(proj))
+        with unittest.mock.patch.object(mod, 'run', side_effect=subprocess.TimeoutExpired('git', 30)):
+            self.assertIsNone(mod.remote_heads(proj), 'a remote that hangs')
 
     def test_one_that_is_being_tried_here_is_left_alone(self):
         rid = self.waiting(redispatched=1, trying_here_until=time.time() + 60)

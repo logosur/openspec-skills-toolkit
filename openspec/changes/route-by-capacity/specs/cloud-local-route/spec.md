@@ -79,7 +79,11 @@ pass. One run per pass. A pass without room SHALL NOT create a job.
 The result SHALL be recorded only if the command ended by itself and the tree of the checkout before and after it is the
 tree of the run. Anything else SHALL return the run to the cloud queue, once, with its place, a new queue clock and the reason:
 a change of code (the reason names the first paths), a time limit, an exit that says that the suite did not run (75 to 77, 79,
-80, 96 to 98, 126, 127, and 128 or more), also of one step of an affected run.
+80, 96 to 98, 124, 126, 127, and 128 or more), also of one step of an affected run.
+
+#### Scenario: The suite writes a file git ignores
+- **WHEN** the suite exits 0 and leaves an ignored file in the root of the checkout
+- **THEN** its green is recorded
 
 #### Scenario: The code changes meanwhile
 - **GIVEN** a suite running here
@@ -275,10 +279,15 @@ fewer than `runners_max` have a run, a new runner SHALL be launched. Each run SH
 - **THEN** the last used one stays and the other is archived
 
 ### Requirement: LR20 — The queue forgets what nobody needs
-A run that returns from the cloud to the queue SHALL be superseded when a newer request of the same suite, branch and kind exists. A
-run that returned, or that has waited longer than `outdated_after_min` (30), SHALL expire with the reason `outdated`, before it is sent, when its branch
-in the remote is gone or points to other code and no `wait` is waiting for it. Without an answer from the remote, or for a run whose
-waits cannot be known, it SHALL stay.
+A run that returns from the cloud to the queue SHALL be superseded when a newer request of the same suite, branch and kind can still give
+a result. A run that returned, or waited longer than `outdated_after_min` (30), SHALL expire as `outdated` before it is sent when no branch
+of the remote points to its commit and no `wait` waits for it, for one it replaced, or did in the last 10 minutes. Without an answer
+from the remote, or when its waits cannot be known, it SHALL stay.
+
+#### Scenario: The same code with another commit
+- **GIVEN** a run queued for 31 minutes, and its branch amended to a commit with the same files
+- **WHEN** the suite is asked for again, and then its turn comes
+- **THEN** the request waits for that run, and the run is sent with the new commit
 
 #### Scenario: Cut by the limit, with newer code already asked for
 - **GIVEN** a run cut by the limit of the account, and a later request of its suite and branch

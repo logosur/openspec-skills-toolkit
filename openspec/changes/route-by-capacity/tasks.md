@@ -41,8 +41,9 @@
 ## 7. Proof and delivery
 - [x] 7.1 End to end with the real scripts: `heavy-job`, pump and `wait` over a throwaway repository
 - [x] 7.2 Independent review of the code: no blockers, 8 important and 9 minor findings
-- [ ] 7.2b The 17 findings corrected, each reproducible one with its test
-- [ ] 7.2c Independent review of sections 8 and 9
+- [x] 7.2b The 17 findings corrected, each reproducible one with its test
+- [x] 7.2c Independent review of section 8 (one blocker, three important, ten minor findings), corrected with their tests
+- [ ] 7.2d Independent review of section 9, and its findings corrected
 - [ ] 7.3 Full suite in the cloud
 - [ ] 7.4 Integration and installation, with the private copies of the machine (whoever integrates)
 - [ ] 7.5 `affected.here` in this repository's recipe and one real request on the machine; then the `here` line offered to the

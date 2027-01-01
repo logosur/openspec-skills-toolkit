@@ -27,8 +27,8 @@ How it works (all from Bash, so it also works in a supervisor's automated tick, 
     runs/<run>.tests.tsv; no environment has to survive between the runner's own tool calls.
   * A newer request for the same suite and branch supersedes the older runs still queued (SUPERSEDED); `wait` follows
     the chain to the successor. Runs already sent cannot be cancelled, but one that comes back to the queue gives way to
-    a newer request too. A run that came back, or has waited `outdated_after_min`, is not sent when its branch is gone or
-    has other code and no `wait` waits for it: it expires (`outdated`). Without an answer from the remote it stays.
+    a newer request too. A run that came back, or has waited `outdated_after_min`, is not sent when no branch has its
+    commit any more and no `wait` waits for it: it expires (`outdated`). Without an answer from the remote it stays.
   * `pump` (hidden, spawned detached by request while runs are queued or sent) keeps polling so the queue moves with
     nobody waiting; one per project (flock), it stops when nothing is queued or sent. A pump is a plain process: a
     reboot, a closed session or a failed restart kills it and nothing else calls poll (2026-12-03: a project sat 22 h
@@ -72,8 +72,8 @@ waits in the cloud queue as always, and every pass of the pump (a minute) looks 
   {"suites": {"unit": {"command": "<in the cloud>", "local_commands": ["make test"], "here": "make test"}},
    "affected": {..., "here": true}}
   * `here` is one of the commands the recipe already declares for the suite, or {"command", "timeout_min", "need_memory" (% of the
-    RAM)}. `affected.here` runs the selected steps, without `setup`. Without `here` nothing changes. A command that builds an
-    app, calls Gradle, starts an emulator or renders video never runs here.
+    RAM)}. `affected.here` runs the selected steps, without `setup`; what a step leaves in the background ends with it. Without
+    `here` nothing changes. A command that builds an app, calls Gradle, starts an emulator or renders video never runs here.
   * It is the same run: `wait`, `poll`, `result` and the dedup work as for any other, its result says `source=local` and
     `where: here`, and `result` names its log. It runs in the checkout of who asked, which must have exactly the requested code
     before the first command and after the last, with no tracked file written in between; otherwise there is no result and the
@@ -146,7 +146,8 @@ Commands (run inside the project's checkout or a worktree of it, or pass --repo)
                                 (exit 3 when the run published none)
   record-local --suite S --exit N --summary TEXT [--ref BR]   a local fallback run, so others reuse it
   status                        runners and runs, and what each place did in the last 7 days with its median minutes
-  runner [--forget]             show or drop the project's runners
+  runner [--forget]             show or drop the project's runners (one with a run goes on working, and no longer counts
+                                for `runners_max`)
   build TARGET [--ref R]        app build in the cloud: BUILD_RUN <id> (exit 0); LOCAL (3), NOT_PUSHED (4), LAUNCH_FAILED /
                                 BUILD_EXPIRED (5), BUILD_USAGE or BUILD_RECIPE_INVALID (2), BUILD_NO_ROUTE (7)
   build-wait ID [--timeout-min N]
@@ -182,8 +183,8 @@ the default, a broken file never raises):
                    however late it is found; a second missed deadline still expires it). Anything else keeps 3.
   runners_max      how many suites of a project the cloud runs at once, each on its own runner: 1 or more (default 3). A new
                    runner starts only when the others are busy.
-  outdated_after_min  minutes in the queue after which a run that nobody waits for, and whose branch has other code, is not
-                   sent any more (default 30).
+  outdated_after_min  minutes in the queue after which a run that nobody waits for, and whose commit no branch has any
+                   more, is not sent (default 30).
   here             whether this machine runs the suites that declare `here`: `auto` (default: yes where `heavy-job` gives this
                    machine more than one slot by its threads and memory), `when-queued` (yes) or `off`.
 
@@ -206,6 +207,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import sys
@@ -268,6 +270,9 @@ def _number(key, default, least, name):
 
 RUNNERS_MAX = _number('runners_max', 3, 1, 'CLOUD_TESTS_RUNNERS_MAX')   # runs of one project in the cloud at the same time
 OUTDATED_AFTER_S = _number('outdated_after_min', 30, 0, 'CLOUD_TESTS_OUTDATED_AFTER_MIN') * 60
+WAIT_GRACE_S = 600       # a run somebody waited for this little ago is still wanted
+REMOTE_TIMEOUT_S = 30    # asked with the ledger locked
+FOLLOWUP_TIMEOUT_S = 90
 
 
 def _stale_deadline_s():
@@ -633,7 +638,7 @@ def launch_runner(proj, first_request):
 
 
 def send_followup(proj, session, line):
-    out = via_tty(proj, [claude_bin(), '-p', line, '--cloud', session], timeout=90)
+    out = via_tty(proj, [claude_bin(), '-p', line, '--cloud', session], timeout=FOLLOWUP_TIMEOUT_S)
     return 'Sent to cloud session' in out, out
 
 
@@ -932,25 +937,39 @@ def pending_runs(data):
 
 def remote_heads(proj):
     """{branch: commit} of the remote, or None when it does not answer."""
-    p = run(['git', 'ls-remote', '--heads', 'origin'], cwd=proj.top, check=False)
+    try:
+        p = run(['git', 'ls-remote', '--heads', 'origin'], cwd=proj.top, check=False, timeout=REMOTE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None
     if p.returncode != 0:
         return None
     return {ref.removeprefix('refs/heads/'): sha for sha, ref in (line.split() for line in p.stdout.splitlines())}
 
 
+def wanted(data, rid, now):
+    """True while a `wait` waits for this run or for one it replaced, or did a moment ago (who waits in turns of some minutes
+    comes back), and when that cannot be known: one of them is from an older version."""
+    found, more = set(), {rid}
+    while more:
+        found |= more
+        more = {r for r, e in data['runs'].items() if e.get('superseded_by') in more} - found
+    return any(not data['runs'][r].get('marks_waits') or now - data['runs'][r].get('waited_at', 0) < WAIT_GRACE_S
+               or waited_for(r) for r in found)
+
+
 def drop_outdated(proj, data, now, fresh):
     """Expires, from the head of the queue, the runs nobody needs any more: one that came back from the cloud or has waited
-    for long, whose branch is gone or has other code, and that no `wait` waits for. A run whose waits cannot be known (from
-    an older version) stays, and so does a build: its files may be collected later. Without the remote, all stay."""
+    for long, whose commit no branch has now, and that nobody waits for (`wanted`). A build stays: its files may be collected
+    later. Without the remote, all stay."""
     heads = None
     for rid in queued_ids(data):
         e = data['runs'][rid]
         came_back = e.get('redispatched') or e.get('limit_cuts') or e.get('here_returned')
-        if rid == fresh or not e.get('marks_waits') or e.get('kind') == 'build' \
-                or not (came_back or now - e.get('created', 0) > OUTDATED_AFTER_S):
+        if rid == fresh or e.get('kind') == 'build' or not (came_back or now - e.get('created', 0) > OUTDATED_AFTER_S) \
+                or wanted(data, rid, now):
             return
         heads = remote_heads(proj) if heads is None else heads
-        if heads is None or heads.get(e.get('ref')) == e['sha'] or waited_for(rid):
+        if heads is None or e['sha'] in heads.values():
             return
         e.update(state='expired', expired_reason='outdated', finished=now)
 
@@ -976,10 +995,13 @@ def dispatch(proj, data, now, fresh=None):
     line = request_line(e)
     chosen, launched = None, False
     for r in free:
+        asked = time.monotonic()
         if send_followup(proj, r['session'], line)[0]:
             chosen = r
             break
         r['dead'] = True  # refused: the session is gone
+        if time.monotonic() - asked >= FOLLOWUP_TIMEOUT_S:
+            break   # not a word: the next one would take as long, with the ledger locked
     if not chosen:
         if data.get('launch_backoff_until', 0) > now:
             return None
@@ -2164,7 +2186,8 @@ def leave_here(data, rid, now, reason=''):
 def give_way(data, rid, now):
     """A run back in the queue is superseded when a newer one of its suite, branch and kind was asked for meanwhile."""
     e = data['runs'][rid]
-    newer = [r for r, o in data['runs'].items() if o.get('created', 0) > e.get('created', 0) and o.get('state') != 'superseded'
+    newer = [r for r, o in data['runs'].items() if o.get('created', 0) > e.get('created', 0)
+             and o.get('state') not in ('superseded', 'expired', 'mismatch')
              and all(o.get(k) == e.get(k) for k in ('suite', 'ref', 'kind', 'target'))]
     if newer:
         e.update(state='superseded', superseded_by=max(newer, key=lambda r: data['runs'][r]['created']), finished=now)
@@ -2348,37 +2371,52 @@ def group_alive(pgid):
     return False
 
 
+HERE_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
 def run_step(command, cwd, end):
     """The exit code of one command run in its own process group, or None when its time ran out. Nothing of the group is
-    left when it returns or raises, nor, when it is cut, what its `docker exec` or `ddev exec` started in a container."""
+    left when it returns or raises, nor, when it is cut, what its `docker exec` or `ddev exec` started in a container. A stop
+    that arrives while it cleans up is delivered after."""
     child = subprocess.Popen(['bash', '-c', command], cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL)
     try:
         return child.wait(timeout=max(0.1, end - time.time()))
     except subprocess.TimeoutExpired:
         return None
     finally:
-        inside = []
-        if child.poll() is None:
-            procs = processes()
-            inside = container_execs([p for p in subtree(child.pid, procs) if exec_client(procs[p]['argv'])], procs)[0]
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            for kill, pid in [(os.killpg, child.pid)] + [(os.kill, p) for p in inside]:
-                with contextlib.suppress(OSError):
-                    kill(pid, sig)
-            stop_by = time.time() + STOP_GRACE_S
-            while (left := child.poll() is None or group_alive(child.pid) or any(map(alive, inside))) and time.time() < stop_by:
-                time.sleep(0.1)
-            if not left:
-                break
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, HERE_STOP_SIGNALS)
+        try:
+            end_group(child)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def end_group(child):
+    """Ends whatever is left of the process group of a step and, if the step was cut, what it started in a container."""
+    inside = []
+    if child.poll() is None:
+        procs = processes()
+        inside = container_execs([p for p in subtree(child.pid, procs) if exec_client(procs[p]['argv'])], procs)[0]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for kill, pid in [(os.killpg, child.pid)] + [(os.kill, p) for p in inside]:
+            with contextlib.suppress(OSError):
+                kill(pid, sig)
+        stop_by = time.time() + STOP_GRACE_S
+        while (left := child.poll() is None or group_alive(child.pid) or any(map(alive, inside))) and time.time() < stop_by:
+            time.sleep(0.1)
+        if not left:
+            break
 
 
 def tracked_stamps(cwd):
     """{file: (modified, inode)} of the files git tracks: one written and put back has the same content and another stamp."""
     stamps = {}
-    for name in git(['ls-files', '-z'], cwd).split('\0'):
+    listed = subprocess.run(['git', 'ls-files', '-z'], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+    for name in filter(None, listed.stdout.split(b'\0')):   # bytes: a name may not be UTF-8
         with contextlib.suppress(OSError):
-            st = os.lstat(os.path.join(cwd, name))
-            stamps[name] = (st.st_mtime_ns, st.st_ino)
+            st = os.lstat(os.path.join(os.fsencode(cwd), name))
+            if not stat.S_ISDIR(st.st_mode):   # a submodule: a file git ignores in it changes its folder
+                stamps[name.decode('utf-8', 'backslashreplace')] = (st.st_mtime_ns, st.st_ino)
     return stamps
 
 
@@ -2434,13 +2472,11 @@ def cmd_here_run(args):
             e.update(started=began, deadline=began + limit, job=job, log=log)
             e = json.loads(json.dumps(e))
 
-        signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-
         def stopped(signum, _frame):
-            for each in signals:   # a second one must not cut the clean-up of the first
+            for each in HERE_STOP_SIGNALS:   # a second one must not cut the clean-up of the first
                 signal.signal(each, signal.SIG_IGN)
             raise HereStopped(f'its job was stopped ({signal.Signals(signum).name})')
-        for signum in signals:
+        for signum in HERE_STOP_SIGNALS:
             signal.signal(signum, stopped)
         signal.alarm(max(1, int(limit - 2 * STOP_GRACE_S)))   # if it hangs: it dies, and `settle` gives the run back
         os.environ[HERE_RUN_ENV] = rid
@@ -2450,7 +2486,7 @@ def cmd_here_run(args):
             code, reason = None, str(stop)
         except (RuntimeError, OSError, subprocess.SubprocessError) as err:
             code, reason = None, f'it could not run ({type(err).__name__}: {str(err)[:200]})'
-        for signum in signals:   # from here on only the ledger is left: nothing may cut it
+        for signum in HERE_STOP_SIGNALS:   # from here on only the ledger is left: nothing may cut it
             signal.signal(signum, signal.SIG_IGN)
         signal.alarm(0)
         sys.stdout.flush()
@@ -2661,7 +2697,7 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
         now = time.time()
         settle(proj, data, now, limit=limit)
         found = find_existing(data, key, now, proj, cloud)
-        again = bool(found) and join_queued(data['runs'][found[0]], here, cloud)
+        again = bool(found) and join_queued(data['runs'][found[0]], here, cloud, branch, sha)
         pending = pending_runs(data)
     if found:
         line = here_line(proj, found[0]) if again and start_here(proj, [found[0]]) else found[1]
@@ -2675,7 +2711,7 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
         settle(proj, data, now, limit=limit)
         found = find_existing(data, key, now, proj, cloud)  # another session may have asked for the same code meanwhile
         if found:
-            join_queued(data['runs'][found[0]], here, cloud)
+            join_queued(data['runs'][found[0]], here, cloud, branch, sha)
         if not found:
             rid = new_run_id()
             for old, e in data['runs'].items():  # newer code, same branch: the older runs not yet in the cloud are moot
@@ -2733,8 +2769,11 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
         entry = data['runs'][rid]
         entry.pop('trying_here_until', None)
         refused = no_launch is not None and entry['state'] == 'queued'
-        if refused:   # nothing is recorded, as if it had never been asked
-            del data['runs'][rid]
+        if refused:   # nothing is recorded, as if it had never been asked, unless another request already waits for it
+            if entry.get('joined'):
+                entry.update(state='expired', expired_reason='launch_failed', finished=time.time())
+            else:
+                del data['runs'][rid]
             for old, state, _ in older:
                 if data['runs'][old].get('superseded_by') == rid:
                     for k in ('superseded_by', 'finished'):
@@ -2756,10 +2795,14 @@ def enqueue(proj, *, branch, sha, tree, name, suite, recipe, timeout_min, key, s
     return rid, lines, pending
 
 
-def join_queued(e, here, cloud):
-    """A request of the same code as a run already queued: with `cloud` it is kept for the cloud; otherwise it may start on
-    this machine from the checkout of who asks now. True when it is worth trying."""
-    if e.get('state') != 'queued' or e.get('kind') == 'build':
+def join_queued(e, here, cloud, branch, sha):
+    """A request of the same code as a run already queued: it takes the branch and the commit of who asks now, which exist
+    for sure. With `cloud` it is kept for the cloud; otherwise it may start on this machine from the checkout of who asks.
+    True when it is worth trying."""
+    if e.get('state') != 'queued':
+        return False
+    e.update(ref=branch, sha=sha, joined=True)
+    if e.get('kind') == 'build':
         return False
     if cloud:
         e.update(cloud_only=True, not_here='asked for the cloud (--cloud)')
@@ -3021,6 +3064,9 @@ def wait_for_runs(args, marks):
                 targets[i] = r
             targets = list(dict.fromkeys(targets))
             states = {r: data['runs'][r]['state'] for r in targets}
+            for r in targets:
+                if states[r] not in FINAL_STATES:
+                    data['runs'][r]['waited_at'] = now
         stop_redundant(proj, set(targets))  # a local copy started meanwhile (outside heavy-job's guard window)
         if all(s in FINAL_STATES for s in states.values()):  # a state this version does not know is not an end
             with ledger(proj) as data:
@@ -3075,7 +3121,8 @@ def cloud_redundant(cwd, argv):
 
 
 def expired_full_run(common, tree, full_name):
-    """True when a cloud run of the full suite on this tree expired: its local fallback is allowed."""
+    """True when a cloud run of the full suite on this tree expired: its local fallback is allowed. One that expired because
+    nobody needed it any more (`outdated`) allows nothing."""
     try:
         names = [n for n in os.listdir(STATE_DIR) if n.endswith('.json')]
     except OSError:
@@ -3088,6 +3135,7 @@ def expired_full_run(common, tree, full_name):
             continue
         if data.get('common') == common and any(
                 e.get('suite') == full_name and e.get('tree') == tree and e.get('state') in ('expired', 'mismatch')
+                and e.get('expired_reason') != 'outdated'
                 for e in (data.get('runs') or {}).values()):
             return True
     return False
@@ -5180,7 +5228,8 @@ def main():
     p.add_argument('--command')
     sub.add_parser('status')
     p = sub.add_parser('runner')
-    p.add_argument('--forget', action='store_true')
+    p.add_argument('--forget', action='store_true',
+                   help='drop them: one with a run goes on working, and no longer counts for runners_max')
     sub.add_parser('brief')
     sub.add_parser('pump')
     p = sub.add_parser('here-run')   # what heavy-job runs for a suite on this machine; never by hand

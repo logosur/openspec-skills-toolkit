@@ -415,6 +415,25 @@ class RequestTest(HereBase):
                 code = end.code or 0
         return code, out.getvalue()
 
+    def test_another_request_waits_for_one_that_cannot_start_anywhere(self):
+        mod = self.module(FAKE_CLAUDE_MODE='launch-fail')
+        other = []
+
+        def asked_again_meanwhile(_proj, _rids):
+            other.append(self.request(env={'FAKE_CLAUDE_MODE': 'launch-fail'}).stdout)
+            return None
+        self.take_slot()
+        self.until(lambda: self.slots_held() == 1, 'the slot to be taken')
+        with mock.patch.dict(os.environ, {'FAKE_CLAUDE_MODE': 'launch-fail'}), \
+                mock.patch.object(mod, 'start_here', asked_again_meanwhile):
+            code, out = self.in_process(mod)
+        self.assertEqual(code, 5, out)
+        rid = other[0].split()[1]
+        self.assertTrue(other[0].startswith(f'WAIT {rid} '), other)
+        w = self.wait(rid, timeout='5')
+        self.assertEqual(w.returncode, 5, w.stdout)
+        self.assertRegex(w.stdout, f'EXPIRED {rid} .*reason=launch_failed')
+
     def test_nobody_takes_or_expires_a_run_that_is_being_tried_here(self):
         mod = self.module(FAKE_CLAUDE_MODE='launch-fail')
         order, start = [], mod.start_here
@@ -651,6 +670,47 @@ class HereRunTest(HereBase):
     def test_a_file_written_and_put_back(self):
         self.put('extra', 'cp a.txt ../kept; echo broken >> a.txt; cat ../kept > a.txt\n')
         self.assertGivenBack(self.start(), 'these files were written while it ran and then put back: a.txt')
+
+    def test_a_file_git_ignores(self):
+        """The usual leftovers of a suite, also in the root of the checkout, void nothing."""
+        with open(os.path.join(self.proj, '.gitignore'), 'w') as f:
+            f.write('.coverage\ncache/\n')
+        self.git('add', '.gitignore', cwd=self.proj)
+        self.new_commit('ignored')
+        self.put('extra', 'echo x > .coverage; mkdir -p cache; echo x > cache/a\n')
+        e = self.ended(self.start())
+        self.assertEqual((e['state'], e.get('here_returned')), ('local', None))
+
+    def test_what_counts_as_a_file_of_the_code(self):
+        mod, sub = self.module(), self.repo('sub')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib', cwd=self.proj)
+        with open(os.path.join(os.fsencode(self.proj), b'caf\xe9.txt'), 'w'):
+            pass
+        self.git('add', '-A', cwd=self.proj)
+        before = mod.tracked_stamps(self.proj)
+        self.assertEqual({'', 'lib'} & set(before), set())
+        self.assertIn('caf\\xe9.txt', before)
+        for place in ('cache', os.path.join('lib', 'cache')):
+            with open(os.path.join(self.proj, place), 'w'):
+                pass
+        self.assertEqual(mod.tracked_stamps(self.proj), before)
+
+    def test_a_stop_waits_for_the_clean_up_of_a_step(self):
+        mod = self.module()
+
+        def stopped(*_):
+            raise mod.HereStopped('stopped')
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, stopped))
+        end_group = mod.end_group
+
+        def stop_then_clean(child):
+            os.kill(os.getpid(), signal.SIGTERM)
+            end_group(child)
+        with mock.patch.object(mod, 'end_group', stop_then_clean), mock.patch.object(mod, 'STOP_GRACE_S', 0.5):
+            with self.assertRaises(mod.HereStopped):
+                mod.run_step(f'(trap "" TERM; echo $BASHPID > {self.ctl}/child; while :; do sleep 0.1; done) & '
+                             f'while [ ! -s {self.ctl}/child ]; do sleep 0.05; done', self.proj, time.time() + 20)
+        self.assertTrue(self.gone(self.child()))
 
     def test_nothing_private_in_the_summary(self):
         self.put('extra', 'echo "failed for dev@example.com"; exit 1\n')
