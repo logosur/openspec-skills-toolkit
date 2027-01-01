@@ -336,6 +336,7 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
                 'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER',
                 'UNACCOUNTED', 'ROOT', 'MAIN')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
+UNSHOWN_QUIET_S = 300    # with nothing unshown: a new delivery is still found before it settles
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
@@ -671,6 +672,7 @@ def wait_events(args):
               'reports': -1e9, 'waits': -1e9, 'unshown': -1e9, 'missions': -1e9, 'effects': -1e9}
 
     heavy = {'at': -1e9, 'state': None}
+    found_last = {'reviews': {}, 'unshown': False}   # what the last look found: nothing makes the next one less often
 
     def heavy_state():
         """The state of the machine queue, read at most once every HEAVY_POLL_S: `heavy-job` is a process, and slow on a
@@ -712,15 +714,19 @@ def wait_events(args):
                         + askdue.each(lambda: askdue.askdue_events(project))
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if time.monotonic() - polled['unshown'] >= UNSHOWN_POLL_S:
+        every = max(UNSHOWN_POLL_S, min(UNSHOWN_QUIET_S, unshown.settle_s())) if found_last['unshown'] else UNSHOWN_POLL_S
+        if time.monotonic() - polled['unshown'] >= every:
             # a result the developer must see or judge that nobody has shown him: the supervisor's own work, and what
             # keeps `closable` empty (also on guard); each delivery is announced once
             polled['unshown'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
+                    unfinished = []
+                    entries = unshown.blocking(project, unfinished=unfinished)
+                    found_last['unshown'] = not entries and not unfinished
                     out += cloud.announce_once(
                         project['key'], 'unshown',
-                        [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in unshown.blocking(project)
+                        [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in entries
                          if time.time() - e['newest'] >= unshown.settle_s()],
                         UNSHOWN_REANNOUNCE_S)
             except Exception:
@@ -779,7 +785,7 @@ def wait_events(args):
                 if snap is not None:
                     from . import reviews, stalls
                     out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state,
-                                        known=[r.get('cli') for r in rows.values()])
+                                        known=[r.get('cli') for r in rows.values()], quiet=found_last['reviews'])
                     out += stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())

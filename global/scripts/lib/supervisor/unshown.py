@@ -570,15 +570,19 @@ def cached(project, ttl_s=None, budget_s=8):
     return result
 
 
-def blocking(project, budget_s=8, ttl_s=None):
+def blocking(project, budget_s=8, ttl_s=None, unfinished=None):
     """The entries that hold the closing of the project's sessions; [] when none, the option is off, or the scan did
-    not finish (never act on a guess), and on any error (a gate fails open)."""
+    not finish (never act on a guess), and on any error (a gate fails open). `unfinished` gets a True in those two cases."""
     try:
         if not wanted():
             return []
         result = cached(project, ttl_s=ttl_s, budget_s=budget_s)
+        if result['partial'] and unfinished is not None:
+            unfinished.append(True)
         return [] if result['partial'] else result['entries']
     except Exception as err:
+        if unfinished is not None:
+            unfinished.append(True)
         util.hook_log('hook-errors.log', f'unshown: {type(err).__name__}: {err}')
         return []
 
