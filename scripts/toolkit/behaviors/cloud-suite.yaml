@@ -18,11 +18,15 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_the_timed_out_shard_leaves_no_process_behind
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_green_tree_passes_and_the_guard_agrees_with_discover
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_skipped_tests_are_added_up_and_shown_on_the_last_line
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_an_expected_failure_is_no_failure_and_is_counted_apart
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_real_failure_next_to_expected_ones_keeps_its_number
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_an_unexpected_success_alone_is_red_by_the_exit_code_of_its_file
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_count_that_differs_from_discover_fails_the_step
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_shard_that_dies_without_a_result_is_an_error_never_green
   - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_one_shard_runs_discover_in_series_as_before_and_more_shards_run_the_planner
   - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_the_summary_line_keeps_its_format_and_adds_up_the_shards
   - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_a_green_run_ends_with_the_summary_line_and_exit_zero
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_the_summary_line_gives_the_expected_failures_apart
 - id: CS-CHOSEN-FILES-IN-PARTS
   statement: The test files a change reaches run in parts, a few at a time, each in its own process. The run is red when a
     test of those files does not end, and stops before running anything when a file it is given is not one discover loads.

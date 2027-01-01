@@ -563,13 +563,13 @@ def _delivered_text(entry):
     return attachment.get("prompt") or "" if attachment.get("type") == "queued_command" else ""
 
 
-def delivered_at(cli_session_id, since):
-    """Epoch of the first resume that reached this session's transcript at or after `since`, or None. Decided from
+def deliveries(cli_session_id, since):
+    """The epochs of the resumes that reached this session's transcript at or after `since`, oldest first. Decided from
     the recipient's side because a refused or undelivered send never lands there, so a retry stays possible. Only
     the delivery shapes count: a tool result or an answer that quotes the marker is not a delivery. Read from the end
     of the file and only back to `since` (entries_since), so a 1 GB transcript costs what was written since the switch.
     Same rule as delivered_at() in ~/.claude/hooks/cross-project-message-gate."""
-    first = None
+    found = []
     for path in transcript_paths(cli_session_id):
         try:
             for line, entry in entries_since(path, since):
@@ -578,10 +578,15 @@ def delivered_at(cli_session_id, since):
                 at = _iso_epoch(entry.get("timestamp") or "")
                 text = _delivered_text(entry)
                 if at is not None and at >= since and isinstance(text, str) and MARKER in text:
-                    first = at if first is None else min(first, at)
+                    found.append(at)
         except OSError:  # the session was deleted between glob and open
             continue
-    return first
+    return sorted(found)
+
+
+def delivered_at(cli_session_id, since):
+    """Epoch of the first of `deliveries`, or None."""
+    return next(iter(deliveries(cli_session_id, since)), None)
 
 
 def event_start(event):
@@ -667,7 +672,8 @@ def claim_problem(event, sid):
 
 def stop_kind(entries):
     """hard: the last answer is a limit error (the app then refuses messages from other sessions until the
-    developer writes); soft: it stopped on the limit with a normal answer, or was cut in the middle of a turn."""
+    developer writes); soft: it stopped on the limit with a normal answer, or was cut in the middle of a turn: in the middle of a
+    command too, which leaves a tool call without its result."""
     answers = [e for e in entries if e.get("type") == "assistant"]
     if not answers:
         return None
@@ -679,7 +685,15 @@ def stop_kind(entries):
     after = entries[entries.index(last) + 1:]
     if any(e.get("type") == "user" for e in after):
         return "soft"   # tool results or notifications nobody answered: the turn was cut
-    return None
+    return "soft" if unfinished(last) else None
+
+
+def unfinished(answer):
+    """True when this answer was not the end of its turn: it asks for a tool, or it is only the thinking before the answer."""
+    message = answer.get("message") or {}
+    content = message.get("content")
+    kinds = {part.get("type") for part in content if isinstance(part, dict)} if isinstance(content, list) else set()
+    return message.get("stop_reason") == "tool_use" or "tool_use" in kinds or bool(kinds) and "text" not in kinds
 
 
 def cut_by_limit(rec):
@@ -694,7 +708,55 @@ def cut_by_limit(rec):
     return at is not None and now() - at <= CUT_LOOKBACK
 
 
+RUNNING = 15 * 60           # an entry this close to the switch was written by a turn that was still going on
+SAME_MOMENT = 10            # the app closes a session and its process writes the last lines within these seconds
+CLOSED = re.compile(r"\bSession (local_[0-9A-Za-z_-]+) (?:query iterator completed|torn down with \d+ live task)")
+INTERRUPTED = "[Request interrupted by user"
+
+
+def app_closed(event):
+    """(when the switch stopped the sessions, {local session id: when the app closed its process then}), by the app's log: it closes them
+    at the logout, and the new account may take a while to sign in. Without the log, the moment of the event and nothing."""
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE)
+    gone, closed = logout_moment(event, lines) or event["at"], {}
+    for at, text in lines:
+        m = CLOSED.search(text)
+        if m and gone - TASKS_BEFORE <= at <= event["at"] + TASKS_BEFORE:
+            closed.setdefault(m.group(1), []).append(at)
+    return min(gone, event["at"]), closed
+
+
+def cut_by_switch(rec, tail, gone, closed, when):
+    """Whether the switch stopped this session inside its turn, which its last entries (`tail`) show unfinished: True when its turn
+    was going on at that moment (`gone`), by its last entry or because the app closed its process then (`closed`); False when
+    somebody had stopped it before, he or the pause of its project; None when nothing says it. The process writes «interrupted
+    by user» for both, for him and for the app that closes it: it is the app's only in the same moment (of the switch, `when`, if the
+    log does not say which)."""
+    last = tail[-1]
+    at = _iso_epoch(last.get("timestamp") or "") or (rec.get("lastActivityAt") or 0) / 1000
+    ends = closed.get(rec.get("sessionId")) or []
+    if INTERRUPTED in entry_text(last) and not any(abs(at - end) <= SAME_MOMENT for end in ends or [gone, when]):
+        return False
+    paused = paused_since(rec.get("cwd"))
+    if paused and at <= paused + TASKS_BEFORE:
+        return False
+    answer = next((e for e in reversed(tail) if e.get("type") == "assistant"), {})
+    if LIMIT_TEXT.search(entry_text(answer)):
+        return True       # the limit of the old account stopped it, whenever that was
+    return True if gone - at <= RUNNING or ends and not answer.get("isApiErrorMessage") else None
+
+
 _PAUSE = []
+
+
+def paused_since(cwd):
+    """When the developer paused the project of `cwd` (an epoch), or 0."""
+    if not paused_project(cwd) or not _PAUSE:
+        return 0
+    try:
+        return _PAUSE[0].parse_iso(_PAUSE[0].paused_marker(cwd).get("paused_at")).timestamp()
+    except Exception:
+        return 0
 
 
 def paused_project(cwd):
@@ -886,9 +948,17 @@ def is_scheduled_run(rec):
     return bool(rec.get("scheduledTaskId")) or notice_client.explanation(rec.get("cwd"))
 
 
-def stopped_sessions(folder, own_session=None, only=None):
-    """The rows of the sessions the switch stopped, from the app's records in `folder` (`only`: of these sessions)."""
+def stopped_sessions(folder, own_session=None, only=None, event=None):
+    """The rows of the sessions the switch (`event`) stopped, from the app's records in `folder` (`only`: of these sessions). What was
+    written after it does not count, but for the last lines of the process it stopped (`DYING`): the switch cut what was open then.
+    A row that nothing proves to have been running at the switch is marked `unproven` (`cut_by_switch`): "stopped" when the app's log
+    shows what it closed then and this is not there, "unread" when the log shows nothing of that, so nobody knows. Once it was read
+    the switch remembers it (`log_read`): the log rotates while the switch lives."""
     out = []
+    when = event["at"] if event else now()
+    gone, closed = app_closed(event) if event else (when, {})
+    if closed:
+        event["log_read"] = True
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
@@ -907,7 +977,7 @@ def stopped_sessions(folder, own_session=None, only=None):
         if not role and rec.get("sessionId") in mailboxes:
             queue = queue_items() if queue is None else queue
             asked = asked_ids(queue, rec, scopes.get(rec.get("sessionId"), ANY_SCOPE))
-        quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
+        quiet = when - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
         if quiet and not role and not asked:
             continue  # a supervisor on guard may be quiet for hours: it holds its lock until it releases it
         paused = paused_project(rec.get("cwd"))
@@ -916,12 +986,21 @@ def stopped_sessions(folder, own_session=None, only=None):
             # only questions_text() asks it to present the questions again
             kind = "questions"
         else:
-            kind = None if quiet else stop_kind(transcript_tail(rec["cliSessionId"]))
+            tail = [] if quiet else transcript_tail(rec["cliSessionId"])
+            tail = [e for e in tail if (_iso_epoch(e.get("timestamp") or "") or 0) <= when + DYING]
+            kind = stop_kind(tail)
+            if kind == "soft" and rec["sessionId"] in mailboxes and tail[-1].get("type") == "assistant" and unfinished(tail[-1]):
+                kind = None      # a dialog whose questions are answered, or are not its own, is not a command that was cut
+            proof = cut_by_switch(rec, tail, gone, closed, when) if kind else True
+            if proof is False or proof is None and role:
+                kind = None
             if not kind and role:
                 kind = "watcher"   # idle between turns on a background watcher the switch killed
         if kind:
             row = {"sessionId": rec["sessionId"], "cliSessionId": rec["cliSessionId"],
                    "title": rec.get("title") or "?", "cwd": rec.get("cwd"), "kind": kind}
+            if not asked and not role and proof is None:
+                row["unproven"] = "stopped" if event and event.get("log_read") else "unread"
             if paused:
                 row["paused"] = True   # 2026-12-10 (4f): listed like any other, its text says the pause still holds
             if asked:
@@ -956,6 +1035,11 @@ def torn_down_sessions():
     return found
 
 
+def torn_down_around(event):
+    """The sessions the app says it closed with live background tasks around this switch."""
+    return {sid for sid, at in torn_down_sessions().items() if event["at"] - TASKS_BEFORE <= at <= event["at"] + TASKS_AFTER}
+
+
 def refresh_tasks(event, own_cli=None):
     """Add to event["sessions"] the sessions the app log says were closed with live background tasks around this switch
     and that no other kind lists, and return True when it added any. The caller holds the event lock and saves.
@@ -965,13 +1049,13 @@ def refresh_tasks(event, own_cli=None):
     his order, since the pause blocks every automated prompt."""
     if not event or not event.get("to") or len(event["to"]) < 2:
         return False
-    torn = torn_down_sessions()
+    torn = torn_down_around(event)
     if not torn:
         return False
     known = {s.get("sessionId") for s in event["sessions"]} | retired_helpers()
     added = False
-    for sid, at in torn.items():
-        if sid in known or not event["at"] - TASKS_BEFORE <= at <= event["at"] + TASKS_AFTER:
+    for sid in torn:
+        if sid in known:
             continue
         rec = load(os.path.join(APP_SESSIONS, event["to"][0], event["to"][1], sid + ".json"), {})
         cli = rec.get("cliSessionId")
@@ -990,24 +1074,47 @@ def refresh_tasks(event, own_cli=None):
     return added
 
 
-def refresh_supervisors(event, own_cli=None):
-    """Add to event["sessions"] the supervisors the switch did not list and that are still stopped, True when it added any. The
-    app's records are copied between accounts by another program, which may end after the switch was noticed, and one may be
-    unreadable for a moment: every pass looks again while the switch lives, and `supervisors_stopped` names who is missing."""
+def refresh_stopped(event, own_cli=None):
+    """Add to event["sessions"] the supervisors and the work sessions the switch did not list and that are still stopped, True when
+    it added any. The app's records are copied between accounts by another program, which may end after the switch was noticed, and
+    one, or its conversation, may be unreadable for a moment: every pass looks again while the switch lives, and
+    `supervisors_stopped` names the supervisor that is missing. A questions session is listed by what it owes (`owed_questions`).
+    A work session that ran any turn since the switch was not left stopped by it. One found later than FOUND_LATE, or that nothing
+    proves to have been running at the switch, is not listed but kept in event["found_late"] (`found_late`): nobody may need it any
+    more, so nothing is sent and its supervisor decides. The proof may come later (the app writes its log when it closes them)."""
     if not event or len(event.get("to") or []) < 2 or not isinstance(event.get("sessions"), list):
         return False
-    known = {s.get("sessionId") for s in event["sessions"] + (event.get("woken") or []) if s.get("kind") != "remote"}
-    missing = lock_owners() - known
-    rows = [s for s in stopped_sessions(os.path.join(APP_SESSIONS, *event["to"]), only=sorted(missing))
-            if s["cliSessionId"] != own_cli and not settled(s, event["at"])] if missing else []
+    named = [s for s in event.get("found_late") or [] if not s.get("unproven")]
+    known = {s.get("sessionId") for s in event["sessions"] + (event.get("woken") or []) + named if s.get("kind") != "remote"}
+    folder, missing = os.path.join(APP_SESSIONS, *event["to"]), lock_owners() - known
+    try:       # the time of the file first: thousands of records, and a few moved lately
+        recent = {x.name[:-5] for x in os.scandir(folder) if x.name.startswith("local_") and x.name.endswith(".json")
+                  and x.stat().st_mtime >= event["at"] - LOOKBACK}
+    except OSError:
+        recent = set()
+    rows = [s for s in stopped_sessions(folder, only=sorted(missing | recent - known), event=event)
+            if s["cliSessionId"] != own_cli and not settled(s, event["at"]) and (s["sessionId"] in missing or (
+                s["kind"] != "questions" and not ran_turn_since(s["cliSessionId"], event["at"])))]
+    late = [s for s in rows if s["sessionId"] not in missing and (s.get("unproven") or now() - event["at"] > FOUND_LATE)]
+    rows = [s for s in rows if s not in late]
+    if late or event.get("found_late"):
+        event["found_late"] = named + late
     added = {s["sessionId"] for s in rows}
     event["sessions"] = [s for s in event["sessions"] if s.get("sessionId") not in added] + rows
     return bool(rows)
 
 
+def found_late(event=None):
+    """The work sessions the switch may have left stopped and that are sent nothing, while nobody moves them: found too late, or
+    stopped with nothing that says that it was the switch (`unproven`). The audit names them, and `supervisor-lock wait --owner`
+    tells the supervisor of their project (`CUT <id> switch`)."""
+    event = load(EVENT, None) if event is None else event
+    return [s for s in (event or {}).get("found_late") or [] if not settled(s, event["at"])]
+
+
 def refresh_listed(event, own_cli=None):
-    """refresh_supervisors(), refresh_tasks() and refresh_remote(), all always run; True when one added a row."""
-    added = [refresh(event, own_cli) for refresh in (refresh_supervisors, refresh_tasks, refresh_remote)]
+    """refresh_stopped(), refresh_tasks() and refresh_remote(), all always run; True when one added a row."""
+    added = [refresh(event, own_cli) for refresh in (refresh_stopped, refresh_tasks, refresh_remote)]
     return any(added)
 
 
@@ -1465,7 +1572,8 @@ def cmd_detect(args):
             return 0
         folder = os.path.join(APP_SESSIONS, args.account, org)
         event = {"id": f"{int(now())}", "at": now(), "from": list(prev), "to": [args.account, org],
-                 "sessions": stopped_sessions(folder), "claimed_by": None, "claimed_at": None, "done": False}
+                 "sessions": [], "claimed_by": None, "claimed_at": None, "done": False}
+        event["sessions"] = [s for s in stopped_sessions(folder, event=event) if not s.get("unproven")]
         refresh_listed(event)   # the app log may have no lines yet; whoever serves the list looks again
         save(EVENT, event)
     subprocess.Popen(["systemd-run", "--user", "--collect", "--quiet", "--unit=account-switch-" + event["id"],
@@ -1872,7 +1980,7 @@ def owed_questions(event):
     rows = {s["sessionId"]: s for s in event["sessions"]}
     for sid, batches in sorted(desks.items()):
         row = rows.get(sid)
-        if row and row.get("batches") and delivered_at(row["cliSessionId"], event["at"]) is not None:
+        if row and row.get("batches") and delivered_at(row["cliSessionId"], event["at"]) is not None and settled(row, event["at"]):
             wake_delivered([b for b in batches if b in row["batches"]])
             continue
         if not batches or (row and (row["kind"] == "watcher" or row.get("paused") or row.get("batches") == batches
@@ -1901,6 +2009,7 @@ def stopped_now(sid):
         return False
 
 
+HELD_BACK = ("reciente", "perdida")   # resume_why of a row that is sent nothing now, whatever the admission says (`not_now`)
 APPROVAL_WHY = ("aprobación", "denegada")   # resume_why of a row the resume approval holds (change resume-cost-approval)
 
 
@@ -1966,11 +2075,21 @@ def row_text(s):
 
 class Approvals:
     """The answers of the resume approval in one admission pass (`resume-approval admit --source account-switch --peek`),
-    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none. One that may be
-    working is held from the start, whatever the approval, and nobody is asked about it (`maybe_working`)."""
+    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none. One that goes to
+    nobody now (`not_now`) is held from the start, whatever the approval, and he is not asked about it."""
 
     def __init__(self, event):
-        self.held = {s["sessionId"]: "reciente" for s in event.get("sessions") or [] if maybe_working(s, event.get("at") or 0)}
+        self.held, self.told = {}, set()      # told: a notice left for it, so it had its place in the wave
+        for s in event.get("sessions") or []:
+            if s.get("kind") == "remote" or settled(s, event["at"]):
+                continue
+            why = not_now(s, event["at"])
+            if why:
+                self.held[s["sessionId"]] = why
+            if attempts(s, event["at"]) or notices(s, event["at"]):
+                self.told.add(s["sessionId"])
+            if why and maybe_working(s, event["at"]):
+                s.update(doubt_at=doubt_since(s), doubt_of=last_mark(s["cliSessionId"]))
         self.asked, self.in_use = set(self.held), None
         self.switch = {"switch": event.get("id")} if supervisors_pass() else {}
 
@@ -1979,6 +2098,7 @@ class Approvals:
         through it, so it would wait for its own answer (the sender gate has the same exception)."""
         desks = questions_desks() if any(s.get("kind") == "questions" for s in rows) else {}
         ask_him = {s["sessionId"] for s in rows if s.get("kind") == "questions" and s["sessionId"] in desks}
+        ask_him = {sid for sid in ask_him if self.held.get(sid) not in HELD_BACK}
         for sid in ask_him:
             self.held.pop(sid, None)
         new = [s for s in rows if s["sessionId"] not in self.asked | ask_him]
@@ -2118,7 +2238,7 @@ def admit_resume_plan(event, approvals=None):
     wave_max = min(most, int(adm.get("wave_size") or most))      # the wave of one that tries stays of one
     # the places of the wave that is open; an event written before they were kept has only those of its first wave
     placed = list(adm["wave_admitted"]) if isinstance(adm.get("wave_admitted"), list) else admitted[-wave_max:]
-    used = [i for i in placed if i in cut]   # a session that ran and was cut spent its place
+    used = [i for i in placed if i in cut or i in approvals.told]   # a session that ran and was cut, or was told, spent its place
     admitted = [i for i in admitted if i not in cut]
     if not quota.spent:
         approvals.ask([unsettled[i] for i in admitted if i in unsettled])
@@ -2176,7 +2296,7 @@ def admit_resume_plan(event, approvals=None):
                           "pct_blocked": pct_blocked, "spent": quota.spent, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
                           "wave_admitted": placed, "let_through": through, "wave_size": wave_max, "unread": unread, "probe": probe,
                           "quota_deferred": [i for s in rows if s["sessionId"] not in admitted_set
-                                             and approvals.held.get(s["sessionId"]) != "reciente"
+                                             and approvals.held.get(s["sessionId"]) not in HELD_BACK
                                              for i in (s["sessionId"], s.get("cliSessionId")) if i], "held_at": adm.get("held_at")}
     return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
 
@@ -2940,6 +3060,13 @@ def notice_forms(row):
 
 
 MAYBE_WORKING = 120
+FOUND_LATE = 60 * 60        # a work session found later than this after the switch is sent nothing (`found_late`)
+DOUBT_MAX = 15 * 60         # since the first pass that was in doubt
+UNANSWERED = "no recuperada: recibió dos avisos y no ha contestado; ábrela tú"
+UNDELIVERED = "no recuperada: la app no entregó los avisos que se le enviaron; ábrela tú"
+# For the answer to a notice, before the second one and before giving the session up. Not less than what his yes takes to stand again
+# after a wake that reached nobody (RETURN_S of lib/resume_ledger.py): the second notice must not be asked about.
+ANSWER_WAIT = 10 * 60
 
 
 def pending_sessions(event):
@@ -2961,7 +3088,7 @@ def pending_sessions(event):
              and (s.get("kind") != "questions" or cut_again_at(s["cliSessionId"], event["at"]) is not None)]
     for s in event["sessions"] + woken:
         cli = s["cliSessionId"]
-        if settled(s, event["at"]):
+        if settled(s, event["at"]) or not_now(s, event["at"]) == "perdida":
             continue
         if s.get("kind") == "questions":
             queue = queue_items() if queue is None else queue
@@ -2977,41 +3104,178 @@ def pending_sessions(event):
         tail = transcript_tail(cli)
         k = stop_kind(tail)
         if not k and (turn_ended(tail) or not transcript_paths(cli)):
-            if s["sessionId"] not in lock_owners():
+            if s["sessionId"] in lock_owners():
+                k = "watcher"      # a supervisor is never done: its watcher died with its process
+            elif s["sessionId"] in torn_down_around(event):
+                k = "tasks"        # its turn ended, and what it had in the background died
+            else:
                 continue
-            k = "watcher"      # a supervisor is never done: its watcher died with its process
         out.append(dict(s, kind=k or s["kind"]))
     return out
 
 
 def turn_ended(entries):
-    """True when the last entry is an answer that asks for no tool: the turn ended by itself, and nothing cut it."""
-    last = entries[-1] if entries else {}
-    content = (last.get("message") or {}).get("content")
-    return last.get("type") == "assistant" and not any(
-        isinstance(part, dict) and part.get("type") == "tool_use" for part in (content if isinstance(content, list) else ()))
+    """True when the last entry is the answer that ends a turn: it ended by itself, and nothing cut it."""
+    return bool(entries) and entries[-1].get("type") == "assistant" and not unfinished(entries[-1])
+
+
+def attempts(s, at):
+    """The sends of this switch (`at`) that the message gate let go for this session (`note_send`), oldest first: {at, by, id, until}.
+    Those before a later cut by the limit do not count."""
+    since = switch_event.counted_from(at, cut_again_at(s["cliSessionId"], at))
+    rows = [one if isinstance(one, dict) else {"at": one} for one in s.get("sent") or []]
+    return sorted((dict(one, at=min(one["at"], now())) for one in rows if isinstance(one.get("at"), (int, float)) and one["at"] >= since),
+                  key=lambda one: one["at"])
+
+
+def notices(s, at):
+    """When the notices of this switch (`at`) left for this session: the sends that the app accepted, or that reached its
+    conversation, or that reached it without the gate writing them down. One that the app refused is not a notice. When neither
+    side can be read, it counts: in doubt, two at most."""
+    cli, tries = s["cliSessionId"], attempts(s, at)
+    got = deliveries(cli, tries[0]["at"] - 1 if tries else switch_event.counted_from(at, cut_again_at(cli, at)))
+    if not tries:
+        return [min(got[0], now())] if got else []
+    out = []
+    for one, after in zip(tries, [*(t["at"] for t in tries[1:]), float("inf")]):
+        landed = any(one["at"] - 1 <= t < after for t in got)
+        said = None if landed else app_answer(one)
+        if landed or said or said is None and not transcript_tail(cli):
+            out.append(one["at"])
+    return out
+
+
+REFUSED = re.compile(r'"success"\s*:\s*false|delivery: undelivered|^\W*(?:message )?not delivered\b', re.I)
+
+
+def app_answer(one):
+    """What the app answered to this send, from the conversation of the session that made it: True when it took the message, also if
+    it holds it for later, False when it refused it, None when it cannot be told."""
+    if not one.get("by") or not one.get("id"):
+        return None
+    try:
+        for line, entry in entries_since(one["by"], one["at"]):
+            content = (entry.get("message") or {}).get("content") if one["id"] in line else None
+            for part in content if isinstance(content, list) else []:
+                if isinstance(part, dict) and part.get("tool_use_id") == one["id"]:
+                    said = part.get("content")
+                    said = said if isinstance(said, str) else " ".join(p.get("text") or "" for p in said or [] if isinstance(p, dict))
+                    return not (part.get("is_error") or REFUSED.search(said))
+    except OSError:
+        pass
+    return None
+
+
+def not_now(s, at):
+    """Why a session that nothing settled is sent nothing now, for the list and for the message gate alike: "reciente" while it may
+    be working or has not had ANSWER_WAIT to answer its notice, "perdida" when two notices got no answer (there is no third) or the app
+    still refused them when the time to bring everybody back was over, or None."""
+    tries, sent = attempts(s, at), notices(s, at)
+    last = tries[-1]["at"] if tries else sent[-1] if sent else None
+    if last is not None:      # one that the notice opened again may think for long before it answers
+        got = bool(sent) and delivered_at(s["cliSessionId"], sent[0] - 1) is not None and born_after(s, at)
+        if now() - last < (DOUBT_MAX if got else ANSWER_WAIT):
+            return "reciente"
+    if len(sent) >= 2 or tries and last not in sent and now() >= (tries[-1].get("until") or last):
+        return "perdida"
+    return "reciente" if maybe_working(s, at) else None
+
+
+def lost_words(s, at):
+    """Why a session is not recovered, and what he can do."""
+    return UNANSWERED if len(notices(s, at)) >= 2 else UNDELIVERED
+
+
+def note_send(event_id, sid, by=None, call=None):
+    """The message gate let a notice of this switch leave for `sid`, in the call `call` of the conversation `by`, where the app's
+    answer will be (`app_answer`)."""
+    with locked():
+        event = load(EVENT, None)
+        row = next((s for s in (event or {}).get("sessions") or [] if sid in (s.get("sessionId"), s.get("cliSessionId"))), None)
+        if row and event.get("id") == event_id:
+            row["sent"] = (row.get("sent") or []) + [
+                {"at": now(), "by": by, "id": call, "until": event_start(event) + REMOTE["give_up_min"] * 60}]
+            save(EVENT, event)
+
+
+def last_write(cli):
+    """When its conversation was last written, or None. A file dated in the future says nothing: the date inside its last line does."""
+    age = transcript_age(cli)
+    if age is not None and age < 0:
+        last = (transcript_tail(cli) or [{}])[-1]
+        at = _iso_epoch(last.get("timestamp") or "")
+        age = now() - at if at is not None and at <= now() else None
+    return None if age is None else now() - age
+
+
+def born_after(s, at):
+    """True when the session has a live process that started after the switch: the app opened it again."""
+    try:
+        if SUPERVISOR_LIB not in sys.path:
+            sys.path.insert(0, SUPERVISOR_LIB)
+        from supervisor import cold_wake
+        rows = cold_wake.matching(cold_wake.registry_rows(), [s["sessionId"], s["cliSessionId"]])
+        return any((r.get("startedAt") or 0) / 1000 > at and cold_wake.alive([r]) for r in rows)
+    except Exception:
+        return False
 
 
 def maybe_working(s, at):
-    """True while it is too early to tell a session cut inside a turn from one that goes on with it: it wrote after the switch
-    (`at`) and less than MAYBE_WORKING ago. What it wrote before proves nothing: the app stops every process at the switch.
-    One that works answers and is settled; one that does not is stopped as soon as this time is over."""
-    if s.get("kind") not in ("hard", "soft"):
+    """True while it is too early to tell a session cut inside a turn from one that goes on with it: something was written in it
+    after the switch (`at`) that waits for its answer, less than MAYBE_WORKING ago, or longer if the app opened it again and its
+    process lives: a long thought writes nothing. What was written before proves nothing: the app stops every process at the
+    switch. One that works answers and is settled. One he has just written in is his: it is about to answer him. No doubt
+    outlives DOUBT_MAX (`doubt_since`): then it goes as one that was cut."""
+    if s.get("kind") in ("remote", "questions"):
         return False
-    age = transcript_age(s["cliSessionId"])
-    return age is not None and age < min(MAYBE_WORKING, now() - at) and stop_kind(transcript_tail(s["cliSessionId"])) == "soft"
+    if he_writes(s["cliSessionId"], at):
+        return True
+    if now() - doubt_since(s) >= DOUBT_MAX:
+        return False
+    wrote, tail = last_write(s["cliSessionId"]), transcript_tail(s["cliSessionId"])
+    if tail and tail[-1].get("isApiErrorMessage"):
+        return False      # the API refused it, and that ended its turn
+    return wrote is not None and wrote > at and stop_kind(tail) == "soft" \
+        and (now() - wrote < MAYBE_WORKING or born_after(s, at))
+
+
+def last_mark(cli):
+    """What tells its last entry from another one: the date in it, or None when it cannot be read."""
+    return (transcript_tail(cli) or [{}])[-1].get("timestamp")
+
+
+def doubt_since(s):
+    """When the doubt about this session began. Every new entry begins another one: whoever writes is working."""
+    return s["doubt_at"] if s.get("doubt_at") and s.get("doubt_of") == last_mark(s["cliSessionId"]) else now()
+
+
+def he_writes(cli, at):
+    """True when he wrote in this session after the switch (`at`) and moments ago (`presence_min`)."""
+    if SUPERVISOR_LIB not in sys.path:
+        sys.path.insert(0, SUPERVISOR_LIB)
+    try:
+        from supervisor import human_turns, settings
+        since = max(at, now() - settings.PRESENCE_MIN * 60)
+        return any(os.path.getmtime(path) >= since and human_turns.human_seen_since(path, since) is not None
+                   for path in transcript_paths(cli))
+    except Exception:       # without the supervision, or a conversation that cannot be read now: nothing says that he is there
+        return False
 
 
 def settled(s, since):
     """True when the listed session needs no resume any more, whenever the question is asked (at the claim, and again
-    in `mine`, which is what a sender runs before every batch): archived or a run of a scheduled task, already holding
-    the resume, or, for every kind but "questions", having run a turn since the switch. The revive task wakes
+    in `mine`, which is what a sender runs before every batch): archived or a run of a scheduled task, or, for every kind but
+    "questions", having run a turn since the switch. Holding the notice is not enough: its process may have died before the
+    answer (`not_now`), and only the answer after it settles a "questions" session. The revive task wakes
     supervisors some minutes after the switch, and a sender that takes minutes to get to a batch would otherwise write
     to a session that already works on the new account. A "questions" session keeps its own rule (pending_sessions).
-    Neither the resume nor the turn counts when the usage limit cut the session after it: it is stopped again."""
+    Neither of them counts when the usage limit cut the session after it: it is stopped again."""
     cli = s["cliSessionId"]
     since = switch_event.counted_from(since, cut_again_at(cli, since))
-    if leave_alone(s["sessionId"], s.get("cwd")) or delivered_at(cli, since) is not None:
+    if leave_alone(s["sessionId"], s.get("cwd")):
+        return True
+    got = delivered_at(cli, since) if s.get("kind") in ("remote", "questions") else None
+    if got is not None and (s["kind"] == "remote" or ran_turn_since(cli, got, 0)):
         return True
     if s.get("kind") == "remote" and s["sessionId"] in rc_restored({"at": since}):
         return True   # the app gave its Remote Control back (he opened it, or another task woke it)
@@ -3028,17 +3292,34 @@ def unanswered_ids(queue, row):
     return [i for i in stored if i not in queue or i in current] + [i for i in current if i not in stored]
 
 
-def ran_turn_since(cli_session_id, since):
+DYING = 5      # what a process writes in these seconds after the switch stopped it is the end of the turn that was cut
+
+
+def ran_turn_since(cli_session_id, since, dying=DYING):
     """True when the transcript has an answer stamped at or after `since`: the session ran a turn. An answer that is the
     API's limit error (`isApiErrorMessage`) is a refused attempt, not a turn: the session is still stopped."""
-    return answered_at(cli_session_id, since) is not None
+    return answered_at(cli_session_id, since, dying) is not None
 
 
-def answered_at(cli_session_id, since):
-    """Epoch of its last answer at or after `since`, or None."""
-    return max((at for entry in transcript_tail(cli_session_id)
-                if entry.get("type") == "assistant" and not entry.get("isApiErrorMessage")
-                and (at := _iso_epoch(entry.get("timestamp") or "")) is not None and at >= since), default=None)
+def answered_at(cli_session_id, since, dying=DYING):
+    """Epoch of its last answer at or after `since`, or None. One of the first seconds (`dying`, when `since` is a switch)
+    counts only after a prompt of then."""
+    prompt, found = None, None
+    for entry in transcript_tail(cli_session_id):
+        at = _iso_epoch(entry.get("timestamp") or "")
+        if at is None or at < since or entry.get("isApiErrorMessage"):
+            continue
+        if entry.get("type") == "assistant" and (at >= since + dying or prompt is not None):
+            found = max(at, found or 0)
+        elif entry.get("type") == "user" and not tool_results(entry) and INTERRUPTED not in entry_text(entry):
+            prompt = at
+    return found
+
+
+def tool_results(entry):
+    """True when this entry of the user's side is what a tool answered, not a prompt."""
+    content = (entry.get("message") or {}).get("content")
+    return isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content)
 
 
 def leave_alone(session_id, cwd=None):
@@ -3071,7 +3352,7 @@ def hollow_claim(event):
         # only the claimant's own commands renew a claim, so its session is working (D7), unless it died between two waves
         return now() - claim_start(event) >= HOLLOW_CLAIM and dead_process(owner)
     try:
-        return not ran_turn_since(cli_of(owner), claimed_at)
+        return not ran_turn_since(cli_of(owner), claimed_at, 0)
     except Exception:
         return False
 
@@ -3092,7 +3373,7 @@ def resume_task_state(event):
             return "missing"
         created, rec = max(runs, key=lambda r: r[0])
         cli = rec.get("cliSessionId")
-        return "ran" if cli and ran_turn_since(cli, created - 1) else "empty"
+        return "ran" if cli and ran_turn_since(cli, created - 1, 0) else "empty"
     except Exception:
         return "missing"
 
@@ -3100,11 +3381,11 @@ def resume_task_state(event):
 def reopen(event):
     """Open a closed switch again, in `event`, for its supervisors that the limit of the new account cut after they had come
     back and while the switch was within its life: they are stopped by it, so they return in its waves and nobody asks him.
-    Also for one whose record arrived after the close (`refresh_supervisors`). True when it did. One closed by force stays
+    Also for one whose record arrived after the close (`refresh_stopped`). True when it did. One closed by force stays
     closed for what it left stopped."""
     if not event or not event.get("done") or event_expired(event):
         return False
-    late = not event.get("forced_at") and refresh_supervisors(event)
+    late = not event.get("forced_at") and refresh_stopped(event)
     since, owners = max(event["at"], event.get("forced_at") or 0), lock_owners()
     known = {s["sessionId"]: s for s in (event.get("woken") or []) + event["sessions"] if s.get("kind") != "remote"}
     back = {}
@@ -3126,12 +3407,14 @@ def reopen(event):
 def catch_up():
     """What runs by itself every few minutes (the watchdog and the revive task) looks at the stored switch again: whether a closed
     one owes a wake (`reopen`), which has to be seen while it is within its life although the account may not answer until much
-    later, and whether an open one missed a supervisor (`refresh_supervisors`). True when something changed."""
+    later, and whether an open one missed a session (`refresh_stopped`). True when something changed."""
     with locked():
         event = load(EVENT, None)
         if not isinstance(event, dict) or event_expired(event):
             return False
-        changed = reopen(event) if event.get("done") else refresh_supervisors(event)
+        late, read = event.get("found_late") or [], event.get("log_read")
+        changed = reopen(event) if event.get("done") else refresh_stopped(event)
+        changed = changed or (event.get("found_late") or []) != late or event.get("log_read") != read
         if changed:
             save(EVENT, event)
         return changed
@@ -3140,7 +3423,7 @@ def catch_up():
 def something_can_go(event):
     """False when every row that is left waits for quota or approval and would go on waiting if it were asked now: a rescue
     would spend a turn to send nothing. Asked on a copy, so no wave opens; any doubt gives True."""
-    left = [s for s in event.get("sessions") or [] if s.get("kind") != "remote"]
+    left = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_why") != "perdida"]
     if spent_words(event):
         if destination_quota(event).spent:
             return False
@@ -3359,7 +3642,7 @@ def steps(event, scheduled=False):
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
     deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")
-                and s.get("resume_why") not in ("memoria", "reciente", *APPROVAL_WHY)]
+                and s.get("resume_why") not in ("memoria", *HELD_BACK, *APPROVAL_WHY)]
     if deferred:
         lines.append("Admisión por cupo: " + str(len(deferred)) + " sesiones quedan en estado «aplazada: cupo» "
                      "(no enviarlas todavía; salen en olas siguientes):")
@@ -3367,7 +3650,7 @@ def steps(event, scheduled=False):
             lines.append(f"  - {s.get('title') or '?'} ({s['sessionId']}) · aplazada: {s.get('resume_why') or 'cupo'}")
     recent = sum(s.get("resume_why") == "reciente" for s in event.get("sessions") or [])
     if recent:
-        lines.append(f"Además, {recent} acaban de escribir y puede que sigan trabajando: `mine` las vuelve a mirar y las lista "
+        lines.append(f"Además, {recent} acaban de escribir o de recibir su aviso y puede que sigan trabajando: `mine` las vuelve a mirar y las lista "
                      "si siguen paradas.")
     if (event.get("admission") or {}).get("memory"):
         lines.append("Admisión por memoria: la máquina despierta pocas sesiones a la vez, así que `mine` puede dejar "
@@ -3603,7 +3886,7 @@ def cmd_mine(args):
     by_quota = [s for s in deferred_left if s.get("resume_why") not in ("memoria", "reciente", *APPROVAL_WHY)]
     recent = [s for s in deferred_left if s.get("resume_why") == "reciente"]
     if recent:
-        deferred_block.append("Acaban de escribir y puede que sigan trabajando (no enviar ahora; en dos minutos se sabe, y salen "
+        deferred_block.append("Acaban de escribir o de recibir su aviso y puede que sigan trabajando (no enviar ahora; en unos minutos se sabe, y salen "
                               "en `mine` si siguen paradas):")
         deferred_block += [f"- {s.get('title') or '?'} · aplazada: reciente" for s in recent]
     if by_quota:
@@ -3651,10 +3934,19 @@ def cmd_mine(args):
     return 0
 
 
+def owed_why(s, at):
+    """Why the switch cannot be closed without this session, or None."""
+    why, held = s.get("resume_why"), not_now(s, at)
+    if held == "perdida":
+        return None
+    return held or ("su aviso no le llegó o no lo ha contestado" if attempts(s, at) or notices(s, at) else why if why in switch_event.WAITS else
+                    "cortada otra vez por el límite" if cut_again_at(s["cliSessionId"], at) else None)
+
+
 def cmd_done(args):
     """Only the claimant closes the event: a stale session reading old steps must not end what another handles.
-    While a supervisor still has to be sent its wake, whatever holds it, only --force closes it: a wake that leaves after the
-    switch was closed is refused as an old one. The rest keeps the old rule: no session id (the developer in a terminal) or
+    While a supervisor still has to be sent its wake, whatever holds it, or a notice that left has not been answered nor given up
+    (`not_now`), only --force closes it: a wake that leaves after the switch was closed is refused as an old one. The rest keeps the old rule: no session id (the developer in a terminal) or
     --force closes it."""
     caller = caller_id(args)
     with locked():
@@ -3667,10 +3959,9 @@ def cmd_done(args):
                 return 1
             waiting = [] if args.force else [r for r in supervisors_stopped(event) if not r["denied"] and not r["lost"]]
             owed = [supervisor_words(r) for r in waiting] + ([] if args.force or not caller else [
-                f"{s.get('title') or '?'} ({s['sessionId']}) · {s.get('resume_why') or 'cortada otra vez por el límite'}"
+                f"{s.get('title') or '?'} ({s['sessionId']}) · {why}"
                 for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])
-                and s["sessionId"] not in {r["sessionId"] for r in waiting}
-                and (s.get("resume_why") in switch_event.WAITS or cut_again_at(s["cliSessionId"], event["at"]))])
+                and s["sessionId"] not in {r["sessionId"] for r in waiting} for why in [owed_why(s, event["at"])] if why])
             if owed:
                 print("No: el cambio no ha terminado; estas sesiones siguen paradas y esperan su turno:\n" + "\n".join(
                     "- " + line for line in owed) + "\nVuelve a ejecutar `~/.claude/scripts/account-switch mine` más tarde. Si tu turno "
@@ -4221,6 +4512,9 @@ def audit_app_init(event, lines):
     return _check("app_init", title, "ok", [note])
 
 
+UNREAD = "está a medias, y el registro de la app no dice si la paró el cambio o ya estaba parada"
+
+
 def audit_resumed(event):
     """(c) Every session listed in the event ran a turn since the switch, or its record shows activity since the first
     claim (before it, a touched record proves no turn). Rows deferred on purpose are not differences."""
@@ -4228,10 +4522,18 @@ def audit_resumed(event):
     if not event.get("done") and not event_expired(event):
         return _check("resumed", title, "unknown", ["el cambio aún no ha terminado de reanudarlas"])
     since = event.get("first_claimed_at") or event.get("claimed_at") or event["at"]
-    details, unknown, deferred = [], [], []
+    details, unknown, named = [], [], found_late(event)
+    late = [f"encontrada tarde, no se le envía nada y decide la supervisora de su proyecto: {s.get('title')} ({s['sessionId']})"
+            for s in named if not s.get("unproven")]
+    late += [f"{UNREAD}; no se le envía nada: {s.get('title')} ({s['sessionId']})" for s in named if s.get("unproven") == "unread"]
+    deferred = [f"parada antes del cambio: la app no la cerró entonces; no se le envía nada: {s.get('title')} ({s['sessionId']})"
+                for s in named if s.get("unproven") not in (None, "unread")]
+    before = len(deferred)
     for s in event.get("sessions") or []:
         if s.get("sessionId") in owners and s.get("kind") != "remote":
             continue      # `audit_supervisors` says it, and one stop is told once
+        if s.get("kind") != "remote" and not_now(s, event["at"]) == "perdida" and not settled(s, event["at"]):
+            continue      # `audit_unanswered` names it
         if s.get("resume_deferred"):
             deferred.append(f"aplazada ({s.get('resume_why') or 'cupo'}): {s.get('title')} ({s['kind']})")
             continue
@@ -4248,11 +4550,11 @@ def audit_resumed(event):
         if (rec.get("lastActivityAt") or 0) / 1000 < since and not ran_turn_since(s.get("cliSessionId"), event["at"]):
             details.append(f"no reanudada: {s.get('title')} ({s['kind']}), sin actividad desde el cambio, hace "
                            f"{int((now() - event['at']) // 60)} min")
-    if details:
-        return _check("resumed", title, "difference", details + unknown + deferred)
+    if details or late:      # the ones found late are told apart (`audit_found_late`)
+        return _check("resumed", title, "difference", details + late + unknown + deferred, rows=None if details else [])
     if unknown:
         return _check("resumed", title, "unknown", unknown + deferred)
-    summary = f"{len(event.get('sessions') or []) - len(deferred)} sesiones con actividad después del aviso"
+    summary = f"{len(event.get('sessions') or []) + before - len(deferred)} sesiones con actividad después del aviso"
     return _check("resumed", title, "ok", [summary] + deferred)
 
 
@@ -4287,7 +4589,7 @@ def unreachable(event, sid, listed=False):
 
 def supervisors_stopped(event):
     """Every supervisor that the switch left without work, with the one reason that holds it, whether or not the switch was
-    closed: [{sessionId, title, why, denied, lost, cut}]. `cut`: when the limit stopped it again after its wake. `lost`: no wake can reach it (`unreachable`). One that came back and was
+    closed: [{sessionId, title, why, denied, lost, cut}]. `cut`: when the limit stopped it again after its wake. `lost`: no wake can reach it (`unreachable`), or two got no answer. One that came back and was
     cut after the life of the switch is stopped by something else."""
     if not event or not isinstance(event.get("sessions"), list):
         return []
@@ -4303,13 +4605,15 @@ def supervisors_stopped(event):
         cut = cut_again_at(s.get("cliSessionId") or "", event["at"])
         if cut is not None and not switch_event.belongs(event, cut, EVENT_TTL):
             continue
-        why = s.get("resume_why") or ("cupo" if s.get("resume_deferred") else None)
+        why = "perdida" if not_now(s, event["at"]) == "perdida" else \
+            s.get("resume_why") or ("cupo" if s.get("resume_deferred") else None)
         adm = event.get("admission") or {}
         words = {"aprobación": approval_words(s),
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
-                 "reciente": "acaba de escribir y puede que siga trabajando: se vuelve a mirar en dos minutos"
-                 if why == "reciente" and maybe_working(s, event["at"]) else None,
+                 "reciente": "acaba de escribir o de recibir su aviso y puede que siga trabajando: se vuelve a mirar en unos minutos"
+                 if not_now(s, event["at"]) == "reciente" else None,
+                 "perdida": lost_words(s, event["at"]) if why == "perdida" else None,
                  "cupo": unread_words(event) or
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
@@ -4321,7 +4625,7 @@ def supervisors_stopped(event):
             words = "su aviso no se ha enviado o no le llegó" if event.get("claimed_by") else \
                 "ninguna sesión se ha encargado de despertarlas: abre una nueva en la app y escribe cualquier cosa"
         out.append({"sessionId": s["sessionId"], "title": s.get("title") or "?", "why": words, "denied": why == "denegada",
-                    "lost": False, "cut": cut})
+                    "lost": why == "perdida", "cut": cut})
     projects = {lock.get("session_id"): lock.get("project") for lock in supervisor_locks()} if lost else {}
     return out + [{"sessionId": sid, "title": record_elsewhere(sid).get("title") or f"la supervisora de {projects.get(sid) or '?'}",
                    "why": why, "denied": False, "lost": True, "cut": None} for sid, why in lost.items()]
@@ -4341,6 +4645,50 @@ def held_since(event, row=None):
 
 def is_late(event, row):
     return now() - held_since(event, row) >= RESUME_ADMISSION["supervisors_late_min"] * 60
+
+
+def audit_found_late(event):
+    """(c4) The sessions found too late, or that the switch may have cut and the app's log does not say, in a project that no
+    supervisor looks after: `CUT <id> switch` reaches nobody, so he is told. One that had stopped before the switch is not here.
+    When there is none, a check only if he was told of one, as in `audit_unanswered`."""
+    title = "ninguna sesión quedó sin que nadie lo supiera"
+    late = [s for s in found_late(event) if s.get("unproven") in (None, "unread") and not supervised(s.get("cwd"))]
+    if not late:
+        told = "found_late" in (event.get("audit_said") or {}) or any(k.startswith("found_late:") for k in audit_told(event))
+        return [_check("found_late", title, "ok", ["ninguna"], rows=[])] if told else []
+    rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "stop": 0,
+             "why": (f"{UNREAD}, y su proyecto no tiene supervisora" if s.get("unproven") else
+                     "quedó a medias en el cambio, se encontró tarde y su proyecto no tiene supervisora") + "; ábrela tú si aún hace falta"}
+            for s in late]
+    return [_check("found_late", title, "difference", [f"{r['name']} · {r['why']}" for r in rows],
+                   wrong="Sesiones que el cambio de cuenta dejó a medias", rows=rows)]
+
+
+def supervised(cwd):
+    """True when a supervisor looks after the project of this folder, one that is neither archived nor asleep by his order."""
+    try:
+        import resume_cost
+        root = resume_cost.project_of_cwd(cwd)[1]
+    except Exception:
+        root = None
+    root = os.path.realpath(root or cwd or "/")
+    return any(os.path.realpath(lock["checkout"]) == root and not leave_alone(lock.get("session_id") or "", lock["checkout"])
+               for lock in supervisor_locks() if isinstance(lock.get("checkout"), str) and lock["checkout"])
+
+
+def audit_unanswered(event):
+    """(c3) The sessions, supervisors aside (c2), that did not answer two notices: nothing else is sent to them, so they are named.
+    When there is none, a check only if he was told of one: it takes that out of the notice."""
+    owners, title = lock_owners(), "las sesiones contestaron a su aviso"
+    rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "why": lost_words(s, event["at"]), "stop": 0}
+            for s in {s["sessionId"]: s for s in (event.get("woken") or []) + event.get("sessions", [])}.values()
+            if s.get("kind") != "remote" and s["sessionId"] not in owners and not settled(s, event["at"])
+            and not_now(s, event["at"]) == "perdida"]
+    if not rows:
+        told = "unanswered" in (event.get("audit_said") or {}) or any(k.startswith("unanswered:") for k in audit_told(event))
+        return [_check("unanswered", title, "ok", ["todas las avisadas contestaron"], rows=[])] if told else []
+    return [_check("unanswered", title, "difference", [f"{r['name']} · {r['why']}" for r in rows],
+                   wrong="Sesiones no recuperadas tras el cambio de cuenta", rows=rows)]
 
 
 def audit_supervisors(event):
@@ -4388,11 +4736,12 @@ def tell_stopped():
             if late and late.get("id") == event.get("id"):
                 late.update({k: event[k] for k in ("stopped_seen", "progress_at") if k in event})
                 save(EVENT, late)
-    checks = [audit_supervisors(event)]
+    checks = [audit_supervisors(event)] + audit_unanswered(event) + audit_found_late(event)
     if rc_overdue(event) and not event_expired(event):
         checks.append(audit_remote(event, app_log_since(event["at"] - LOGOUT_BEFORE)))
     audit_notify(event, checks)
-    return [f"SWITCH-STOPPED {r['name']} · {r['why']}" for r in checks[0]["rows"]]
+    return [f"SWITCH-STOPPED {r['name']} · {r['why']}" for r in checks[0]["rows"] + [
+        r for c in checks if c["check"] == "unanswered" for r in c["rows"]]]
 
 
 def told_by_switch():
@@ -4460,7 +4809,7 @@ def run_audit(event):
     sidebar, plan = audit_sidebar(event, items)
     checks = [audit_records(), audit_app_init(event, lines), audit_resumed(event), audit_supervisors(event),
               audit_remote(event, lines), sidebar,
-              audit_projects_order(event, items)]
+              audit_projects_order(event, items)] + audit_unanswered(event) + audit_found_late(event)
     return checks, plan
 
 
@@ -4634,8 +4983,9 @@ def audit_notify(event, checks):
 
 def differences_text(said):
     """What the notice says of these differences, {check: its lines}. The sessions are all named; the rest may be many."""
-    named = [line for check in ("supervisors", "remote_control") for line in said.get(check, [])]
-    lines = [line for check, those in said.items() if check not in ("supervisors", "remote_control") for line in those]
+    by_name = ("supervisors", "unanswered", "found_late", "remote_control")
+    named = [line for check in by_name for line in said.get(check, [])]
+    lines = [line for check, those in said.items() if check not in by_name for line in those]
     more = [f"y {len(lines) - NOTICE_LINES} diferencias más, en el detalle"] if len(lines) > NOTICE_LINES else []
     hints = []
     if "sidebar" in said:

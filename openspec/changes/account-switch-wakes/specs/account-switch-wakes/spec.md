@@ -57,6 +57,90 @@ that left because of a mark he lifts later SHALL come back at the next claim.
 - **WHEN** it answers after the switch, gets the notice from another claimer or is asleep by order
 - **THEN** it is sent nothing
 
+### Requirement: The switch is for every session
+A work session SHALL be looked at again in every pass exactly as a supervisor is: one that the switch cut inside a turn, also in the
+middle of a command, of a thought or between a text and its tool, and one whose record or conversation could not be read when the
+switch was noticed. What decides is what was open at the moment of the switch, never what came after it. The approval of an
+expensive resume, the admission by memory and the text of a paused project stay as they are.
+
+#### Scenario: Cut in the middle of a command
+- **GIVEN** a work session whose last entry is a tool call without its result
+- **WHEN** the account changes
+- **THEN** it is listed by the switch, or by the next pass when it could not be read then, and it is sent its notice once
+
+#### Scenario: Found too late
+- **GIVEN** a work session that the switch cut and that no pass could see
+- **WHEN** it is found more than 60 minutes after the switch, whether or not the switch was closed
+- **THEN** it is sent nothing and the switch does not open again: the audit names it, and `supervisor-lock wait --owner` tells the
+  supervisor of its project, who decides
+
+#### Scenario: Found too late and nobody supervises its project
+- **GIVEN** one found too late in a project without a supervisor
+- **THEN** the audit says that something differs, and the owner is told its name once
+
+#### Scenario: It had a turn since
+- **WHEN** it ran any turn after the switch, whoever started it
+- **THEN** the switch did not leave it stopped, and it is sent nothing
+
+#### Scenario: The last lines of the process that was stopped
+- **GIVEN** an answer dated within five seconds after the switch, with no prompt after the switch before it
+- **THEN** it belongs to the turn that was cut, and the session is sent its notice
+
+#### Scenario: It was stopped before the switch
+- **GIVEN** a work session with an unfinished turn whose last entry is more than fifteen minutes older than the logout, and that the app
+  did not close at the logout
+- **THEN** it is sent nothing: the audit names it, and `supervisor-lock wait --owner` tells the supervisor of its project
+- **AND** when the app's log says later that it was closed then, it is sent its notice as the others
+
+#### Scenario: The app's log does not show the switch
+- **GIVEN** the same session, and a log that cannot be read or that shows no process closed at the switch
+- **THEN** nothing proves that it was stopped before: the audit says that something differs, and when nobody supervises its project the
+  owner is told once, by its name
+- **AND** a log that was read once counts for the whole life of the switch, also after it rotates
+
+#### Scenario: The owner, or the pause of its project, had stopped it
+- **GIVEN** a turn that ends in «interrupted by user», or whose last entry is older than the pause of its project
+- **THEN** it is sent nothing and is not named; an interruption in the moment when the app closes it at the logout is the app's, and is a cut
+
+#### Scenario: Nothing was cut
+- **WHEN** it works, ended its turn by itself, is archived, was quiet long before the switch or the owner is writing in it
+- **THEN** it is sent nothing
+
+### Requirement: A notice settles nothing, the answer after it does
+A session that was sent a notice and did not answer SHALL be sent a second one ten minutes later (fifteen when its process was born
+after the switch and lives), and never a third. A send that the app refused is not a notice: it is tried again every ten minutes for the
+hour in which everybody is brought back. The app's answer says it, in the conversation of the sender; without one, the conversation of the
+recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice. The message
+gate writes down each notice it lets go, and judges each send with the same rule as the list. `done` does not close the switch
+while a notice waits for its answer. A later cut by the limit counts anew.
+
+#### Scenario: It died before answering
+- **GIVEN** a session that holds its notice and has no answer after it
+- **WHEN** ten minutes have passed
+- **THEN** it is listed again and sent the second one, by the same claimant or another
+
+#### Scenario: The app refuses it
+- **GIVEN** sends that the gate let go and the app refused
+- **WHEN** the reason is over within the hour
+- **THEN** the next send is its first notice; after the hour, the owner is told that the app did not deliver them
+
+#### Scenario: Two without an answer
+- **WHEN** the second one is not answered either
+- **THEN** the gate refuses a third, `done` closes the switch, and the owner is told its name once
+
+### Requirement: No doubt is for ever
+A session that wrote after the switch and has not answered yet SHALL be held as one that may be working for two minutes since it wrote,
+or longer while its process, born after the switch, lives; whatever its kind, for the gate as for the list, and fifteen minutes at
+most since its last entry: a new one begins another doubt. A file dated in the future says nothing: the date inside its last line decides, and without one the session was cut.
+
+#### Scenario: A file dated in the future
+- **WHEN** its conversation has a date later than now
+- **THEN** it is sent its notice as any other, and the claimant ends
+
+#### Scenario: A long thought
+- **GIVEN** a session that the app opened again after the switch and that is silent for three minutes
+- **THEN** it is sent nothing, and it is settled when it answers
+
 ### Requirement: A place in a wave is for a row that can go
 A row that waits for the approval, or that the owner refused, SHALL NOT take a place in a wave, and SHALL give back the one it
 had. The next candidate SHALL be asked and take the place in the same pass. A wave SHALL NOT grow beyond its size. A place

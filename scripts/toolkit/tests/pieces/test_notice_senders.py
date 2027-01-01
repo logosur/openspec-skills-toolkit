@@ -589,6 +589,24 @@ class SwitchNotice(hard.World):
             self.assertIn('local_sup0', text)
             self.assertNotIn('acaba de escribir', text)
 
+    def test_sessions_that_answered_no_notice_are_named_until_they_are_back(self):
+        """Not supervisors: `audit_unanswered` names them, all of them, and the one that came back leaves."""
+        self.start(supervisors=0, workers=5)
+        event = self.event()
+        for s in event['sessions']:
+            s['sent'] = [hard.NOW + 60, hard.NOW + 700]
+        self.mod.save(self.mod.EVENT, event)
+        ids = [s['sessionId'] for s in event['sessions'] if s['kind'] != 'remote']
+        text = self.tick(0.6)['text']
+        for sid in ids:
+            self.assertIn(sid, text)
+        for sid in ids[1:]:
+            self.say(sid.removeprefix('local_'), self.now + 5)
+        self.assertEqual(ids[:1], [sid for sid in ids if sid in self.tick(0.7)['text']])
+        self.say(ids[0].removeprefix('local_'), self.now + 5)
+        self.tick(0.8)
+        self.assertEqual({}, self.open())
+
     def test_a_notice_without_its_record_goes_with_an_audit_that_finds_all_well(self):
         self.start(supervisors=1)
         with mock.patch.object(self.mod, 'mark_told'):      # whoever told him died before keeping it

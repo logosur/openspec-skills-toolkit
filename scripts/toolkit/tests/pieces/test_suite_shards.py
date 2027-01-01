@@ -73,6 +73,23 @@ class Never(unittest.TestCase):
     def setUpClass(cls): raise RuntimeError('no')
     def test_never(self): pass
 '''
+FORESEEN = '''
+import unittest
+class X(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_known(self): self.fail()
+    @unittest.expectedFailure
+    def test_known_too(self): self.fail()
+    def test_fine(self): pass
+'''
+REAL_TOO = FORESEEN + '''
+    def test_real(self): self.fail()
+    def test_breaks(self): raise RuntimeError('no')
+'''
+MENDED = FORESEEN + '''
+    @unittest.expectedFailure
+    def test_mended(self): pass
+'''
 HOME_PROBE = '''
 import os, unittest
 class D(unittest.TestCase):
@@ -271,6 +288,36 @@ class RunnerTests(Tree):
         done = self.run_runner(timeout=60, shards_n=3)
         self.assertEqual(done.stdout.splitlines()[-1], 'FAILED (failures=1, errors=0, skipped=2)')
 
+    def test_an_expected_failure_is_no_failure_and_is_counted_apart(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_known.py', FORESEEN)
+        for shards_n in (0, 1):
+            done = self.run_runner(timeout=60, shards_n=shards_n)
+            self.assertEqual(done.returncode, 0, done.stdout)
+            self.assertEqual(done.stdout.splitlines()[-1], 'OK (expected failures=2)')
+            self.assertNotIn('red files', done.stdout)
+
+    def test_a_real_failure_next_to_expected_ones_keeps_its_number(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_real.py', REAL_TOO)
+        done = self.run_runner(timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], 'FAILED (failures=1, errors=1, expected failures=2)')
+        self.assertIn('suite-shards: red files: tests/test_real.py\n', done.stdout)
+
+    def test_an_unexpected_success_alone_is_red_by_the_exit_code_of_its_file(self):
+        """The counts say nothing of it: only its process ends in red."""
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_mended.py', MENDED)
+        done = self.run_runner(timeout=60, shards_n=0)
+        line = 'FAILED (expected failures=2, unexpected successes=1)'
+        self.assertIn(f'\n{line}\n', done.stdout)
+        self.assertEqual(shards.parse_log(f'Ran 4 tests in 0.1s\n\n{line}\n'), (4, 0, 0, 0, 2))
+        self.assertRegex(done.stdout, r'finished in \d+s: FAILED \(exit 1\) \(tests/test_mended\.py\)')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], 'FAILED (failures=0, errors=1, expected failures=2)')
+        self.assertRegex(done.stdout, r'1 problem\(s\): shard \d/2\nsuite-shards: red files: tests/test_mended\.py\n')
+
     def test_a_count_that_differs_from_discover_fails_the_step(self):
         self.put('tests/test_ok.py', PASSING)
         done = self.run_runner('--expect-tests', '4', timeout=60, shards_n=1)
@@ -285,6 +332,7 @@ class RunnerTests(Tree):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn('FAILED (failures=0, errors=', done.stdout.splitlines()[-1])
         self.assertIn('problem(s):', done.stdout)
+        self.assertIn('suite-shards: red files: tests/test_die.py\n', done.stdout)
 
     def test_a_file_cut_half_way_is_red_and_its_missing_tests_are_named(self):
         self.put('tests/test_ok.py', PASSING)
@@ -508,6 +556,22 @@ class FullSuiteScriptTests(Tree):
         lines = done.stdout.splitlines()
         self.assertEqual(lines[-2], 'full-suite: tests=3 failures=0 errors=0 steps_failed=0', done.stdout)
         self.assertEqual(lines[-1], 'exit=0')
+
+    def test_the_summary_line_gives_the_expected_failures_apart(self):
+        """In parallel and in series, where unittest itself writes the line that is read."""
+        for text, counts, code in ((FORESEEN, 'tests=3 failures=0 errors=0 expected_failures=2 steps_failed=0', 0),
+                                   (REAL_TOO, 'tests=5 failures=1 errors=1 expected_failures=2 steps_failed=1 failed: step', 1),
+                                   (MENDED, None, 1)):
+            self.put('tests/test_known.py', text)
+            for runner in (f'python3 "{SHARDS_PY}" run --root "{self.root}" --tests-dir tests --shards 0 --timeout 60',
+                           f'env -C "{self.root}" python3 -B -m unittest discover -s tests -t .'):
+                with self.subTest(code=code, counts=counts, runner=runner.split()[0]):
+                    lines = self.bash(f'source "{FULL_SUITE}"; run_step step {runner}; summary; echo "exit=$?"').stdout.splitlines()
+                    self.assertEqual(lines[-1], f'exit={code}')
+                    if counts:
+                        self.assertEqual(lines[-2], f'full-suite: {counts}')
+                    else:
+                        self.assertRegex(lines[-2], r'^full-suite: tests=4 failures=0 errors=[01] expected_failures=2 steps_failed=1 ')
 
 
 if __name__ == '__main__':
