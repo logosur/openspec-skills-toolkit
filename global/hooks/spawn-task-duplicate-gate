@@ -11,7 +11,8 @@ hand-over with a similar title is legitimate, and a false deny would stall it), 
 developer on a card) and a `proposal_id`-only call (the proposal already passed this gate).
 
 The hook keeps a registry of the cards it let through (`~/.claude/state/spawn-task-gate/chips.json`, 48 h, under
-flock so two sessions racing see each other) and denies a card that says the same thing as one already offered for
+flock so two sessions racing see each other). One whose launch failed, or was denied by another control, is taken out
+when it is looked at: its result is in the conversation that made the call. Without a result to read it counts. It denies a card that says the same thing as one already offered for
 the same project:
 
   - title + tldr share enough words (Jaccard >= 0.33), AND
@@ -37,6 +38,7 @@ GATED_INITIATIONS = ("own_initiative",)
 TTL = 48 * 3600
 KEEP = 7 * 24 * 3600
 OK_MARK = "[duplicate-ok]"
+MAX_READ = 8 << 20     # the result of a call comes soon after it
 MIN_TEXT = 0.33
 MIN_ANCHORS = 2
 MIN_NAME = 0.5
@@ -112,6 +114,28 @@ def log(sid: str, action: str, title: str, why: str) -> None:
         pass
 
 
+def launch_failed(chip: dict) -> bool:
+    """True when the conversation that launched a card holds the error of that call. Any doubt is False."""
+    call, path = chip.get("call"), chip.get("transcript")
+    if not call or not path:
+        return False
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(chip.get("pos") or 0)
+            read = 0
+            for line in fh:
+                read += len(line)
+                if b"tool_result" in line and call.encode() in line:
+                    for item in json.loads(line)["message"]["content"]:
+                        if isinstance(item, dict) and item.get("tool_use_id") == call:
+                            return bool(item.get("is_error"))
+                if read > MAX_READ:
+                    break
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return False
+
+
 def live_session_named_like(title: str, root: str, my_sid: str):
     want = words(title)
     for path in glob.glob(os.path.join(SESSIONS, "*.json")):
@@ -174,12 +198,17 @@ def main() -> int:
             chips = []
         chips = [c for c in chips if now - c.get("ts", 0) < KEEP]
 
+        failed = []
         for c in chips:
             if c.get("root") != root or now - c.get("ts", 0) > TTL:
                 continue
             text = jaccard(set(mine["t"]), set(c["t"]))
             shared = len(set(mine["a"]) & set(c["a"]))
             if text >= MIN_TEXT and shared >= MIN_ANCHORS:
+                if launch_failed(c):
+                    failed.append(c)
+                    log(sid, "failed-launch", c["title"], "its launch failed: it is not a card")
+                    continue
                 ago = int((now - c["ts"]) / 60)
                 who = "esta misma sesión" if c.get("sid") == sid else f"la sesión {c.get('sid', '?')[:8]}"
                 why = f"«{c['title']}» ({who}, hace {ago} min; texto {text:.2f}, {shared} anclas compartidas)"
@@ -188,7 +217,9 @@ def main() -> int:
                     f"spawn-task-duplicate-gate: ya se ofreció un chip igual para este proyecto: {why}. "
                     "No lo repitas: dos sesiones haciendo el mismo arreglo es trabajo tirado. "
                     "Sigue con el que ya existe y dile al desarrollador en una línea cuál es (qué chip y qué sesión), "
-                    f"sin preguntarle nada. Solo si él ya ha pedido aquí otro aparte, repite la llamada con «{OK_MARK}» "
+                    "sin preguntarle nada. Si es algo que él ordenó y nadie lo está haciendo ya, no lo dejes esperando a que "
+                    "pulse una tarjeta: hazlo aquí o ábrelo con initiation «user_asked». Solo si él ya ha pedido aquí otro "
+                    f"aparte, repite la llamada con «{OK_MARK}» "
                     "al principio del título.",
                     f"chip duplicado de «{c['title'][:50]}»",
                 )
@@ -204,7 +235,14 @@ def main() -> int:
                 f"sesión viva «{named[:50]}»",
             )
 
-        chips.append({"ts": now, "sid": sid, "root": root, "title": title, **mine})
+        transcript = payload.get("transcript_path") or ""
+        try:
+            pos = os.path.getsize(transcript)
+        except OSError:
+            pos = 0
+        chips = [c for c in chips if c not in failed]
+        chips.append({"ts": now, "sid": sid, "root": root, "title": title, "call": payload.get("tool_use_id"),
+                      "transcript": transcript, "pos": pos, **mine})
         tmp = path + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(chips, fh)
