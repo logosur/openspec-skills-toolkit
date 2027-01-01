@@ -6,7 +6,7 @@ interrupted; other rules, skills and hook texts SHALL point to it. He SHALL be i
 needed and neither the session nor its subagents can determine whether they can go on safely. Seriousness, importance,
 urgency, presence and fear of being wrong are not criteria. The admitted reasons are those of `interruption-control`.
 
-#### Scenario: The outcomes
+#### Scenario: The three outcomes
 - **WHEN** a session applies the test
 - **THEN** what is not allowed is not done, is noted and stops nothing else; a question with an admitted reason is shown when
   `interruption-control` says; anything else is decided, noted and told

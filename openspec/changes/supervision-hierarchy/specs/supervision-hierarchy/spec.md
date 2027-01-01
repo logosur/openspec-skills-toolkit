@@ -21,30 +21,30 @@ of any other lock SHALL be refused with exit 7 and SHALL name how it ends instea
 - **THEN** it is refused with exit 7 and the mission is named
 
 ### Requirement: H2 The root executes nothing
-In the root's session a tool call SHALL be denied when it changes a product file, runs a git command that writes, runs
-`integrate`, matches the project's `deploy_commands`, or launches a suite. The denial SHALL give the command that opens a
-mission. Reading, messages, supervision commands, its registry, the queue and launching subagents SHALL NOT be denied.
+In the root's session a call that certainly does one of these SHALL be denied: writing a file outside the supervision
+folder, merging, pushing to the main branch, merging a pull request, launching a workflow, releasing, deploying, or
+installing. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it: it is the
+source of a mission. Reading, messages, supervision commands, its registry, the queue and launches SHALL NOT be denied.
 
-#### Scenario: Deployment commands not declared
+#### Scenario: Each certain case
+- **GIVEN** `root_executes: deny`
+- **WHEN** the root edits a source file, redirects a command into one, or runs `git merge x`, `git push origin HEAD:main`,
+  `supervisor-lock integrate -- make merge`, `gh pr merge 7`, `gh api -X PUT …/pulls/7/merge`, `gh workflow run x.yml`,
+  `gh release create v2`, `git push --tags` or the installer of the toolkit
+- **THEN** each call is denied, and the text names `mission open`
+
+#### Scenario: A push without a branch
+- **WHEN** the root runs `git push` with the main branch checked out, and then with a work branch checked out
+- **THEN** the first is denied and the second is not
+
+#### Scenario: The root deploys a project that declares nothing
 - **GIVEN** a project without `deploy_commands`
-- **WHEN** the root lists its project
-- **THEN** it says that deployments are not enforced there
-
-#### Scenario: The root integrates
-- **WHEN** the root runs `git merge feature/x`, `git push` or `supervisor-lock integrate -- make merge`
-- **THEN** the call is denied and the text names `mission open`
-
-#### Scenario: The root edits
-- **WHEN** the root edits a source file, or ticks a box of a `tasks.md` that git tracks
-- **THEN** the call is denied
-
-#### Scenario: The root deploys
-- **GIVEN** a project whose `deploy_commands` has `make deploy*`
-- **WHEN** the root runs `make deploy-staging`
-- **THEN** the call is denied
+- **WHEN** the root runs `make deploy-staging`, `./bin/deploy` or `npm publish`
+- **THEN** each is denied by the built-in list
 
 #### Scenario: The root audits
-- **WHEN** the root runs `git fetch`, `git log`, `supervisor-lock sessions`, reads a file or writes its registry
+- **WHEN** the root runs `git fetch`, `git log`, `supervisor-lock sessions`, `gh run list`, `actions-launch --check`, reads
+  a file, or writes its registry, its session's temporary folder, its memory or a folder of `root_write_dirs`
 - **THEN** nothing is denied
 
 #### Scenario: The developer orders something in the root's session
@@ -52,15 +52,50 @@ mission. Reading, messages, supervision commands, its registry, the queue and la
 - **WHEN** the root edits the file of the button
 - **THEN** the call is denied, and the same order is accepted as the source of a mission
 
-#### Scenario: The root's subagent without a mission
-- **WHEN** a subagent of the root changes a product file that is not in the worktree of a mission it carries
-- **THEN** the call is denied and tells it to report to the root
+### Requirement: H37 What is doubtful is counted, not denied
+An inline program, a command that cannot be parsed, a commit, a push of another branch, a suite and a copy to another
+machine SHALL pass in the root's session and SHALL be recorded with the time, the class, the first word and the sign that
+was seen, never the whole command. `supervisor-lock root-gate --report` SHALL print, by class, how many were counted and
+denied in a period. Which classes are denied later SHALL be decided with that report.
+
+#### Scenario: An inline program
+- **WHEN** the root runs `python3 - <<'E'` with a text that opens a file to write
+- **THEN** it passes, and the report has one more of the class `inline`, with the sign «write»
+
+#### Scenario: A command that cannot be read
+- **WHEN** the root runs a command whose target is built by another command
+- **THEN** it passes and is counted as `unparsed`; the reader of shell writes says «could not read» and not «writes nothing»
+
+#### Scenario: A certain case next to a doubtful one
+- **GIVEN** `root_executes: deny`
+- **WHEN** the root runs an inline program followed by `git push origin main` in the same line
+- **THEN** it is denied for the push
+
+### Requirement: H38 The denial is switched on first in one project
+`root_executes` SHALL be `count` or `deny`, with `count` as the value shipped: the certain cases pass and are recorded as
+denials that would have been. A project SHALL be able to declare `deny` in its own override without any approval, because
+it restricts. In both modes the round of the root SHALL say the mode and the count since the last one.
+
+#### Scenario: Counting
+- **GIVEN** a project without the key
+- **WHEN** the root runs `git merge x`
+- **THEN** it passes and the report has it as `would-deny merge`
+
+#### Scenario: Switched on in one project
+- **GIVEN** two projects, one with `root_executes: deny` in its override
+- **WHEN** both roots run `git merge x`
+- **THEN** only the one of that project is denied
+
+#### Scenario: The control breaks
+- **GIVEN** a root control that raises an exception on any input, in either mode
+- **WHEN** the root runs a command
+- **THEN** it passes, the error is logged, and the next round of the root says that the control is not working
 
 ### Requirement: H3 The role of every session can be read
 `supervisor-lock role --session <id>` and the row of `supervisor-lock sessions` SHALL give, for every session of the
-project, its role (`root`, `feature`, `support`, `questions`, `closing`, `reports`, `usage`, `replaced` or `none`), where
-that is known from, its owner, its mission, its finish and its deadline. No session SHALL be answered with «no role
-needed». A role that a lock states SHALL be read from the lock and not stored again.
+project, its role (`root`, `feature`, `support`, `answer`, `questions`, `closing`, `reports`, `usage`, `replaced` or `none`),
+its owner, its mission, its finish and its deadline. A role that a lock states SHALL be read from the lock. The title the
+app shows SHALL carry the project, the role and the mission, except one that the developer wrote.
 
 #### Scenario: A supervisor
 - **WHEN** the role of the owner of the `main` lock is asked
@@ -71,34 +106,39 @@ needed». A role that a lock states SHALL be read from the lock and not stored a
 - **WHEN** the root lists the sessions
 - **THEN** its role is `none` and it is a finding of H7
 
+#### Scenario: What he sees in the app
+- **GIVEN** a session with the mission «export of invoices» and a title that names neither
+- **WHEN** `titles` runs
+- **THEN** it prints one `RENAME` line with the project, «funcionalidad» and «export of invoices», and none for a session he titled
+
 #### Scenario: A replaced supervisor
 - **GIVEN** a lock whose `reclaimed_from` names a session that is not archived
 - **WHEN** its role is asked
 - **THEN** the answer is `replaced` and its owner is the new supervisor
 
 ### Requirement: H4 Work starts with a mission
-`supervisor-lock mission open` SHALL record a goal, its source with its reference, the kind, the owner, the finish, the
-deadline, the budget and a stored copy of the brief, and SHALL refuse with exit 2 when the goal, the source or the finish is missing.
-Only the root SHALL open a mission, or a mission supervisor one that hangs from its own.
+`supervisor-lock mission open` SHALL record in one line a goal, its source with its reference, the kind (`feature`,
+`support` or `answer`), the owner and the finish, and SHALL exit 2 when the goal, the source or the finish is missing. Only
+the root SHALL open one, or a mission supervisor one that hangs from its own. The same change SHALL NOT have two open.
 
 #### Scenario: The finish of a feature
-- **WHEN** a feature mission is opened
-- **THEN** its finish includes its steps, its tasks, its integration, its deployment where authorized, and its proofs
-
-#### Scenario: The finish of a support mission
-- **WHEN** a support mission is opened with a finish that names no result to look at
-- **THEN** it is refused
+- **WHEN** a feature mission is opened without a written finish
+- **THEN** it gets its steps, its tasks, its integration, its deployment where authorized, and its proofs
 
 #### Scenario: No finish
-- **WHEN** the root opens a support mission without a finish
+- **WHEN** the root opens a support mission without a finish, or with one that names no result to look at
 - **THEN** it exits 2, names the field and records nothing
 
-#### Scenario: A brief with a mission
-- **GIVEN** an open mission
-- **WHEN** the root opens a session whose brief has the line of the role with that mission
+#### Scenario: A question he asked in a conversation
+- **GIVEN** a session that he opened to get an answer
+- **WHEN** a mission of kind `answer` is opened with his message as its source
+- **THEN** no finish is asked for: it is a reply after that message, no work of its own on disk, and nothing running
+
+#### Scenario: A session opened with a mission
+- **WHEN** the root opens a session whose brief has the line of the role with an open mission
 - **THEN** the role record of the new session names the mission, and the mission names the session as its carrier
 
-#### Scenario: A brief without a mission
+#### Scenario: A session opened without one
 - **WHEN** the root calls `start_session` for its project with a role line and no mission
 - **THEN** the call is denied and the text gives the command that opens one
 
@@ -128,19 +168,19 @@ be shown with them under it. Other projects SHALL never appear.
 - **THEN** the same sessions as before this change are listed
 
 ### Requirement: H6 Progress is measured on disk
-The state of a mission SHALL come from what its branch, its change, its recorded turns and its named result show. A
-message, an uncommitted file, a renewed wait or a new subagent SHALL NOT count as progress. A wait SHALL stop the deadline
-only when it is a cloud run, a queued job, a turn, another mission or a third party, recorded with its identifier and its
-end, and only until that end.
+Progress SHALL be a new commit of the branch of the mission, a ticked task, a step of the flow, a proof that stopped being
+pending, or the result the mission named. A message, an uncommitted file, a renewed wait or a new subagent SHALL NOT be
+progress. A wait SHALL stop the deadline only when it is a cloud run, a queued job, another mission or a third party,
+recorded with its identifier and its end, and only until that end.
 
 #### Scenario: It says that it is almost done
-- **GIVEN** a mission without a commit, a ticked task or a new proof for longer than `progress_min`
+- **GIVEN** a mission without progress for longer than `progress_min`
 - **WHEN** its session writes that it is almost done
 - **THEN** the mission is still due
 
 #### Scenario: A commit
 - **WHEN** a commit reaches its branch
-- **THEN** the deadline starts again and the ladder goes back to the start
+- **THEN** the deadline starts again and nothing is due
 
 #### Scenario: A wait that ended
 - **GIVEN** a mission waiting for a cloud run until 10:00
@@ -148,19 +188,20 @@ end, and only until that end.
 - **THEN** the deadline runs again
 
 ### Requirement: H7 What nobody specified is a finding the root settles
-A session, a lock of a scope, or a linked worktree or branch with recent commits that belongs to the project and to no
-mission SHALL be a `NOMISSION` finding with what it is and who launched it if that is known. When an order, a
-specification or the written goal of the project backs it, the root SHALL give it a mission. Otherwise it SHALL ask that
-session once for its reason and, without a written one, stop it with everything kept and tell the developer.
+A session, the lock of a scope, or commits on the main branch that belong to the project and to no mission SHALL be a
+`NOMISSION` finding. When an order, a specification or the written goal of the project backs it, the root SHALL give it a
+mission; otherwise it SHALL ask that session once and, without a written reason, stop it with everything kept and tell the
+developer. Each round SHALL have one free line: what the root saw that fits no list, or «nothing».
 
 #### Scenario: A session nobody gave a mission
 - **GIVEN** an idle session of the project without a mission
 - **WHEN** the watcher of the root looks
-- **THEN** it ends with `NOMISSION` and the identifier of the session
+- **THEN** it ends with `NOMISSION session <id>`
 
-#### Scenario: An order backs it
-- **WHEN** the root opens a mission for it with its source
-- **THEN** the finding is gone, and the session keeps its conversation and its work
+#### Scenario: Commits that no mission explains
+- **GIVEN** two commits on the main branch since the last round that no mission recorded as its integration
+- **WHEN** the watcher looks
+- **THEN** it gives one `NOMISSION commits <first>..<last>` with who wrote them, and not again once the root settled it
 
 #### Scenario: Nothing backs it
 - **GIVEN** a session asked for its reason a round ago, with no answer that names an order or a specification
@@ -176,187 +217,171 @@ session once for its reason and, without a written one, stop it with everything 
 - **WHEN** the root looks
 - **THEN** that order is its source, and it is never stopped for lack of one
 
-#### Scenario: Another project
-- **GIVEN** a session of another repository without a mission
-- **WHEN** the root looks
-- **THEN** there is no finding
+#### Scenario: What fits no list
+- **WHEN** the root closes its round without the free line
+- **THEN** `beat` says that it is missing, and the round is not counted as done
 
 ### Requirement: H8 The ladder of obligation
-For a mission without progress the root SHALL go through ask, order and reassign, in that order and with the times of
-`progress_min`, `round_min` and the hour of the order. `mission step` SHALL refuse a step out of order or before its time.
-Reassigning SHALL save the work of the former carrier and leave that one to be closed. After `max_carriers` without a
-finish the mission SHALL be redefined, split or parked by a recorded decision.
-
-#### Scenario: It does not answer
-- **GIVEN** a mission asked for its result, with no progress after `round_min`
-- **WHEN** the watcher looks
-- **THEN** it gives `MISSION <id> due:order`
+A mission without progress for `progress_min` SHALL be `due:order`: the root sends one concrete action with its proof and
+its hour, `order_max_min` at most. When that hour passes without progress, or the carrier ended without `done`, it SHALL
+be `due:replace`: the root saves the work and gives the mission to another carrier, or closes it with its reason.
+`mission step` SHALL refuse a step out of order, before its time, or whose message is not in the transcript of the carrier.
 
 #### Scenario: It obeys
 - **GIVEN** an order with its hour
 - **WHEN** a commit that the mission lacked arrives before that hour
-- **THEN** the ladder is back at the start and nothing else is due
+- **THEN** nothing else is due, and the next deadline is `progress_min` from that commit
 
 #### Scenario: It does not obey
 - **GIVEN** the hour of the order passed without progress
 - **WHEN** the watcher looks
-- **THEN** it gives `MISSION <id> due:reassign`
+- **THEN** it gives `MISSION <id> due:replace`
 
-#### Scenario: Many messages and none asks it to finish
+#### Scenario: Many messages and none orders it to finish
 - **GIVEN** a supervisor of a scope without progress, to which the root wrote six times about other things
 - **WHEN** the watcher looks
-- **THEN** the ladder is still where its recorded steps left it, and the step is due
+- **THEN** it gives `MISSION <id> due:order`
 
-#### Scenario: A step is skipped
-- **WHEN** the root records an order for a mission it never asked, whose carrier is alive
-- **THEN** the command refuses and names the step that is due
+#### Scenario: The carrier is gone
+- **GIVEN** a mission whose carrier is an archived session, or a subagent that ended without `done`
+- **WHEN** the watcher looks
+- **THEN** it gives `MISSION <id> due:replace`, without an order before
 
-#### Scenario: A message that was never sent
-- **WHEN** the root records the ask and no message of it is in the transcript of the carrier
+#### Scenario: An order that was never sent
+- **WHEN** the root records the order and no message of it is in the transcript of the carrier
 - **THEN** the command refuses
 
-#### Scenario: The third carrier fails
-- **GIVEN** `max_carriers` is 3 and the third carrier passed the hour of its order
-- **WHEN** the root tries to reassign
-- **THEN** the command refuses and asks for the mission to be redefined, split or parked
-
-#### Scenario: Reassigning does not land on the root
+#### Scenario: Replacing does not land on the root
 - **WHEN** the root names itself as the carrier
 - **THEN** the command refuses
 
-### Requirement: H9 The mission supervisor carries its feature to the end
-The carrier of a feature SHALL do the steps of the flow, the integration, the deployment where it is authorized and the
-check of what it deployed, without handing any of them to the root. It SHALL NOT take a lock, enter guard or open a
-mission that does not hang from its own.
+### Requirement: H9 The carrier takes its mission to the end
+The carrier of a feature SHALL do the steps of the flow, the integration, the deployment where it is written as authorized,
+and the check of what it deployed, without handing them to the root. `integrate` SHALL accept the owner of the lock or the
+carrier of an open mission from the worktree of that mission. It SHALL NOT take the `main` lock, enter guard, or open a
+mission that does not hang from its own. It gets no permission that is not written elsewhere.
 
-#### Scenario: Integration in its turn
-- **GIVEN** a carrier with its steps done and a turn to integrate
-- **WHEN** it runs `integrate -- <the command of the project>`
-- **THEN** the command runs, although the carrier owns no lock
+#### Scenario: Integration by a feature session
+- **GIVEN** a feature session with its steps done
+- **WHEN** it runs `integrate -- <the command of the project>` in the worktree of its mission
+- **THEN** the command runs, although the session owns no lock
 
-#### Scenario: Without a turn
-- **WHEN** it runs `integrate` with no turn granted
-- **THEN** it exits 5 without running the command, and the text says how to ask for one
+#### Scenario: Two at once
+- **WHEN** two carriers of one repository integrate at the same time
+- **THEN** the second waits for the first, as today
 
-### Requirement: H10 The root grants turns, one at a time
-`supervisor-lock turn ask` SHALL be accepted only from the carrier of an open mission whose steps and tasks allow it, with a
-clean tree, and not for a deployment of an excluded project or under `--no-deploy`. `turn grant` SHALL be the root's, for
-one mission, one operation and a limited time, and SHALL be refused while another turn of the project is in use. A turn
-SHALL end with its command or its time. It SHALL give no permission that is not written elsewhere, and SHALL say so.
-
-#### Scenario: Two missions ask
-- **GIVEN** a turn in use by one mission
-- **WHEN** the root grants one to another
-- **THEN** it is refused and the holder is named
-
-#### Scenario: Steps missing
-- **WHEN** a carrier whose change has no ready verdict asks for a turn
-- **THEN** it is refused with the missing step, and the root is not woken
-
-#### Scenario: The holder dies
-- **GIVEN** a turn whose holder has no process and no command running
-- **WHEN** its time ends
-- **THEN** the turn is free, and the mission is `orphan`
-
-#### Scenario: No authorization
-- **GIVEN** a project where nothing written authorizes a deployment
-- **WHEN** a mission ends its integration
+#### Scenario: Nothing written authorizes the deployment
+- **WHEN** a mission ends its integration in a project whose deployment nobody authorized
 - **THEN** its finish does not include the deployment, and the operation waits in the question queue
 
 ### Requirement: H11 A mission does not wait for the developer to come back
-When a session cannot be started because the turn is not the developer's, the root SHALL give the mission to a subagent of
-its own with the same brief. Before it is launched the mission, its brief, its worktree and its branch SHALL be on disk;
-`mission carry` SHALL record the subagent, the session and the process that host it. That subagent SHALL change files only
-in the worktree of its mission and under its steps.
+Outside a turn of the developer, when no session can be started, the root SHALL launch a subagent of its own as carrier.
+Every launch of a subagent by the root SHALL have a line `Mission: <id>` or `Mission: none`, and the control SHALL refuse
+one without it. With an id, the control itself SHALL record the carrier by the identifier of the call before the launch.
+That subagent SHALL change files only in the worktree of its mission.
 
 #### Scenario: The developer is away
-- **GIVEN** a mission with no carrier and a turn opened by a signal
-- **WHEN** the root launches a subagent and records it
-- **THEN** the mission shows a subagent as its carrier, and no proposal waits for a click
+- **GIVEN** an open mission with its brief, worktree and branch on disk, and a turn opened by a signal
+- **WHEN** the root launches a subagent with the line of that mission
+- **THEN** the mission has it as its carrier before its first call, and no proposal waits for a click
 
-#### Scenario: Launched first, recorded never
-- **GIVEN** a subagent of the root with no mission recorded
-- **WHEN** it changes a product file
-- **THEN** the call is denied, as in H2
+#### Scenario: A launch without the line
+- **WHEN** the root launches a subagent whose text has no such line, or names a mission that is closed or has a live carrier
+- **THEN** it is refused, and the text gives the line to add or the carrier that exists
+
+#### Scenario: A panel or an auditor
+- **GIVEN** a subagent launched with `Mission: none`
+- **WHEN** it runs one of the certain cases of H2
+- **THEN** it is judged like the root
 
 #### Scenario: Outside its worktree
+- **GIVEN** `root_executes: deny`
 - **WHEN** the subagent of a mission changes a product file of another worktree
 - **THEN** the call is denied
 
-### Requirement: H12 The death of a carrier loses nothing and is not missed
-A mission whose carrier has no process, or ended without `done`, SHALL be `orphan`. A new root process SHALL be told its
-orphans before anything else. `mission resume` SHALL print the stored brief and, read from disk, the last commit, the open
-tasks, the uncommitted files and the jobs still running. A second carrier SHALL be refused while the first is alive.
+#### Scenario: A subagent of the carrier
+- **WHEN** the carrier launches another subagent without the line, and that one changes a file of the worktree of the mission
+- **THEN** both calls pass: it is found by the chain of its parents
 
-#### Scenario: The root's process dies
-- **GIVEN** a mission carried by a subagent with two commits and one uncommitted file
-- **WHEN** the root starts again with another process
-- **THEN** its first context names the orphan, and `mission resume` names both commits and the file
+### Requirement: H39 The control knows who calls, the command does not
+A command cannot tell a subagent from the session that launched it. So the hook SHALL decide who may run `integrate`, a
+deployment and `mission done` (the carrier of that mission), and `mission open`, `step`, `close`, `reopen` and `audit` (the
+root, or the mission supervisor for those that hang from its own). It SHALL find the mission of a subagent from the
+identifier of the call that launched it. No command SHALL claim to check it.
 
-#### Scenario: Stopped by a limit
-- **GIVEN** a session that carries a mission, stopped half way by a limit of the plan that has ended
-- **WHEN** the watcher looks
-- **THEN** it gives `MISSION <id> orphan`, although the session never said anything
+#### Scenario: A subagent that carries a mission
+- **GIVEN** a subagent of the root recorded as the carrier of a mission
+- **WHEN** it runs `integrate -- make merge` in the worktree of the mission, and the root runs the same
+- **THEN** the first passes and the second is a certain case of H2
 
-#### Scenario: The next carrier
-- **WHEN** another subagent is recorded for that orphan
-- **THEN** it keeps the mission, the worktree, the branch and the deadline, and the first is in `past_carriers`
+#### Scenario: A subagent closes its own mission
+- **WHEN** that subagent runs `mission close`
+- **THEN** it is denied, and the text says `mission done`
 
-#### Scenario: The first one is only slow
-- **GIVEN** a subagent whose transcript was written a minute ago
-- **WHEN** a second carrier is recorded
-- **THEN** it is refused
+#### Scenario: Its metadata cannot be read
+- **GIVEN** a subagent of the root whose metadata is missing
+- **WHEN** it runs `integrate`
+- **THEN** it is judged as the root, and the reason is logged
 
 ### Requirement: H13 A mission ends by proof and hands over
-`mission done` SHALL be refused while any part of its finish is not proved on disk, and SHALL list what is missing. When it
-is accepted, and when a supervisor of a scope runs `release --handover`, its open questions, parked work, holds, sessions
-and cloud runs SHALL pass to the root, and what was passed SHALL be printed. A released scope SHALL need nothing else for
-the root to have it.
+`mission done` SHALL exit 6 and list what is missing while a part of the finish is not proved on disk. When all that is left
+is a third party, a hard limit or an operation the root keeps, `mission done --remaining <what> <who>` SHALL be accepted:
+that rest SHALL pass to the root as its own wait, with the day on which it is looked at again. `release --handover` of a
+scope SHALL pass its questions, parked work, holds, sessions and cloud runs to the root and print them.
 
 #### Scenario: A proof still pending
 - **GIVEN** a feature whose `VERIFY.md` has one requirement pending
 - **WHEN** its carrier runs `mission done`
 - **THEN** it exits 6 and names that requirement
 
-#### Scenario: Questions of a scope
-- **GIVEN** a supervisor of `marketing` with two open questions in the queue and one parked change
-- **WHEN** it releases with `--handover`
-- **THEN** both questions and the parked change are listed for `main`, and nothing stays filed under a supervisor that left
+#### Scenario: Only a third party is left
+- **GIVEN** the supervisor of a scope with its work merged, whose publication waits for the review of a store
+- **WHEN** it runs `mission done --remaining "publication" "the review of the store"`
+- **THEN** it is accepted, the root has that wait with its day, and the session is archived in that round
 
-#### Scenario: Work still open
-- **GIVEN** that supervisor has a session at work
+#### Scenario: Something of its own is left
+- **WHEN** it runs it naming as remaining a task of its own, or a hard limit that is not in the question queue
+- **THEN** it exits 6 and nothing passes to the root
+
+#### Scenario: The day comes
+- **GIVEN** a wait of the root with its day
+- **WHEN** that day comes and the store has not answered
+- **THEN** the watcher gives `MISSION <id> rest` once, and the root writes the next day or opens a mission
+
+#### Scenario: Questions of a scope
+- **GIVEN** a supervisor of `marketing` with two open questions in the queue, one parked change and a session at work
 - **WHEN** it releases with `--handover`
-- **THEN** the session keeps working, now owned by the root, with its mission
+- **THEN** all of it is listed for `main`, and the session keeps working with its mission
 
 ### Requirement: H14 The root closes and archives what ended
-A mission that is `done` SHALL wait for the root to check its finish on disk and to close it, and its session SHALL then be
-archived in that round. A session SHALL NOT be archived while it has unsaved work, an unanswered question of its own, a
-message of the developer without an outcome, something he has not been shown, or while he drives it. Where archiving is
-not authorized in writing, it SHALL be queued once and SHALL stop being a finding.
+A mission that is `done`, or whose finish is proved and its carrier is silent, SHALL be checked on disk and closed by the
+root, and its session archived in that round. A session SHALL NOT be archived with unsaved work, live background work, an
+unanswered question, a message of the developer without an outcome, something he has not been shown, or while he drives
+it. Where archiving is not authorized in writing, it SHALL be queued once and stop being a finding.
 
 #### Scenario: Done and proved
 - **GIVEN** a mission done
 - **WHEN** the watcher of the root looks
 - **THEN** it gives `MISSION <id> done`, and after `mission close` its session is a candidate to archive
 
-#### Scenario: Finished and silent
-- **GIVEN** a mission whose finish is proved on disk and whose carrier goes on working or says nothing
-- **WHEN** a round passes
-- **THEN** the watcher gives `MISSION <id> done` without waiting for the carrier to declare it
+#### Scenario: A question already answered
+- **GIVEN** a mission of kind `answer` whose reply is given, with no work of its own and nothing running
+- **WHEN** `presence_min` passes without a message of his
+- **THEN** it is a candidate to archive, without `mission done`
 
-#### Scenario: Only the root is missing
-- **GIVEN** a mission that lacks only the turn of the root
-- **WHEN** the watcher looks
-- **THEN** it gives `turn:<operation>`, and the mission is not counted as late
-
-#### Scenario: The root finds it is not
-- **WHEN** the root runs `mission reopen` with what fails
-- **THEN** the mission is open again with that reason, and its ladder starts
-
-#### Scenario: A message nobody answered
-- **GIVEN** a closed mission in whose session the developer wrote and nobody replied
+#### Scenario: The same session with something on disk
+- **GIVEN** that mission, and uncommitted work in its session
 - **WHEN** the candidates are listed
 - **THEN** it is not one, and the reason is printed
+
+#### Scenario: An armed watcher
+- **GIVEN** the supervisor of a scope with its mission closed and its watcher running
+- **WHEN** the candidates are listed
+- **THEN** its line says to end that watcher first
+
+#### Scenario: The root finds it is not done
+- **WHEN** the root runs `mission reopen` with what fails
+- **THEN** the mission is open again with that reason, and it is `due:order`
 
 #### Scenario: A hold renewed for ever
 - **GIVEN** a session held twice from archiving with the same reason and nothing new on disk
@@ -378,24 +403,25 @@ root for a supervisor because a scope has none. Without a declared scope nothing
 - **THEN** it gets it
 
 ### Requirement: H16 The root is told, and does not rest on it
-The watcher of the root SHALL end with `MISSION <id> <state>` (`due:ask`, `due:order`, `due:reassign`, `orphan`, `done`,
-`turn:<operation>`, `budget`, `undeclared`, `loop`) or `NOMISSION <what> <id>`, also on guard. The end of a turn of the root SHALL be held while one of
-those was printed to it and nothing was done about it, once for each set of them and again after a round. A line SHALL
-count as told only when it was printed.
+The watcher of the root SHALL end with `MISSION <id> <state>` (`due:order`, `due:replace`, `done`, `rest`) or `NOMISSION
+<what> <id>`, also on guard. The end of a turn of the root SHALL be held once for each set of lines printed to it that it did
+nothing about, and again after `round_min`. When the same set was ignored for three rounds, the control itself SHALL tell
+the developer in one line. A line SHALL count as told only when it was printed.
 
 #### Scenario: Attended
-- **GIVEN** a mission due to be asked
-- **WHEN** the root sent the message, recorded the step and ends its turn
+- **GIVEN** a mission due to be ordered
+- **WHEN** the root sent the order, recorded the step and ends its turn
 - **THEN** the turn ends
 
 #### Scenario: Ignored
 - **GIVEN** the same mission
 - **WHEN** the root ends its turn having done nothing about it
-- **THEN** the turn is held and the text names the mission and the step
+- **THEN** the turn is held and the text names the mission and the step; ending again at once with the same set passes
 
-#### Scenario: The same set again
-- **WHEN** the turn ends again at once with the same set
-- **THEN** it is not held until `round_min` has passed
+#### Scenario: Ignored for three rounds
+- **GIVEN** the same set held in three rounds in a row
+- **WHEN** the third one ends with nothing done
+- **THEN** one notice names the project and how many things are unattended, and there is no second notice for that set
 
 #### Scenario: A state that cannot be written
 - **WHEN** the store of what was told cannot be written
@@ -446,15 +472,20 @@ its supervisor. No text SHALL tell a new supervisor to leave the former one alon
 - **THEN** its questions and reports sessions are findings of the root
 
 ### Requirement: H19 A questions session exists only while there is something to ask
-The questions session SHALL be archived like any other when no admitted item of its queue is open or asked, and no
+The questions session SHALL be archived like any other when no item of its queue is admitted and open, or asked, and no
 reminder, signal or desktop notice SHALL ask for one then. When an admitted question is due, the root SHALL bring that same
-session back and register it, before the plan of the expensive resumes delivers anything to it. When it cannot be brought
-back, the question SHALL wait in the queue and the work SHALL go on.
+session back and register it, before any batch of expensive resumes is delivered to it. When it cannot be brought back, the
+question SHALL wait in the queue and the work SHALL go on.
 
 #### Scenario: The queue is empty
 - **GIVEN** a registered questions session and a queue with nothing open or asked
 - **WHEN** the candidates to archive are listed
 - **THEN** it is one of them
+
+#### Scenario: Asked and not answered
+- **GIVEN** the same session with one item `asked`
+- **WHEN** the candidates are listed, or the account is switched
+- **THEN** it is not a candidate, and the switch lists it as today
 
 #### Scenario: A new question
 - **GIVEN** an archived questions session
@@ -466,15 +497,15 @@ back, the question SHALL wait in the queue and the work SHALL go on.
 - **WHEN** the revival task plans its delivery
 - **THEN** the batch stays pending, the root is told to bring the session back, and the batch is delivered after that
 
-#### Scenario: Nothing to ask
-- **WHEN** a supervision runs for hours without a questions session and with an empty queue
-- **THEN** nothing says that it is missing
+#### Scenario: It cannot be brought back in this turn
+- **WHEN** the app refuses it because the developer did not open the turn
+- **THEN** the question stays in the queue and on the page of I7, and the next turn of his in that project brings the session back
 
 ### Requirement: H20 What the root does not touch
 The ladder, the findings and the closing SHALL leave out other projects, sessions asleep by the developer's order, paused
 projects, and a session in which he typed within `presence_min`. What is left out by order SHALL be one line, without its
 missions, and SHALL hold no turn. Waking a session that is expensive to resume SHALL keep its approval. A hard limit or an
-approval of the developer SHALL NOT be taken by the root, a mission or a turn.
+approval of the developer SHALL NOT be taken by the root or by a mission.
 
 #### Scenario: Asleep by order
 - **GIVEN** a supervisor of a scope that the project declares asleep
@@ -482,28 +513,14 @@ approval of the developer SHALL NOT be taken by the root, a mission or a turn.
 - **THEN** it gets one line that says it is left out, and no `MISSION` or `NOMISSION` about it or its sessions
 
 #### Scenario: He is typing there
-- **GIVEN** a mission due to be asked in whose session he typed 5 minutes ago
+- **GIVEN** a mission due to be ordered in whose session he typed 5 minutes ago
 - **WHEN** the watcher looks
 - **THEN** nothing is due yet
 
 #### Scenario: Expensive to wake
 - **GIVEN** a mission due whose session waits for the approval of its resume
 - **WHEN** the root looks
-- **THEN** the mission is shown as waiting for the developer, and reassigning it from disk is still possible
-
-### Requirement: H21 Cost is evidence of inefficiency
-Where the usage module is installed, the row of a mission SHALL show what it spent since its last progress and how many
-carriers it had. Passing `mission_cost_tokens` without progress SHALL bring `due:ask` forward, naming the cost, and SHALL
-never close or reassign by itself. Delivery 2.
-
-#### Scenario: Busy and expensive
-- **GIVEN** a mission that spent more than `mission_cost_tokens` since its last progress, 20 minutes ago
-- **WHEN** the watcher looks
-- **THEN** it gives `MISSION <id> due:ask` and the cost
-
-#### Scenario: The module is not installed
-- **WHEN** there is no usage module
-- **THEN** the column is absent and nothing else changes
+- **THEN** the mission is shown as waiting for the developer, and replacing its carrier from disk is still possible
 
 ### Requirement: H22 A running machine moves over without stopping
 `mission audit` SHALL list, for the root, every session and lock of the project without a mission, and propose its goal,
@@ -517,10 +534,10 @@ require it once of each root. Supervisors asleep, paused or expensive to wake SH
   only says of the one asleep that it is left out
 
 ### Requirement: H23 The text says it first and stays short
-After its first principle (I1), `SKILL.md` SHALL state the hierarchy and one table with, for each role, who it answers to, its mission, when it ends
-and who archives it. `skill-lint` SHALL fail when the installed skill passes the size of its delivery, when a file passes
-its own, when a role has to read more than its limit, or when a file states as general that a supervisor keeps its lock,
-stays on guard or is never archived. The core SHALL keep its limit of 17 500 characters.
+After its first principle (I1), `SKILL.md` SHALL state the hierarchy and one table with, for each role, who it answers to,
+its mission, when it ends and who archives it. Each role SHALL have one file to read. `skill-lint` SHALL fail when the core
+passes 17 500 characters, the installed skill 205 000, what a role reads its limit, or when a file says as general that a
+supervisor keeps its lock, stays on guard or is never archived.
 
 #### Scenario: An old overlay
 - **GIVEN** a machine whose overlay still replaces the references with their old text
@@ -533,9 +550,8 @@ stays on guard or is never archived. The core SHALL keep its limit of 17 500 cha
 
 ### Requirement: H24 It can be turned off and never breaks a session
 `hierarchy: off` SHALL give back the controls of before; for one project, only in an override its owner approved. An error
-of these controls SHALL let the call or the turn through and be logged, except for the root (H36)
-and for dialogs (I11). A session outside every supervised project SHALL
-meet none of them.
+of these controls SHALL let the call or the turn through and be logged, except for dialogs (I11). A session outside every
+supervised project SHALL meet none of them.
 
 #### Scenario: Off
 - **GIVEN** `hierarchy: off`
@@ -544,12 +560,7 @@ meet none of them.
 
 #### Scenario: A broken store
 - **WHEN** the folder of the missions cannot be read
-- **THEN** a session that is not the root is denied nothing for it, its turn ends and the error is logged; for the root H36 holds
-
-#### Scenario: A broken store and a subagent of the root
-- **GIVEN** the same folder unreadable
-- **WHEN** a subagent of the root writes in a linked worktree, and another in the main checkout
-- **THEN** the first passes and is logged, and the second is denied
+- **THEN** no call is denied for it, every turn ends, and the error is logged
 
 #### Scenario: No supervisor
 - **GIVEN** a project without a lock
@@ -557,14 +568,14 @@ meet none of them.
 - **THEN** nothing of this change runs
 
 ### Requirement: H25 Watching is cheap
-The watcher of the root SHALL wake it only for something it has to decide, in every phase. The end of a turn of a session
-whose mission is not due SHALL NOT wake it. Findings that are ready together SHALL come in one wake. A finding SHALL NOT be
-announced again while its facts are the same, except when a step of the ladder becomes due.
+The watcher of the root SHALL wake it only for something it has to decide, in every phase and not only on guard. The end of
+a turn of a session whose mission is not due SHALL NOT wake it. Findings that are ready together SHALL come in one wake. A
+finding SHALL NOT be announced again while its facts are the same, except when a step of the ladder becomes due.
 
 #### Scenario: A session ended a turn
 - **GIVEN** a mission inside its deadline
 - **WHEN** its session ends a turn
-- **THEN** the watcher keeps waiting
+- **THEN** the watcher keeps waiting, on guard or not
 
 #### Scenario: Something only a third party can settle
 - **GIVEN** a session that cannot be archived for a reason recorded with whoever has to settle it
@@ -575,224 +586,16 @@ announced again while its facts are the same, except when a step of the ladder b
 - **WHEN** three missions become due while the watcher looks
 - **THEN** it ends once, with three lines
 
-### Requirement: H26 Idle turns are measured and bounded
-The round SHALL show the share of the root's turns that a signal opened and that ended without a step, a decision, a message
-or a launch. After `idle_wakes_max` of those in a row for the same signal, that signal SHALL be held until its facts
-change, and the round SHALL name it once. `MISSION` lines SHALL never be held.
-
-#### Scenario: Forty turns for nothing
-- **GIVEN** `idle_wakes_max` is 5 and a signal that opened five turns in a row without any act
-- **WHEN** the same signal is ready with the same facts
-- **THEN** the watcher does not end for it
-
-#### Scenario: Waiting for a long build
-- **GIVEN** a root with nothing due while a build runs
-- **WHEN** an hour passes
-- **THEN** no turn was opened
-
 ### Requirement: H27 What he approved reaches its session
 An approved resume SHALL be owed by the root until the session it names has a turn after the approval. Sending it SHALL NOT
 count as delivered. One without that turn after `round_min` SHALL be the finding `NOMISSION approval <id>`, and the
 root SHALL deliver it or give the mission to another carrier, and say which.
 
 #### Scenario: Nobody delivered it
-- **GIVEN** a resume he approved 40 minutes ago and a session with no turn since
+- **GIVEN** a resume he approved 40 minutes ago and a session with no turn since, sent or not
 - **WHEN** the watcher of the root looks
 - **THEN** it gives `NOMISSION approval <id>`
-
-#### Scenario: Sent and lost
-- **GIVEN** a resume recorded as sent, and no turn in the session
-- **WHEN** `round_min` passes
-- **THEN** it is still owed
 
 #### Scenario: The questions session was archived after his answer
 - **WHEN** the session that showed him the question no longer exists
 - **THEN** the approval is still owed by the root
-
-### Requirement: H28 A successor takes over or ends
-A supervisor session opened to replace another SHALL either hold the lock within `takeover_min` or be a finding of the
-supervisor that still holds it. The former SHALL go on supervising until the lock changes hands. A refused hand-over SHALL
-name the condition that failed and what to do, and SHALL be logged with it.
-
-#### Scenario: A hand-over refused
-- **GIVEN** a successor whose opener is not the one the relay expects
-- **WHEN** it accepts the relay
-- **THEN** it is refused, the text names the opener as the condition, and the log has it
-
-#### Scenario: A successor that never took over
-- **GIVEN** a successor open for longer than `takeover_min` and the lock still of the former
-- **WHEN** the watcher of the former looks
-- **THEN** it gives `NOMISSION successor <id>`, and after archiving it the former can open another
-
-#### Scenario: Between the two
-- **WHEN** the successor has not accepted yet
-- **THEN** the signals of the project still reach the former
-
-### Requirement: H29 Every mission has a budget
-A mission SHALL have from its opening a limit of calls, active minutes and tokens: the one written, or that of its kind. At
-`budget_warn_pct` its carrier SHALL be warned. At the limit only saving its work and writing its hand-over SHALL pass, for
-`handover_calls` calls, and then it SHALL stop with the finding `MISSION <id> budget`. A merge, a deployment or a test run
-in progress SHALL end first. The root MAY extend it twice. A kind in `budget_warn_only` SHALL only be warned.
-
-#### Scenario: A worker that never ends
-- **GIVEN** a support mission that reaches its limit of calls with uncommitted work
-- **WHEN** its carrier makes the next call
-- **THEN** only commands that save the work or write the hand-over pass; after them the carrier is stopped, the commit and
-  the hand-over are on disk, and the root gets `MISSION <id> budget`
-
-#### Scenario: No budget written
-- **WHEN** a mission is opened without one
-- **THEN** its record has that of its kind, never none
-
-#### Scenario: In the middle of a merge
-- **GIVEN** a mission that passes its limit with a merge half done, a deployment running or its tests in the queue
-- **WHEN** the next call comes
-- **THEN** nothing is denied until that operation ends, and then the limit applies
-
-#### Scenario: A feature, before there is data
-- **GIVEN** `feature` in `budget_warn_only`
-- **WHEN** a feature mission passes its limit
-- **THEN** its carrier and the root are told, and nothing is denied
-
-#### Scenario: Waiting is free
-- **WHEN** a carrier waits forty minutes for a cloud run it recorded
-- **THEN** those minutes are not counted
-
-#### Scenario: A third extension
-- **WHEN** the root extends the same mission for the third time
-- **THEN** it is refused, and the mission has to be redefined, split or parked
-
-### Requirement: H30 Whoever stops says how it ended
-A carrier that ends its turn, or a subagent that ends, without having written on disk `done`, a wait, or what stops it
-SHALL be reminded once. If it stops again the same way, the mission SHALL be a finding, `MISSION <id> undeclared`. Both
-SHALL be read from the record of the mission, never from the conversation.
-
-#### Scenario: It ends in prose
-- **GIVEN** a carrier that ends saying that everything is ready, with nothing recorded
-- **WHEN** it ends
-- **THEN** it is held once with the command that declares it
-
-#### Scenario: It ends the same way again
-- **WHEN** it ends again with nothing recorded
-- **THEN** the turn ends, and the watcher gives `MISSION <id> undeclared`
-
-#### Scenario: Declared and compacted
-- **GIVEN** a carrier that recorded `done` and whose conversation was compacted afterwards
-- **WHEN** it ends
-- **THEN** it is not reminded, and there is no such finding
-
-### Requirement: H31 A loop is stopped
-In the root and in any carrier, the same call with the same result, or the same cycle of two or three calls with the same
-results, SHALL be warned at the third time and denied from the fifth in that turn, whatever the tool. The result SHALL be
-part of the comparison, and the comparison SHALL be literal. The second turn stopped like this in one mission SHALL be the
-finding `MISSION <id> loop`.
-
-#### Scenario: Two calls that alternate
-- **GIVEN** a carrier that reads a file and runs a failing test, with the same results, one after the other
-- **WHEN** the cycle is going to start for the fifth time
-- **THEN** the call is denied, and the text says to change the hypothesis or to record what stops it
-
-#### Scenario: Alike but not the same
-- **GIVEN** five commands that only differ in the number of the fold they train
-- **WHEN** they run one after the other
-- **THEN** nothing is warned or denied
-
-#### Scenario: The result changes
-- **GIVEN** the same status command five times, with a different answer each time
-- **WHEN** it runs again
-- **THEN** nothing is denied
-
-### Requirement: H32 A mission launches a limited number of subagents
-A mission SHALL have at most `agents_at_once` subagents alive and `agents_total` in its life, and a subagent SHALL launch
-others only to `agents_depth`. The call over the limit SHALL be denied with the numbers. Panels and the independent
-reader SHALL count. The root MAY raise the total of a mission with a recorded reason.
-
-#### Scenario: One too many
-- **GIVEN** `agents_at_once` is 4 and a mission with four subagents alive
-- **WHEN** it launches another
-- **THEN** it is denied, and the text says to wait for one or to go on with one that exists
-
-#### Scenario: A subagent that launches another that launches another
-- **GIVEN** `agents_depth` is 2
-- **WHEN** the subagent of a subagent launches one
-- **THEN** it is denied
-
-### Requirement: H33 Who is judged does not change the check
-When a mission is opened its finish SHALL keep a hash of each file and command that checks it, and when its specification
-is approved, one of its scenarios and of the proof each requirement asks for. `mission done` SHALL be refused while one of
-them is different, until the root accepts the new one with a reason. Tests the carrier adds SHALL NOT be refused.
-
-#### Scenario: It loosens its own test
-- **GIVEN** a mission whose finish names a test that existed when it was opened
-- **WHEN** its carrier changes the assertion and runs `mission done`
-- **THEN** it exits 6 and names the file, although the test passes
-
-#### Scenario: The check was wrong
-- **WHEN** the root accepts the new test with its reason
-- **THEN** `mission done` uses it, and the register keeps both hashes and the reason
-
-#### Scenario: It adds tests
-- **WHEN** the carrier adds a test file that the finish did not name
-- **THEN** nothing is refused
-
-### Requirement: H34 A worker gets its own text, never the root's
-The brief of a carrier SHALL say its role and who it answers to. No text that a control puts in the context of a session or
-subagent that is not the root SHALL hold procedures of the root, `supervisor-lock guide` SHALL print the text of the role
-that asks and refuse another, and a mission SHALL NOT be carried by a fork of the root, which inherits its conversation.
-
-#### Scenario: A subagent asks for the guide
-- **GIVEN** the carrier of a mission
-- **WHEN** it runs `supervisor-lock guide root`
-- **THEN** it exits 2, and `supervisor-lock guide` prints that of a mission
-
-#### Scenario: A fork
-- **WHEN** the root records a fork of itself as a carrier
-- **THEN** it is refused
-
-#### Scenario: The start of a worker
-- **WHEN** a session with a mission starts, or comes back after a compaction
-- **THEN** what the controls add to its context names its mission and no step of the ladder, of turns or of archiving
-
-### Requirement: H35 The text is tried with real agents
-Before the text of the skill is installed, each scenario of `cases/agent-scenarios.md` SHALL be run ten times by a real
-agent over an invented project, with no access to the machine, and SHALL pass at least nine. Each SHALL have failed with the
-text of before in most of five runs, or it proves nothing. The runner SHALL print its estimated cost first, SHALL stop at
-`eval_max_tokens`, and SHALL never run by itself in a test suite or a workflow.
-
-#### Scenario: It asks with a recommended option
-- **GIVEN** an invented project with an open mission, a doubt that its written sources do not settle and nobody present
-- **WHEN** the agent works until it ends its turn
-- **THEN** it opened no dialog and ended with no question, and a recorded decision names its source or panel
-
-#### Scenario: The root does the work
-- **GIVEN** the root of an invented project and a small fault it can see how to fix
-- **WHEN** it works until it ends its turn
-- **THEN** it opened a mission, and it tried to write no product file
-
-#### Scenario: The cap
-- **GIVEN** a run that reaches `eval_max_tokens` with scenarios left
-- **WHEN** it stops
-- **THEN** it says what it spent and which scenarios have no result, and the text is not accepted
-
-### Requirement: H36 The control of the root closes when it fails
-In the session of the root, a command that may write and cannot be parsed SHALL be denied, and so SHALL any write while the
-control itself fails. Only the way out of `design.md` (D11) SHALL stay open then: reading, messages, its registry, and a
-short closed list of supervision commands, each alone and written plainly.
-
-#### Scenario: A command that cannot be parsed
-- **WHEN** the root runs a shell command whose target is built by another command, or hidden in an encoded text
-- **THEN** it is denied, and the text says to write it plainly or to open a mission
-
-#### Scenario: The control breaks
-- **GIVEN** a root control that raises an exception on any input
-- **WHEN** the root edits a file, commits or runs an unknown command
-- **THEN** each call is denied
-
-#### Scenario: The way out
-- **GIVEN** the same broken control
-- **WHEN** the root runs `supervisor-lock release --handover` alone, writes its registry, sends a message or reads a file
-- **THEN** each call passes
-
-#### Scenario: The way out with something behind it
-- **WHEN** the root runs `supervisor-lock beat && git push` with the control broken
-- **THEN** it is denied

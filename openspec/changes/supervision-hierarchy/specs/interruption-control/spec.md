@@ -13,85 +13,64 @@ SHALL state the same test, and the other texts SHALL point to it.
 ### Requirement: I2 A question needs an admitted reason
 A dialog, and a question or buttons at the end of a turn, SHALL be allowed only when every question in it names an open
 item of `ask-queue` admitted for one of these reasons: `authorization`, `datum`, `asked`, `radical`, `undetermined` or
-`cost`. This SHALL hold in every session, the questions session and sessions without a supervisor included. Repeating a
-denied call SHALL NOT admit it. The denial SHALL say how to decide and go on.
+`cost`. A dialog names it in `metadata.source`; the closing card, which has no such field, in its text. This SHALL hold in
+every session. Repeating a denied call SHALL NOT admit it. The denial SHALL say how to decide and go on.
 
 #### Scenario: Nothing behind it
 - **WHEN** any session opens a dialog that names no item of the queue
 - **THEN** it is denied, and the text sends the decision to the written sources, then to the panel
 
-#### Scenario: The questions session
-- **GIVEN** the registered questions session and an item without an admitted reason
-- **WHEN** it opens a dialog with that item
-- **THEN** it is denied
+#### Scenario: The questions session, and a project without a supervisor
+- **GIVEN** an item without an admitted reason
+- **WHEN** the registered questions session, or the session of a project without a lock, opens a dialog with it
+- **THEN** it is denied in both
 
 #### Scenario: One of two
 - **WHEN** a dialog has one admitted question and one that is not
 - **THEN** it is denied, and the one that is not is named
+
+#### Scenario: The closing card
+- **GIVEN** an admitted item `q20270101-ab12cd`
+- **WHEN** a turn ends with a card whose `ask` has the text `[q20270101-ab12cd]`, and another with the same words without it
+- **THEN** the first passes and the second is denied, and the text says where the identifier goes
 
 #### Scenario: The same call again
 - **GIVEN** a dialog without an admitted item, just denied by any control of questions
 - **WHEN** the session opens exactly the same one again
 - **THEN** it is denied again
 
-#### Scenario: No supervisor
-- **GIVEN** a project without a lock
-- **WHEN** its session opens a dialog without an admitted item
-- **THEN** it is denied in the same way
-
 ### Requirement: I3 Each reason carries its proof
-`ask-queue add --reason` SHALL exit 2 and record nothing when the item does not say what the session and its subagents
-tried to settle it, or lacks its proof. `authorization`: the sentence that reserves it, found in the file it names, or the
-denial of a control. `datum`: where it was looked for. `asked`: his words. `radical`: a unanimous panel and the cost.
-`undetermined`: the sources, and a panel that could not determine it. `cost`: the batch of `resume-approval`.
+`ask-queue add --reason` SHALL exit 2 when the item does not say what the session and its subagents tried, or lacks its
+proof: `authorization`, the sentence that reserves it, found in the file it names, or the denial of a control; `datum`,
+where it was looked for; `asked`, his words; `radical`, a unanimous panel and the cost; `undetermined`, the sources and a
+panel that could not determine it; `cost`, the batch of `resume-approval`. The refusal SHALL name the field that is missing.
+
+#### Scenario: Completed in the same turn
+- **GIVEN** a needed question refused because its item does not say where the datum was looked for
+- **WHEN** the session adds that field to the same item and opens the same dialog
+- **THEN** the dialog opens at once, without waiting for another turn, a reader or a time limit
 
 #### Scenario: Afraid of being wrong
-- **WHEN** a session adds an item as `undetermined` and no panel was launched in its transcript
-- **THEN** it is refused and the text names the panel
+- **WHEN** a session adds an item as `undetermined` and no panel was launched in its transcript, or two of its three
+  members voted an option
+- **THEN** it is refused: without a panel the text names it, and with one that option is applied and recorded
 
-#### Scenario: The panel chose
-- **GIVEN** a panel in which two of three members voted an option
-- **WHEN** the item is added as `undetermined`
-- **THEN** it is refused: that option is applied and recorded
+#### Scenario: Whoever can recommend, decides
+- **WHEN** an item of reason `undetermined` has an option marked «(Recomendado)» or «(Recommended)»
+- **THEN** it is refused and the text says to apply that option and record it; without the mark, the panel is still asked for
+
+#### Scenario: The mark does not refuse the other reasons
+- **WHEN** an item of reason `datum`, `asked` or `authorization` marks the most likely or the preferred option
+- **THEN** it is allowed
 
 #### Scenario: A confirmation
 - **WHEN** an item is added whose default is to confirm something already done
 - **THEN** it is refused, and the text says where decisions are recorded
 
-#### Scenario: Nothing was tried
-- **WHEN** an item is added without what was tried
-- **THEN** it is refused, whatever its reason
-
-#### Scenario: A rule that does not say it
-- **WHEN** an item is added as `authorization` with a sentence that is not in the file it names
+#### Scenario: A rule that does not say it, or words he did not write
+- **WHEN** an item is added as `authorization` with a sentence that is not in the file it names, or as `asked` with words
+  that are in no message of his in that session
 - **THEN** it is refused
-
-#### Scenario: Words he did not write
-- **WHEN** an item is added as `asked` with words that are in no message of his in that session
-- **THEN** it is refused
-
-### Requirement: I4 Whoever can recommend, decides
-An item of reason `undetermined` that marks an option as recommended SHALL be refused: that option is the decision, to be
-applied, recorded with its source and how to undo it, and told afterwards. The mark alone SHALL NOT refuse the other
-reasons, and removing it SHALL admit nothing.
-
-#### Scenario: A recommended option
-- **WHEN** an item or a dialog of reason `undetermined` has an option marked «(Recomendado)» or «(Recommended)»
-- **THEN** it is refused and the text says to apply that option and record it
-
-#### Scenario: The same without the mark
-- **WHEN** the session removes the mark and no panel failed to determine it
-- **THEN** it is still refused, by I3
-
-#### Scenario: A guess of something only he knows
-- **GIVEN** an item of reason `datum`
-- **WHEN** one of its options is marked as the most likely
-- **THEN** it is allowed
-
-#### Scenario: He asked to choose
-- **GIVEN** an item of reason `asked`
-- **WHEN** its dialog marks the option the session prefers
-- **THEN** it is allowed
 
 ### Requirement: I5 Presence is not a reason
 A recent message of the developer, or a dialog he answered, SHALL never admit a question. It SHALL only decide where an
@@ -119,25 +98,36 @@ ordered there; otherwise in the questions session. An invitation to discuss SHAL
 - **THEN** it is allowed, and the line that says what goes on meanwhile is still required
 
 ### Requirement: I6 When an admitted question is shown
-`radical` and `cost` SHALL be shown at once. `authorization`, `datum` and `undetermined` SHALL be shown before the final
-batch only when they block a piece he ordered and its next step has neither a visible gap nor a provisional value. The age
-of a question SHALL NOT bring it forward. Meanwhile only that piece SHALL be parked.
-
-#### Scenario: Old and harmless
-- **GIVEN** an admitted item three days old that blocks nothing
-- **WHEN** the due questions are listed
-- **THEN** it is not among them
+`radical` and `cost` SHALL be shown at once. The others SHALL be shown before the final batch when they block a piece he
+ordered, or have blocked real work for `ask_due_after_h`, in one batch every `ask_partial_batch_window_h` as today. An
+admitted item that is not due SHALL be on the page of I7 with the default that applies meanwhile. Only the piece it blocks
+SHALL be parked.
 
 #### Scenario: It blocks an order
 - **GIVEN** a datum without which the only next step of an ordered piece cannot be taken
 - **WHEN** the due questions are listed
 - **THEN** it is among them, and the other pieces go on
 
+#### Scenario: Real work blocked for a day
+- **GIVEN** an admitted item that has blocked real work for 25 hours, and the last batch 13 hours ago
+- **WHEN** the due questions are listed
+- **THEN** it is among them
+
+#### Scenario: Old and harmless
+- **GIVEN** an admitted item three days old that blocks nothing
+- **WHEN** the due questions are listed, and the page is made
+- **THEN** it is not among the due ones, and the page has it with its default
+
+#### Scenario: Old and without a reason
+- **GIVEN** an item stored before this change, without a reason, that has blocked real work for two days
+- **WHEN** the due questions are listed
+- **THEN** it is not among them: the session that stored it is told to decide it again or to complete it
+
 ### Requirement: I7 What was decided is told, not asked
 The final batch SHALL have only admitted questions. What was done, decided on his behalf and where it can be seen SHALL be
-told on one page: each decision with its reason and how to undo it, those dear to undo first, those that workers took
-included. One sentence of his in any session SHALL reopen one. No dialog SHALL ask to confirm it, whether it is right, or
-whether he wants something else. Without an admitted question there SHALL be no final batch.
+told on one page put in front of him: each decision with its reason and how to undo it, those dear to undo first, those of
+workers included. One sentence of his in any session SHALL reopen one. No dialog SHALL ask to confirm it, whether it is
+right, or whether he wants something else. Without an admitted question there SHALL be no final batch.
 
 #### Scenario: He changes one
 - **GIVEN** the page of ten decisions
@@ -149,6 +139,11 @@ whether he wants something else. Without an admitted question there SHALL be no 
 - **WHEN** the page is made
 - **THEN** the first one it shows is that of the server, with what undoing it costs
 
+#### Scenario: Put in front of him
+- **WHEN** a cycle ends with decisions that he has not seen
+- **THEN** the page is in the index of the project and is shown to him once, as any result he has to see, and a later cycle
+  shows only the new ones
+
 #### Scenario: A decision of a worker
 - **GIVEN** a mission whose report names a choice its carrier made
 - **WHEN** the root closes the mission
@@ -158,10 +153,6 @@ whether he wants something else. Without an admitted question there SHALL be no 
 - **GIVEN** a cycle that ends with ten decisions of the supervisor and one hard limit
 - **WHEN** the final batch is built
 - **THEN** it has one question, and the ten decisions are on the page
-
-#### Scenario: Nothing to ask
-- **WHEN** a cycle ends with no admitted item open
-- **THEN** no dialog is opened and no questions session is brought back
 
 ### Requirement: I8 Other ways of waiting for him
 A question or buttons at the end of a turn SHALL pass the test of I2, and the same item SHALL be shown that way once. An
@@ -183,104 +174,44 @@ present.
 - **WHEN** it presents its plan
 - **THEN** it is allowed
 
-### Requirement: I9 No text pushes towards asking
-A lint SHALL fail when an installed skill, command, rule or hook text tells a session to ask the developer without
-pointing to the test of I2. The passages listed in `design.md`, «Texts that push towards asking», SHALL be changed.
-
-#### Scenario: A command that asks which one
-- **GIVEN** a command that, without an argument, tells the session to ask which change to summarize
-- **WHEN** the lint runs
-- **THEN** it fails with the file and line, until the command chooses by a rule and says which one it took
-
-### Requirement: I10 Interruptions are measured
-Every dialog SHALL be logged with its session, its reason and its items, allowed or not. The round of the root SHALL show
-those of its project since the last one, with the answers equal to the option or default the session had proposed.
-An item of a project that was asked with no right to it SHALL be a finding of that round.
-
-#### Scenario: He only confirmed
-- **GIVEN** three dialogs of the project, in two of which he chose what had been proposed
-- **WHEN** the root does its round
-- **THEN** it sees three interruptions, their reasons, and that two were answered as proposed
-
 ### Requirement: I11 An error never opens a dialog
-When this control fails, or cannot read what it needs, the dialog SHALL be denied, the question SHALL be written in the log
-of the control with its text, and the denial SHALL say to apply the default and go on. This SHALL hold also when he is
-present: what needs his yes is then said in the message, and not done. `ASK_GATE=off`, set by him, SHALL turn the control
-off. An unanswered or dismissed dialog SHALL leave the default in force, and the work SHALL go on.
+When this control fails, hangs or cannot read the queue, the dialog SHALL be denied, the question SHALL be written in its
+log, and the denial SHALL say to apply the default and go on. Not knowing whether he is present SHALL NOT deny an admitted
+item: it is shown where it was asked. `ASK_GATE=off`, set by him, SHALL turn the control off. An unanswered or dismissed
+dialog SHALL leave the default in force, and the work SHALL go on.
 
-#### Scenario: The queue cannot be read and he is away
-- **WHEN** the store of `ask-queue` is unreadable and a session opens a dialog
+#### Scenario: The queue cannot be read
+- **WHEN** the store of `ask-queue` is unreadable and a session opens a dialog, with him present or not
 - **THEN** it is denied, the log keeps the question and the error, and the round of the root shows both
 
-#### Scenario: The control breaks
-- **GIVEN** a control of questions that raises an exception on any input
+#### Scenario: The control breaks or hangs
+- **GIVEN** a control of questions that raises an exception on any input, or that never answers
 - **WHEN** the real hook receives a dialog
-- **THEN** the hook prints a denial
+- **THEN** the hook prints a denial before its own time limit, and prints nothing for a tool that is not a question
+
+#### Scenario: The search of his last message runs out of time
+- **GIVEN** an admitted item of something he ordered in this session, and a search of presence that passes its time
+- **WHEN** the session opens its dialog
+- **THEN** it is allowed, and the log says that the presence is not known
 
 #### Scenario: The end of a turn
 - **WHEN** the same error happens in the control of the end of a turn
 - **THEN** the turn ends: holding it would repeat the error for ever
 
-### Requirement: I12 Somebody who did not write it checks it
-Before the questions session shows an item, an agent that did not write it SHALL check that it was not answered before, that
-no written rule or order settles or forbids it, that its target is neither paused nor asleep by order, and that its proof
-says what it claims. The item SHALL keep the verdict, one agent SHALL serve a whole batch, and an item without a
-favourable verdict SHALL NOT be shown: it goes back once to its session with what it lacks, and its default holds.
+### Requirement: I13 One open question for each expensive resume
+There SHALL be one open item for each target of an expensive resume. An item whose target sleeps by his order, or belongs
+to a paused project, SHALL be refused. An approval SHALL NOT be spent by a wake that failed.
 
-#### Scenario: A good question badly proved
-- **GIVEN** an item of reason `datum` that the reader rejects because one place was not looked in
-- **WHEN** its session adds that place and that the datum is not there
-- **THEN** it is checked again, and it can be shown
-
-#### Scenario: Already answered
-- **GIVEN** an item that asks for something he answered a week ago
-- **WHEN** the batch is checked
-- **THEN** it is closed with that answer and its date, and it is not shown
+#### Scenario: Two sessions ask for the same target
+- **GIVEN** an open item for waking a session
+- **WHEN** another one is added for the same session
+- **THEN** the command answers with the item that exists and stores nothing
 
 #### Scenario: A target he put to sleep
 - **WHEN** an item offers to wake a session asleep by his order
-- **THEN** it is closed without being shown
-
-#### Scenario: The limit of something he ordered here
-- **GIVEN** he is present and a control needs his yes for what he has just ordered
-- **WHEN** the session opens the dialog of its `authorization` item
-- **THEN** no check by another agent is required
-
-### Requirement: I13 One matter is asked once
-There SHALL be one open item for each matter, and one for each target of an expensive resume. An item shown and dismissed
-SHALL keep its default and come back only if its cost, its target or what it blocks changed. An approval SHALL NOT be spent
-by a wake that failed.
-
-#### Scenario: The same test, five times
-- **GIVEN** an item about a paid test, dismissed yesterday
-- **WHEN** another session adds the same matter with the same cost
-- **THEN** it is not shown again, and the command answers with the item that exists
+- **THEN** it is refused
 
 #### Scenario: The wake failed
 - **GIVEN** a resume he approved whose sending failed
 - **WHEN** it is tried again
 - **THEN** he is not asked again
-
-#### Scenario: Five turns that end the same
-- **GIVEN** a session that ended five turns with the same request
-- **WHEN** the log is read
-- **THEN** he saw it once
-
-### Requirement: I14 It is tried against the questions that were really asked
-`cases/interruptions.json` SHALL hold the patterns of the questions collected in the audit, rewritten and anonymous, each
-with the verdict it must get and the requirement that gives it. Every case SHALL get its verdict. Over the collected set,
-read as in `design.md` (D15), the control SHALL NOT stop more than 8 % of the needed questions nor let through more than
-25 % of the needless ones, and no needed question with its proof complete SHALL be denied by the code.
-
-#### Scenario: The cases
-- **WHEN** the real hook and command receive each case of the file
-- **THEN** those marked `allow` are allowed and those marked `deny` are denied by the requirement they name
-
-#### Scenario: A change that makes it stricter
-- **GIVEN** a later change of the control that denies any question with a recommended option
-- **WHEN** the cases run
-- **THEN** the run fails and names the needed questions it stopped
-
-#### Scenario: Nothing private
-- **WHEN** a case is added with a name of a project, a person, an account or words of the developer
-- **THEN** the privacy check of the repository fails

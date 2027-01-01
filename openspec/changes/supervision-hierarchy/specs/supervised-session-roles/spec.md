@@ -3,16 +3,16 @@
 ### Requirement: SR1 A work session has one of two roles
 A work session of a supervised project SHALL have the role `support` or `feature`, or none yet. `support` SHALL work as
 a work session does today. `feature` SHALL be the mission supervisor of its change: it owes the steps prepara-tarea,
-repasa-spec and run-spec, and integrates and deploys that change in the turns the root grants it. It SHALL NOT take the
-lock of the project nor deploy without a turn. The role SHALL never be deduced from the text of a message.
+repasa-spec and run-spec, and it integrates and deploys that change where it is written as authorized. It SHALL NOT take
+the lock of the project. The role SHALL never be deduced from the text of a message.
 
-#### Scenario: A feature session tries to become the root
+#### Scenario: A feature session tries to become the supervisor
 - **GIVEN** a session whose role is feature and a developer who has not typed in it within `presence_min`
 - **WHEN** it runs `supervisor-lock acquire` or `reclaim` for `main`
 - **THEN** the call is denied
 
-#### Scenario: A feature session deploys in its turn
-- **GIVEN** a feature session with a turn to deploy and a written authorization of the project
+#### Scenario: A feature session deploys its change
+- **GIVEN** a feature session with its steps done, an open mission and a written authorization of the project
 - **WHEN** it runs the deployment command of the project
 - **THEN** the call passes
 
@@ -27,11 +27,10 @@ lock of the project nor deploy without a turn. The role SHALL never be deduced f
 - **THEN** no role is recorded
 
 ### Requirement: SR13 A subagent works under the role of its session
-A change to a product file by a subagent SHALL be judged with the role and steps of the session that launched it. When that
-session is the root, it SHALL be judged with the mission the subagent carries, and denied without one. The denial SHALL
-tell the subagent to end and report it. A subagent SHALL NOT be asked for a role nor for skills, and launching one SHALL
-NOT be held. A new order that waits for the declaration of the session SHALL NOT stop a subagent that was at work when it
-came, and SHALL hold one launched, or sent to work again, after it.
+A change to a product file by a subagent SHALL be judged with the role and steps of the session that launched it; when that
+is the root, with those of the mission the subagent carries, or as the root itself (H2) without one. The denial SHALL tell
+it to end and report it. A subagent SHALL NOT be asked for a role nor for skills. A new order that waits for the declaration
+of the session SHALL NOT stop a subagent that was at work when it came, and SHALL hold one launched after it.
 
 #### Scenario: Delegated around the control
 - **GIVEN** a feature session without its steps
@@ -48,12 +47,13 @@ came, and SHALL hold one launched, or sent to work again, after it.
 - **WHEN** it launches a subagent and that one writes a source file
 - **THEN** the call is denied, and passes once the session declares support again
 
-#### Scenario: Subagent of the root with a mission
+#### Scenario: Subagent of the supervisor
 - **GIVEN** a subagent of the root recorded as the carrier of a mission whose first two steps are done
 - **WHEN** it writes a source file of the worktree of that mission
 - **THEN** the call passes
 
 #### Scenario: Subagent of the root without a mission
+- **GIVEN** `root_executes: deny`
 - **WHEN** a subagent of the root that carries no mission writes a source file
 - **THEN** the call is denied
 

@@ -1,34 +1,42 @@
 ## MODIFIED Requirements
 
 ### Requirement: Integrate serializes authorized commands per repository
-`integration_lock_path` and `cmd_integrate` in `global/scripts/lib/supervisor/integration.py`, registered by
-`cli.build_parser`, SHALL require the caller to carry a mission with a turn in use and to invoke it from the worktree of
-that mission before running `<command>` under a `base_key` `fcntl` mutex. Missions of one repository serialize; unrelated
-repositories do not. Propagate child exit status and always unlock, which ends the turn. Existing authorization remains
-required; arbitrary command branch targets are not inferred. With `hierarchy: off` the owner of a lock is accepted as
-before.
+`integration_lock_path` and `cmd_integrate` in `global/scripts/lib/supervisor/integration.py` SHALL accept the owner of the
+scope's lock from a worktree of its scope, or the carrier of an open mission from the worktree of that mission, and run
+`<command>` under a `base_key` `fcntl` mutex. Repository siblings serialize; unrelated repositories do not. Propagate child
+exit status and always unlock. Existing authorization remains required; arbitrary command branch targets are not inferred.
 
-#### Scenario: Two missions integrate one after the other
-- **GIVEN** two missions of one repository and two authorized commands that record start and end times
-- **WHEN** the turns are granted one after the other and both invoke `integrate`
-- **THEN** both run to completion and their intervals do not overlap
+#### Scenario: Two supervisors integrate one after the other
+- **GIVEN** live `app-web` and `marketing` supervisors and two authorized commands that record start/end times
+- **WHEN** both invoke `integrate` concurrently
+- **THEN** both run to completion and their recorded execution intervals do not overlap
+- **AND** each caller waits for the same repository lock
+
+#### Scenario: A feature session without a lock
+- **GIVEN** a session that carries an open mission and a supervisor of a scope
+- **WHEN** both invoke `integrate` at once, each from its worktree
+- **THEN** both run, one after the other
 
 #### Scenario: Different repositories do not share the mutex
-- **GIVEN** one mission in each of two unrelated repositories
+- **GIVEN** one supervisor in each of two unrelated repositories
 - **WHEN** their integration lock paths are computed
-- **THEN** the paths contain different base keys and neither needs to wait for the other
+- **THEN** the paths contain different base keys and one repository's command need not wait for the other's
 
 #### Scenario: The invoking worktree must belong to the caller
-- **GIVEN** a carrier with a turn, in the worktree of another mission
-- **WHEN** it calls `integrate`
-- **THEN** it is refused before the command starts
+- **GIVEN** an `app-web` supervisor in a worktree of `marketing`, and a carrier in the worktree of another mission
+- **WHEN** each calls `integrate`
+- **THEN** the wrapper refuses before starting the command and does not modify either supervisor lock
+
+#### Scenario: Neither a lock nor a mission
+- **WHEN** a session of the repository without a lock or an open mission calls `integrate`
+- **THEN** it exits 5 without running the command, and the text says that the work needs a mission
 
 #### Scenario: Child failure is returned and releases the mutex
-- **GIVEN** an authorized command that exits 23
-- **WHEN** `integrate` runs it
-- **THEN** it exits 23, the turn ends and another mission can be granted one
+- **GIVEN** an authorized command exiting 23
+- **WHEN** `integrate` runs it and a sibling subsequently invokes a successful command
+- **THEN** the first invocation exits 23 and the second can acquire the mutex and run
 
 #### Scenario: The wrapper grants no new permission
 - **GIVEN** a command whose integration, push or deployment is not authorized
-- **WHEN** a carrier with a turn considers `integrate`
-- **THEN** the project's rules and hard limits still forbid it; the turn is not an authorization
+- **WHEN** its caller considers `integrate`
+- **THEN** the existing project and hard-limit rules still forbid it; possession of the mutex is not authorization

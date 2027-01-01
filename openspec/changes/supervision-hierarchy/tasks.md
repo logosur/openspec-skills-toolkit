@@ -1,91 +1,75 @@
 # Tasks — supervision-hierarchy
 
-Each task ends with its own check. Tests go in `scripts/toolkit/tests/pieces/`, over a synthetic machine, with the real
-hook and command. Complete suites only in the cloud. Delivery 1 is parts A and B; A does not need B and is merged first.
+Each task ends with its own check, over a synthetic machine, with the real hook or command; its tests go in a new file of
+`scripts/toolkit/tests/pieces/`. Complete suites only in the cloud, once, over the branch that joins the tracks.
 
-## 0. Before writing code
-- [ ] 0.1 Archive `supervised-session-roles`, `supervisor-subprojects` and `unattended-never-blocks`, or record why not: this change modifies their requirements
-- [ ] 0.2 Base on `main` after the sleeping-session setting and the closing census fix; announce the deleted references to the open branches of `design.md`, «Other changes»
-- [ ] 0.3 Probe: a subagent whose host process is killed; what its transcript and `stalls.threads` say (F8, H12)
-- [ ] 0.4 Probe: `unarchive_session` of a questions session from a turn that the developer did not open (F11, H19). If it is refused, the question waits in the queue and H19 keeps its last sentence
-- [ ] 0.5 Reproduce a refused hand-over and find which condition fails (F19, H28)
+**How to hand them out.** Tracks 1 to 6 write separate files and can go at the same time, one implementer each, against the
+contracts of `design.md`, D2. «Today» means that the task touches no file of the open branch of the account switch. «After»
+means that it waits for that branch to be merged. A file belongs to one track only, the one that names it.
 
-## Part A — unattended first
+| Track | Files only it writes | Starts |
+|---|---|---|
+| 1 Questions | `interruptions.py`, `ask_gate.py`, `deny.py`, `decisions_page.py`, `global/scripts/ask-queue`, `global/scripts/handoff-guard`, `global/hooks/supervisor-stop-gate`, `global/hooks/spawn-task-duplicate-gate` | Today |
+| 2 Missions | `missions.py`, `mission_progress.py`, `mission_cmd.py` | Today |
+| 3 The root does not execute | `root_gate.py`, `carriers.py`, `shell_writes.py`, `work_gate.py`, `work_role.py`, `integration.py`, `global/hooks/supervised-skills-gate` | Today |
+| 4 Watching | `watch.py`, `mission_watch.py`, `hook.py` | Today |
+| 5 Text | `SKILL.md`, the references but three, `lint.py`, rules of the repository but one, `run-spec`, `multiagente` and the other commands | Today |
+| 6 Who is who | `kinds.py`, `census.py`, `closing.py`, `closable.py`, `backlog.py`, `subprojects.py`, `session_roles.py`, `usage_role.py`, `titles.py` | Today |
+| 7 Joining | `cli.py`, `lock.py`, `revival.py`, `handoff.py`, `child_skills.py`, `askdue.py`, `ask-queue-prompt`, `session-nudge`, `supervision.yaml`, three references | After |
 
-### 1. The reason of a question
-- [ ] 1.1 `interruptions.py`: reasons and proofs, pure functions over the item and the transcript (I3, I4)
-- [ ] 1.2 `ask-queue add --reason --proof`, refusal with exit 2; the items already stored without a reason are listed to be re-decided, never asked as they are (I3)
-- [ ] 1.3 `ask-queue list --due` by I6; `ask_due_after_h` stops bringing questions forward (I6)
-- [ ] 1.4 One open item for each matter; dismissed items; approvals not spent by a failed wake (I13)
-- [ ] 1.5 `cases/interruptions.json` as the test set, before the control exists: the needless ones fail today (I14)
-### 2. The control
-- [ ] 2.1 `ask_gate`: one test for owner, supervised, free and questions sessions; presence only chooses the place (I2, I5)
-- [ ] 2.2 `wrap_up` with the same test, offers, plans, and prose at the end of a turn (I4, I8)
-- [ ] 2.3 Denials shorter than today's, with the command that records a decision (I2)
-- [ ] 2.4 The log with reason and items, and its summary for the round (I10)
-- [ ] 2.5 The hook denies and writes down when the control fails; switch (I11)
-- [ ] 2.6 The identical retry of `handoff-guard` needs an admitted item (I2)
-- [ ] 2.7 The verdict of the second reader in the item, and its brief; what it rejects goes back once (I12)
-- [ ] 2.8 The collected set, which is private, through the finished control by readers who did not write it: both error rates against D15 (I14)
-### 3. The texts
-- [ ] 3.1 The rule of unattended work, and the rules that point to it (I1, `unattended-questions`)
-- [ ] 3.2 Every row of «Texts that push towards asking»; lint of I9
-- [ ] 3.3 First section of `SKILL.md`; the final batch without confirmations, and the page of decisions, in the index of the project (I1, I7)
-- [ ] 3.4 The runner of the trials, and A1 with its variant over the text of before and the new one (H35)
-- [ ] 3.5 Parity of the changed commands and skills between `.claude` and `.cursor`
+## 0. Before, or beside
+- [ ] 0.1 Today, one person: archive `supervised-session-roles`, `supervisor-subprojects` and `unattended-never-blocks`, or record why not. This change modifies their requirements and cannot be archived before. It stops no track
+- [ ] 0.2 Today, first, half an hour: the keys `hierarchy`, `root_executes`, `root_write_dirs`, `deploy_commands`, `progress_min`, `order_max_min` and `round_min` in `global/config/supervision.json` and `settings.py`, with their class in the override of a project: `root_executes: deny` restricts, `hierarchy: off` needs approval (H24, H38)
+- [ ] 0.3 Probe, by the supervisor: `archive_session` and `unarchive_session` of a session of trial from a turn that the developer did not open (H19). If it is refused, H19 already says what happens. It stops no track
 
-## Part B — the hierarchy
+## 1. Questions — today
+- [ ] 1.1 `interruptions.py`: reasons, proofs and what is missing, pure functions. First the test that runs `cases/interruptions.json`, which fails today; the five cases of the second delivery are expected to pass through and say so (I3)
+- [ ] 1.2 `ask-queue add --reason …`, exit 2 that names the field; `list --due` by order or by a day of blocked work, only admitted; one item for each target of a resume (I3, I6, I13, `developer-question-batches`)
+- [ ] 1.3 `ask_gate` and `deny`: one test for every kind of session, presence only chooses the place, closing card, offers, plans, prose; the log with reason and item, read by the round; not knowing whether he is present denies nothing (I2, I5, I8, I11, `questions-session-top-level`)
+- [ ] 1.4 The wrapper denies when the module ends badly or hangs, and is silent when it is healthy; the second identical call of `handoff-guard` needs an admitted item (I2, I11)
+- [ ] 1.5 `ask-queue decide` and `ask-queue page`: decisions with reason, undo and its cost, dear ones first, and the admitted items that are not due (I6, I7)
+## 2. Missions — today
+- [ ] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change (H4, H13)
+- [ ] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved (H6, H13)
+- [ ] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it (H4, H8, H13, H14, H22)
+## 3. The root does not execute — today
+- [ ] 3.1 `shell_writes`: says «could not read» instead of dropping the command; its present tests unchanged (H37)
+- [ ] 3.2 `root_gate.py`: the classes of D7, the built-in list, the count and its report; errors pass and are logged (H2, H24, H37, H38)
+- [ ] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents, metadata that cannot be read (H11, H39)
+- [ ] 3.4 The call from `supervised-skills-gate` and `work_gate`: root, subagent with a mission and without; who may run each command; the mission in the role line of a brief (H2, H4, H11, H39, SR1, SR13, SR24)
+- [ ] 3.5 `integrate` from the worktree of an open mission (H9, `subproject-work`)
+- [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
+## 4. Watching — today
+- [ ] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
+- [ ] 4.2 `mission_watch.py`: findings, the two steps, what is left out, with a fixed clock (H7, H8, H16, H20)
+- [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
+## 5. Text — today
+- [ ] 5.1 `SKILL.md`, `raiz.md` and `cometido.md` (H23, I1)
+- [ ] 5.2 The other references without isolation nor permanence, and the six files deleted, in the commit that 7.7 joins (H15, H18, H23)
+- [ ] 5.3 `lint.py`: sizes, what each role reads, forbidden statements, dead links (H23)
+- [ ] 5.4 `run-spec`, `multiagente`, and the rows of «Texts that push towards asking» that are commands or skills; parity between `.claude` and `.cursor`
+- [ ] 5.5 The rules of the repository: unattended work, what the supervisor decides, deployment and hard limits, model of each role (I1, `unattended-questions`)
+## 6. Who is who — today
+- [ ] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged (H3)
+- [ ] 6.2 The whole project for the root in the census, `closable` and `backlog`; the same output as today in a project without scopes (H5, `subproject-membership`)
+- [ ] 6.3 What may be archived: closed missions, replaced supervisors and helpers, questions session (H14, H18, H19, `subproject-membership`)
+- [ ] 6.4 Title with project, role and mission, never over one that the developer wrote (H3)
 
-### 4. Missions
-- [ ] 4.1 `missions.py`: record, transitions, file lock, atomic write (H4, H13)
-- [ ] 4.2 `mission open|list|show|carry|step|wait|resume|done|close|reopen|park` (H4, H8, H11 to H14)
-- [ ] 4.3 `mission_progress.py`: fingerprint and waits (H6)
-- [ ] 4.4 The mission in the role line of a brief and in the role record (H4)
-- [ ] 4.5 Hashes of the checks at the opening and at the approval; acceptance of a new one by the root (H33)
-- [ ] 4.6 `budgets.py`: limits by kind, what is in use, extensions (H29)
-### 5. What each session is
-- [ ] 5.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it with no change in their own tests (H3)
-- [ ] 5.2 `role` and the listing for every session (H3)
-- [ ] 5.3 The whole project for the root in `sessions`, `open`, `closable`, `backlog` (H5, `subproject-membership`)
-### 6. The root does not execute
-- [ ] 6.1 `root_gate.py` from the shell reading that exists; `deploy_commands` as a key of the project (H2)
-- [ ] 6.2 Subagents of the root judged by their mission (H2, H11, SR13)
-- [ ] 6.3 `turns.py` and `integrate` by turn (H9, H10, `subproject-work`, SR1)
-- [ ] 6.4 The hook of the root with the control broken, and its way out (H36)
-### 7. Watching and obliging
-- [ ] 7.1 `mission_watch.py`: findings, ladder, what is left out (H7, H8, H16, H20)
-- [ ] 7.2 One call from the watcher, the census, the start and the end of a turn (H12, H16)
-- [ ] 7.3 Guard, end of turn, revival and start of whoever ended (H1, H17)
-- [ ] 7.4 `release --handover`, `acquire --subproject` with a mission (H13, H15)
-- [ ] 7.5 Archiving: closed missions, replaced supervisors and helpers, questions session; its reminder goes (H14, H18, H19)
-- [ ] 7.6 The list of events of the root in every phase; grouping; signals held and named (H25, H26)
-- [ ] 7.7 Approvals owed until the session has a turn (H27)
-- [ ] 7.8 One refusal per condition in `handoff.recipient`; successors that never take over (H28)
-- [ ] 7.9 The last stretch of a mission over its budget, never in the middle of an operation (H29)
-- [ ] 7.10 One reminder to whoever stops without declaring it (H30)
-- [ ] 7.11 `loops.py`, and the hint that calls it (H31)
-- [ ] 7.12 Subagents at once, in total and in depth (H32)
-### 8. The text
-- [ ] 8.1 `SKILL.md`, `raiz.md`, `cometido.md`; the files they replace deleted in the same commit (H23)
-- [ ] 8.2 Isolation and permanence out of the other references; sizes of delivery 1 (H23)
-- [ ] 8.3 `skill-lint`: sizes, reading path, forbidden statements, dead links, anchors of `supervision.json` (H23)
-- [ ] 8.4 `run-spec` and `multiagente`: who integrates and deploys under a supervision; parity
-- [ ] 8.5 `supervisor-lock guide` by role; what the controls add to the context of a worker (H34)
-- [ ] 8.6 Trials A2 to A5 over both texts, with what they cost (H35)
-- [ ] 8.7 `mission audit` and the entry of `cambios.md` (H22)
-### 9. On the machine, by whoever installs
-- [ ] 9.1 Overlay cut down to the policy file and what exists only there; `skill-lint` over the installed skill
-- [ ] 9.2 The machine's own rules: who deploys, what is archived at the end, when he is interrupted, the table of roles and models
-- [ ] 9.3 Install; each awake root runs `mission audit`; asleep, paused and expensive ones untouched (H20, H22)
-- [ ] 9.4 Acceptance by somebody who did not write the code: a project with one of each kind of session, the root's process killed in the middle
-- [ ] 9.5 A week later, with the same method as the audit: interruptions (380 in two weeks before) and needless questions (42 % before; D15 expects 16 % or less), needed questions that were denied (from the log of denials, judged by somebody who did not write the control), share of idle turns (61 % before), replaced or finished sessions open (7 before), orphans (2 before), and projects where he had to push (5 before)
-- [ ] 9.6 On 2027-01-29, or with 20 finished features if that comes first: the P95 of their calls, minutes and tokens becomes their limit and `feature` leaves `budget_warn_only`. With fewer than 20, the numbers of D16 (H29)
+## 7. Joining — after the branch of the account switch
+- [ ] 7.1 `cli.py`: `mission`, `role`, `root-gate`; columns of `sessions` (H3, H4, H37)
+- [ ] 7.2 `lock.py`: guard only for the root, `acquire --subproject` with a mission, `release --handover` (H1, H13, H15)
+- [ ] 7.3 `revival.py`, and the start of a session: nobody wakes or rearms whoever ended (H17, H20)
+- [ ] 7.4 `handoff.py`: one sentence for each of the five conditions, with the value it found and the one it expected (F19)
+- [ ] 7.5 Approved resumes owed until the session has a turn; an approval not spent by a wake that failed; targets asleep or paused refused (H27, I13)
+- [ ] 7.6 `ask-queue-prompt`, `askdue` and the text of `session-nudge` about a question without an answer: only admitted items; the questions session brought back before a batch (H19, `developer-question-batches`)
+- [ ] 7.7 `f5-decisiones.md`, `cambios.md` with its entry, `piezas-opcionales.md`; the list of references in `supervision.yaml` (H22, H23, I7)
+- [ ] 7.8 The suite in the cloud over everything together, and the rows of «Cases that fail today» in `VERIFY.md`
 
-## Delivery 2
-- [ ] 10.1 Worktrees and branches as findings; join with `supervision-inventory` by mission id (H7)
-- [ ] 10.2 Cost since the last progress (H21)
-
-## Delivery 3
-- [ ] 11.1 The rest of the text to its final size
-- [ ] 11.2 Owner and end of the usage sub-supervisor
-- [ ] 11.3 With four weeks of data: retire the lock of a scope if no mission needed one, and each signal that `MISSION` covers, with its date
+## 8. On the machine, by whoever installs
+- [ ] 8.1 The three trials of `cases/agent-scenarios.md`, one run each, read by somebody who did not write the text. Before installing
+- [ ] 8.2 The overlay cut down to the policy file; the rules of the machine in `design.md`, «Rules of the machine that contradict this»; the written authorization to archive what ended
+- [ ] 8.3 Install. Each awake root runs `mission audit` that day; asleep, paused and expensive ones untouched (H20, H22)
+- [ ] 8.4 `root_executes: deny` in the override of this toolkit's own project, and the denials read by somebody who did not write the control (H38)
+- [ ] 8.5 With the three conditions of D7, `deny` becomes the value shipped. Looked at on the third day and on the seventh; if one fails, the root of this project opens the mission that corrects it. H38 changes in the same commit (H38)
+- [ ] 8.6 Acceptance by somebody who did not write the code: a project with one session of each kind, its root forbidden to execute, a mission from its opening to its archive without the developer
+- [ ] 8.7 A week later, with the method of the audit, against its figures: interruptions (380 in two weeks) and how many were needless (33 % without one question that needed him); needed questions refused and never shown (expected none); idle turns (61 %), by hand; replaced or finished sessions open (7); projects where he had to push (5); new tokens a day of the carriers (1.1 to 1.9 million expected)

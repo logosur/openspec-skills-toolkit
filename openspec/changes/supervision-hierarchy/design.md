@@ -13,26 +13,31 @@ Code paths are relative to `global/scripts/lib/supervisor/`; text paths to `glob
 | F5 | Only the owner of a lock may run `integrate`; the texts make it integrate and deploy | FACT | `integration.cmd_integrate`, `reference/f6-f9.md` |
 | F6 | The role control leaves out supervisors, helpers and the subagents of a supervisor | FACT | `work_role.Session._look`, SR13, SR24 |
 | F7 | A session that never writes the product never gets a role | FACT | SR2, `work_gate._before_tool` |
-| F8 | A live subagent can be told from a dead one: its transcript, its finished mark and the start of the process | FACT | `stalls.threads`, `reviews.tasks_of` |
 | F9 | `start_session` starts nothing outside a turn the developer opened | FACT | the tool's own text; `SKILL.md`, «Abrir sesiones y permisos» |
 | F10 | The source of the skill measures 248 784 characters, and an overlay can replace its files one by one | FACT | `wc -m`; `scripts/toolkit/overlay.py` |
 | F11 | `unarchive_session` brings back an archived session with its conversation | FACT for the tool's text, not tried | the tool's own text |
-| F12 | Whether a resumed root can go on with a subagent of its dead process | UNKNOWN | not needed: D6 does not rely on it |
 | F13 | The question control decides by presence alone, and lets every dialog of the questions session through | FACT | `ask_gate.ask_gate_decide`, `ask_gate.present_verdict` |
 | F14 | An answered dialog can count as presence with no limit of time | FACT | `ask_gate.dialog_answer_age`, key `dialog_presence_min` |
 | F15 | The final batch must ask to confirm decisions already taken | FACT | `reference/f5-decisiones.md`, «La tanda final» |
 | F16 | In a week of ten supervised projects, 61 % of the turns did nothing that can be seen; some were legitimate waiting. One supervisor gave the same warning 86 times | FACT for the counts, INFERENCE for the waste | audit of their transcripts |
 | F17 | What stayed open were replaced supervisors, supervisors of scopes, replaced helpers and stopped sessions. Work sessions that said they had finished were archived well | FACT | same audit |
 | F18 | Outside guard the watcher wakes for the end of any turn: the list of events filters only with `--guard` | FACT | `watch.wait_events`, `GUARD_EVENTS` |
-| F19 | Five conditions of a relay give the same refusal; nine successors ended there | FACT. Which condition failed: UNKNOWN | `handoff.recipient` |
+| F19 | The text that refuses a relay is the same for five conditions. Eight successors found in the transcripts failed the same one: the session that opened them was not the one the ticket expects; the time, the fork and the identity were right | FACT, probe done | `handoff.recipient`; their transcripts |
 | F20 | In two weeks: 380 interruptions, 127 of them (33 %) without one question that needed him; 139 of the 233 needless questions in dialogs confirmed something already decided | FACT for the counts. The reasons are a judgement: a blind second reading agreed in 16 of 20 and was stricter | audit of transcripts and logs |
 | F21 | Denying every question that has a recommended option would stop 193 of 233 needless ones and 138 of 367 needed ones; in facts only he knows, his answer was not the recommended one in 45 % | FACT, same judgement | same audit |
 | F22 | Presence was not a main cause: 17 dialogs, 4 needless questions | FACT, same judgement | same audit |
 | F23 | The content filter of questions lets the identical second call through: 31 of 89 denials | FACT | `global/scripts/handoff-guard` |
-| F24 | The rule of D13 alone, read blind over 215 of those questions, stops 66 % of the needless ones and 8 % of the needed ones; with repeats recognised, 76 % | FACT for the reading, same judgement behind | D15 |
-| F25 | 956 subagents of one week: calls 24 / 181 / 364 (median, P95, P99), active minutes 10 / 132 / 232, new tokens 0.43 / 3.4 / 5.8 million. Subagents by session: 6 (median), 69 (P90), 168 (most) | FACT. Carriers of a feature: no data, they do not exist yet | their transcripts |
-| F26 | Nothing limits the turns, time, tokens or number of subagents of a worker. Repetition is seen only in Bash commands or errors of a background task, as a hint | FACT | `reviews.loop_hint`; search in `lib/supervisor`, `hooks`; `usage_watch/agents.py` only measures |
 | F27 | No test puts an agent in front of the text | FACT | search in `scripts/toolkit/tests` |
+| F28 | In a week of nine roots (19 370 calls, 12 735 of them shell): 450 git writes, commits included, 303 suites, 223 deployments, 6 writes to the product and 83 merges of pull requests or launches of workflows; grouped, 212 pieces of work, 30 a day. Besides, 671 inline programs, 505 of them without a sign of writing: refusing them all is 72 false denials a day | FACT for the calls, approximate for the classes | independent replay |
+| F29 | A subagent of 1 to 8 calls costs 38 000 new tokens (median; P90 63 000), so those pieces cost 1.1 to 1.9 million a day more | INFERENCE: less if pieces are grouped | same replay |
+| F30 | The event of a hook carries the identifier of the subagent, and its shell only has that of the parent. So a command cannot tell them apart | FACT, tried both ways | same replay |
+| F31 | The metadata of every subagent has the identifier of the call that launched it: 948 of 948 in a week. Nested ones also have their parent and depth | FACT | their metadata files |
+| F32 | `supervised-skills-gate` already receives every tool that writes, launches or sends | FACT | `global/settings/hooks.supervision.json` |
+| F33 | With the real wrapper, a question control that crashes or hangs lets the dialog through; six more lines in the wrapper deny both and say nothing when it is healthy | FACT, prototype | `global/hooks/supervisor-stop-gate` |
+| F34 | 77 of 124 dialogs carry the identifier of their item in `metadata.source`. The closing card has only `recap`, `ask`, `actions` and `blocked` | FACT | transcripts; the tool's own text |
+| F35 | `shell_writes.changes` drops in silence what it cannot parse | FACT | its code |
+| F36 | The app refuses to archive a session with live background work, an armed watcher included, and asks that the user agreed | FACT for the tool's text, not tried | the tool's own text |
+| F37 | The search of his last message ran out of time 133 times and counted him as away | FACT | log of the question control |
 
 ## Roles
 
@@ -45,21 +50,41 @@ Code paths are relative to `global/scripts/lib/supervisor/`; text paths to `glob
 | Questions session | Root | The questions of the queue | Requirement H19 | Root |
 | Closing and reports sessions | Root | Their task, only where the machine or the developer turns them on | They are turned off or replaced | Root |
 | Replaced supervisor | The new one | Hand over | The hand-over is read | The new one |
-| Session the developer opened | Root, once it exists | What he asked there | His request is met | Root, never while he drives it |
+| Session the developer opened (`answer` if he only asked something) | Root, once it exists | What he asked there | His request is met | Root, never while he drives it |
 
 Panels, auditors and other subagents belong to the session that launched them and end with their report. The root
-launches only three kinds: a mission's carrier, a read-only auditor and a panel. A cloud run or a scheduled task is owned
-by the mission that launched it; without one it is a finding.
+launches only three kinds: a mission's carrier (`Mission: <id>`), and a read-only auditor or a panel (`Mission: none`). A
+cloud run or a scheduled task is owned by the mission that launched it.
 
 ## Decisions
 
-### D1. The `feature` role is the mission supervisor
-There is no third kind of session. The developer's order behind `supervised-session-roles` asked for the session that
-carries a feature to be a supervisor; that change kept the steps and lost the responsibility. Keeping one name avoids two
-records for the same thing: the steps control (SR10 to SR12) stays as it is, and the mission adds owner, finish, deadline
-and the right to integrate and deploy its own change.
+### D0. Three deliveries, one change for each
+An independent judge read the change as one piece and found it too big to solve soon what it was written for. So:
 
-It takes no lock. A lock is what makes a session permanent: watcher, revival, guard. The root watches it instead.
+| Change | What he notices | State |
+|---|---|---|
+| `supervision-hierarchy` (this one) | The root sees and closes everything, does not execute, wakes only to decide; every session has a visible role and an end; dialogs need a reason | Tasks ready to code |
+| `supervision-hierarchy-carriers` | The doubtful cases of the root decided with data; the death of a carrier seen at once; a second reader of the questions | Written, tasks not split |
+| `supervision-hierarchy-limits` | Budgets, loops, limits of subagents, frozen checks, repeated trials | Written, tasks not split |
+
+**Where each requirement went.**
+
+| Requirement | Where |
+|---|---|
+| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27; I1 to I3, I5 to I8, I11, I13 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
+| H2 | Here: the certain cases are denied. New: H37 (the doubtful are counted), H38 (switched on first in one project), H39 (the hook knows who calls) |
+| H36, H12, I12, rest of H7, H8 and I13 (H40, H41, I15) | Second delivery |
+| H21, H26, H29 to H35, I9, I10, I14 | Third delivery. Here, as tasks: the lint of texts, the log of questions, the case set, three trials with one run each, and the idle share measured by hand |
+| H10 (turns granted by the root) | Not built. The exclusion of `integrate` serializes, and the order between two missions is a message. It comes back only with a real collision |
+| H28 (successors) | Not a requirement: a fault whose cause is known (F19). Task 7.4 |
+
+H9, H11 and H39 were meant for later. They came here because the root is denied merging and deploying in this delivery: from
+that day somebody else has to be able to do it, also when the developer is away.
+
+### D1. The `feature` role is the mission supervisor
+There is no third kind of session. One name avoids two records of the same thing: the steps control (SR10 to SR12) stays as
+it is, and the mission adds owner, finish, deadline and the integration and deployment of its own change. It takes no lock:
+a lock is what makes a session permanent.
 
 ### D2. Modules
 Each has one reason to change. The names do not exist today.
@@ -69,145 +94,167 @@ Each has one reason to change. The names do not exist today.
 | `missions.py` | The record of a mission and its legal transitions. No transcript, git or clock of its own |
 | `mission_progress.py` | What a mission changed on disk, as a fingerprint |
 | `mission_watch.py` | Findings of a project: `MISSION` and `NOMISSION` lines. The watcher, the census and the end of the turn print the same list |
-| `mission_cmd.py` | The `mission` command |
+| `mission_cmd.py` | The `mission` command, with its own function that registers it in a parser |
+| `carriers.py` | Which mission a call belongs to: the line of the launch, the record by `tool_use_id`, the chain of parents |
+| `root_gate.py` | What the root may not do, and the count of what is doubtful |
 | `kinds.py` | What a session is. Replaces the rules spread over `closing`, `session_roles` and `usage_role`, which call it |
 | `interruptions.py` | Whether a question has an admitted reason. `ask_gate` keeps who and where, and calls it; `ask-queue` calls it when an item is added |
-| `turns.py` | Who may integrate or deploy now. `integration.py` keeps only the mutual exclusion |
-| `root_gate.py` | What the root may not do. Called by `work_gate` |
-| `budgets.py` | What a mission has used and what it may still do. Reads transcripts; decides nothing about progress |
-| `loops.py` | Whether the last calls are a loop: a pure function over calls and results. `reviews.loop_hint` calls it too |
+| `decisions_page.py` | The page of decisions |
+
+**Contracts between them**, fixed here so that the tracks of `tasks.md` can be written at the same time, each against a
+double of the others:
+
+```python
+# missions            MissionError carries the exit code and the text
+all(key) -> list[dict]; get(key, id) -> dict | None; update(key, id, change) -> dict
+open_(key, *, goal, source, finish, kind, owner, slug=None, scope="main") -> dict
+for_session(key, session_id) -> dict | None; for_launch(key, tool_use_id) -> dict | None
+# mission_progress
+fingerprint(mission) -> str; waiting(mission, now) -> bool; missing(mission) -> list[str]   # parts of the finish not proved
+# mission_watch       Finding(kind, id, state, facts); kind is "MISSION" or "NOMISSION"
+findings(key, now, rows) -> list[Finding]; line(finding) -> str
+# kinds               Role(name, owner, mission, finish, deadline)
+role(row, key) -> Role
+# carriers            ROOT, a mission, or UNKNOWN when the metadata cannot be read
+who(event, key) -> dict | str; launch(event, key) -> str | None      # the text of a denial, or nothing
+# root_gate           Verdict(action, cls, sign); action is "pass", "count" or "deny"
+judge(event, settings) -> Verdict
+# interruptions
+missing(item, read) -> list[str]; judge_dialog(event, queue) -> str | None
+```
 
 `watch.py`, `hook.py`, `census.py`, `closable.py`, `backlog.py`, `lock.py` and `revival.py` get a call each, not a rewrite.
 
 ### D3. The mission record
 `<supervisor home>/missions/<project key>/<id>.json`, written under a file lock and replaced atomically, like the role
-records. Main fields:
+records:
 
 ```json
-{"id": "m-…", "goal": "…", "source": {"kind": "order|spec|backlog|finding", "ref": "…"}, "kind": "feature|support",
+{"id": "m-…", "goal": "…", "source": {"kind": "order|spec|backlog|finding", "ref": "…"}, "kind": "feature|support|answer",
  "slug": "…", "scope": "main", "owner": "<root or mission id>", "finish": ["…"], "brief": "<path of the stored copy>",
- "carrier": {"kind": "session|subagent", "id": "…", "host": "<session>", "host_start": 0, "worktree": "…", "branch": "…"},
- "past_carriers": [], "budget": {"calls": 200, "minutes": 150, "tokens": 4000000, "extended": []},
- "checks": {"<path or command>": "<hash>"}, "progress": {"print": "…", "at": "…"}, "wait": null,
- "ladder": {"step": null, "at": null, "message": null}, "state": "open|done|closed|parked", "history": []}
+ "carrier": {"kind": "session|subagent", "id": "<session or tool_use_id>", "host": "<session>", "worktree": "…", "branch": "…"},
+ "past_carriers": [], "progress": {"print": "…", "at": "…"}, "wait": null, "order": {"at": null, "until": null, "message": null},
+ "remaining": null, "state": "open|done|closed|parked", "history": []}
 ```
 
-The role record of a session keeps its content and gains `mission`. Roles that a lock already states (root, questions,
-closing, reports, replaced) are read from the lock, never copied: two sources would disagree.
+`mission open --goal … --source … --finish … [--kind …] [--slug …]` is one line; the rest is filled in by the command. Roles
+that a lock states are read from the lock, never copied.
 
-This is the *declared* half of the single register that an earlier panel decided. The *observed* half is
-`supervision-inventory`: its rows take `owner` and `deadline` from here by mission id.
+**One register.** This record owns the declared half of each row: owner, mission, finish, deadline. `supervision-inventory`,
+still on an open branch, owns the observed half and takes those four from here by the identifier of the mission. It never
+writes them. Decided now, so that neither branch builds the other's half.
 
-### D4. The ladder
-Time runs only while the mission owes progress: not during a declared wait, a pause, a turn of the developer or a limit of
+### D4. The ladder has two steps
+Time runs only while the mission owes progress: not during a recorded wait, a pause, a turn of the developer or a limit of
 the plan.
 
 | Step | Opens when | The root does | It lasts |
 |---|---|---|---|
-| Ask | No progress for `progress_min` (feature 60 min, support 30) | Asks for the result, naming what the disk lacks | one round, `round_min` (30 min) |
-| Order | The round ended without progress | One concrete action, its proof and its hour | until that hour, one round at most |
-| Reassign | The hour passed, or the carrier is gone | Saves the work, opens another carrier with the same mission, closes and archives the former | — |
-| Redefine | `max_carriers` (3) failed | Stops reassigning: a panel splits, rewrites or parks the mission | — |
+| Order | No progress for `progress_min` (feature 60 min, support 30) | One concrete action, its proof and its hour | Until that hour, `order_max_min` (60) at most |
+| Replace or close | The hour passed, or the carrier ended without `done` | Saves the work and gives the mission to another carrier, or closes it with its reason; archives the former | — |
 
-There is no «take over»: the root never ends with the work in its own hands. Progress at any step returns the mission to
-the start. A carrier that is hung goes through the recovery that exists for that (diagnosis, stop, relay) and comes back
-here as «gone». The code records each step, refuses one out of order and takes as given only a message it can find in the
-transcript of the carrier.
+There is no «take over»: the root never ends with the work in its own hands. Progress returns the mission to the start. The
+code records each step, refuses one out of order, and takes as given only a message that is in the transcript of the carrier.
 
-### D5. Progress and efficiency
-The fingerprint joins: commits of the branch, ticked tasks, steps of the flow, proofs of `VERIFY.md` that stopped being
-pending, the integration and deployment recorded, and the result a support mission named. A message, a changed file that
-is not committed, a renewed wait or a new subagent are activity, not progress. A wait counts only from a closed list (a
-cloud run, a queued job, a turn, another mission, a third party), with its identifier and its end.
+### D5. Three ends, not one
+A finish proved on disk does not fit everything, and what does not fit would stay open for ever:
 
-The cost since the last progress comes in delivery 2 and only brings the ask forward. The budget (D16) is there from
-delivery 1: it is a limit to the whole mission, with or without progress.
-
-### D5b. Strict and cheap
-Strict is what the code looks at, every minute and without tokens; cheap is how often it wakes the root. So the watcher
-computes the ladder and stays silent until a step is due, in every phase and not only on guard. The end of a turn says
-nothing by itself: what it changed on disk is in the fingerprint. What waits for somebody else is recorded with that
-somebody and is not news until it changes. A signal that keeps opening turns without an act is a fault of the supervision,
-and the watcher holds it and says so. `MISSION` lines are never held: silence there would be the fault this change fixes.
-
-An approval of his is work owed to him, so it has an owner (the root) and an end that is checked (a turn of the session),
-like a mission. A successor is the same: until the lock changes hands it is a session that owes something.
+- **The rest belongs to somebody else** (H13). `mission done --remaining <what> <who>`: the rest goes to the root with a day
+  to look at it, and the session is archived. Accepted only for a third party, a hard limit that is already in the queue, or an
+  operation the root keeps (one publication for several missions, for example).
+- **It was a question** (H4, H14). Kind `answer`: it ends with the reply, nothing on disk and nothing running.
+- **The finish is proved and nobody says so** (H14). The root closes it all the same.
 
 ### D6. Who carries a mission when the developer is away
 `start_session` works only in a turn of his. In such a turn the carrier is a session. Outside it, it is a subagent of the
-root with the same brief. The root still executes nothing: the subagent does not count as the root, and may change only
-files of the worktree of its mission, under the same steps.
+root with the same brief, its own worktree and its own branch, that commits after each micro-task. If the root's process
+dies, the record, the brief and the commits are on disk; in this delivery the mission falls due and is replaced from there,
+and in the next one the death is seen at once.
 
-A subagent dies with the root's process. So nothing it needs lives in its conversation:
+**No race.** A launch returns when the subagent is already working, so recording it afterwards is too late. The line
+`Mission: <id>` in the text of the launch is read by the hook *before* it, and the mission is recorded with the identifier of
+that call. When the subagent acts, the hook has its `agent_id`, reads in its metadata the identifier of the call that
+launched it, or that of its parents, and finds the mission (F31). There is no command to record a carrier.
 
-1. The mission, its finish and a copy of its brief are on disk before it is launched.
-2. It works in its own worktree and branch, and commits after each micro-task. It pushes the branch where the project
-   allows it; a local commit is enough to survive the process.
-3. The record keeps the session and process that host it. When that process is gone, or the subagent ended without
-   `done`, the mission is `orphan`. It is the first thing the root sees when it starts and it holds the end of its turn.
-4. `mission resume <id>` prints the stored brief and what the disk says: last commit, open tasks, uncommitted files,
-   running jobs. The next carrier starts from there, and its first task is to settle the uncommitted files.
-5. A second carrier is refused while the first is alive, so a slow subagent and its substitute never share a worktree.
+**Who calls.** The hook is the authority (H39). `integrate` and `mission` run with the identifier of the parent session and
+cannot tell a subagent from it (F30), so their texts do not say that they check it.
 
-Moving the mission to a session when the developer comes back is allowed at a commit, never needed.
+### D7. What the root may not do
+Reading, messages, supervision commands, its registry, the queue, `git fetch`, its launches: nothing of that is touched.
 
-### D7. Turns instead of doing
-The mission supervisor asks for a turn when its change is ready. The command checks what can be checked (steps, tasks,
-clean tree, no other turn in use, project not excluded); the root grants or denies it in one call, after looking at what
-the code cannot judge: order between missions and collisions. The holder runs the project's own flow. A turn expires and
-comes back when the command ends. It gives no permission: without a written authorization for that operation the mission
-ends as «ready», as today.
+| Class | Delivery 1 | Recognised by |
+|---|---|---|
+| Write outside the supervision folder | Denied | The write tools, and the literal targets that `shell_writes` reads. Also allowed: the temporary folder of the session, its memory, and `root_write_dirs` of the configuration (the notes) |
+| Merge | Denied | `git merge`, `rebase`, `cherry-pick`; `supervisor-lock integrate` |
+| Push to the main branch | Denied | The reference written, or the branch checked out when none is; a tag too |
+| Merge of a pull request | Denied | `gh pr merge` and its form with `gh api` |
+| Launch of a workflow | Denied | `gh workflow run`, `gh run rerun`, `actions-launch` without `--check` |
+| Release | Denied | `gh release create`, `upload`, `edit` or `delete`; publishing a package or an app |
+| Deployment | Denied | `deploy_commands` of the project, added to the built-in list |
+| Installation | Denied | The installer of the toolkit, of plugins and of packages of the machine |
+| Inline program, command that cannot be parsed | Counted | `-c`, `<<`, `eval`; `shell_writes` has to say «could not read» (F35) |
+| Commit, push of another branch, suite, copy to another machine | Counted | Their first words |
+
+**Built-in list of deployments**, always on: targets of `make` or scripts of a package manager that begin with `deploy`,
+`release`, `publish` or `prod-`; an executable called `deploy` or that ends in `-deploy` or `-deploy.sh`; `npm publish`,
+`twine upload`, `docker push`; the upload commands of the two app stores. `deploy_commands` adds the ones a project has with
+another name. None of them names a machine or a project.
+
+**Why the doubtful only count.** An earlier version refused what it could not read. Measured, that is 72 false denials a day
+(F28). The second delivery decides class by class with the count.
+
+**Switched on first in one place.** `root_executes` ships as `count`. This toolkit's own project declares `deny` in its own
+override, which needs no approval because it only restricts. It becomes the value for everybody (task 8.5) when, there:
+three days have passed; 50 denials, or all of them if there are fewer, were read by somebody who did not write the control
+and none was wrong; and no mission waited more than an hour for a carrier because of it. If after seven days one of the
+three fails, the root of this project opens the mission that corrects it. Until then the other roots are told by the text,
+and their round says how many times they executed.
+
+**Cost.** Some 30 pieces of work a day go to carriers (F28, F29). The filter of the watcher (H25) goes in first because it
+saves more than that. A small order typed in the root is a mission of one line and a subagent.
+
+**If the control fails** it lets the call through, logs it, and the next round says that it does not work.
 
 ### D8. Scopes
 A subproject stays what it is good for: a partition of paths, branches and changes that says who writes where. It no longer
-calls for a supervisor. The root has every scope. A supervisor of a scope exists only while an open mission names it,
-which is justified when three things hold: the work is long, it can advance in parallel, and its paths are disjoint. When
-it ends, the scope is the root's again with no step to take, because the census of the root always covered it.
+calls for a supervisor. A supervisor of a scope exists only while an open mission names it, which is justified when the work
+is long, can advance in parallel and has disjoint paths. When it ends, the scope is the root's again with no step to take,
+because the census of the root always covered it.
 
-### D9. What the root may do
-Reading, asking, messages, the supervision commands, its own registry, the queue of questions, `git fetch` and reading
-git, read-only auditors, panels, sessions. Denied to it: changing product files, git commands that write, `integrate`,
-deploying, launching suites. The denial names the command that opens a mission. An order of the developer typed in the
-root's session becomes a mission in that same turn; it does not make the root execute.
-
-### D10. Helpers
+### D9. Helpers
 - Closing and reports: as `helpers-off-weak-machines` has them; where on, their mission is their task.
 - Replaced supervisor or helper: the lock already keeps `reclaimed_from`; from now on it is a finding until it is archived.
-  The registers written with «leave it alone» are corrected when they are migrated.
-- Questions session: archived when its queue has nothing admitted (H19). The written rules that name it (a radical course,
-  what blocks an order, expensive resumes, the final batch) all need it with something to ask, and the same rules say that
-  without it the question waits in the queue. Bringing the same session back avoids `start_session`, the only reason it was
-  kept open. `revival.question_hold` answers «gone» for an archived one: the batch stays pending and the root brings it
-  back. To undo: keep it open and asleep.
-- Usage sub-supervisor: it serves the machine, not a project. Its owner is the root that registered it. Delivery 3.
+- Questions session: archived when nothing is admitted and open, or asked (H19). Bringing the same one back avoids
+  `start_session`, the only reason it was kept open. `revival.question_hold` answers «gone» for an archived one: the batch
+  waits and the root brings it back. If the app refuses in a turn he did not open (probe 0.3), the question waits in the
+  queue and on the page. To undo: keep it open and asleep.
+  The published requirements of the account switch need no change: they already leave out archived sessions, and this one is
+  not archived while something is asked.
 
-### D11. Controls and their switch
-`hierarchy` (`on` by default, `off`) in the piece `supervision`. For one project only an override its owner approved can
-turn it off. It ships on because the text describes it: a text without its control is the fault being fixed.
-
-What happens when a control fails depends on what a wrong answer costs:
+### D10. Controls and their switch
+`hierarchy` (`on`, `off`) in the piece `supervision`; for one project, only an override its owner approved can turn it off.
 
 | Control | On an error | Why |
 |---|---|---|
 | Questions (I11) | Denied, written down, the work goes on | A wrong denial costs a default; a wrong dialog parks the session |
-| Root (H36) | Writes denied, with a way out | A root that writes because its control broke is the fault being fixed |
-| End of a turn, watcher, roles, budget, loops, limits of subagents | Let through and logged | Holding a turn on an error repeats it for ever |
+| Everything else | Let through and logged; the round says it | Holding a call or a turn on an error repeats it for ever |
 
-**The way out of the root.** With the control broken, or for a command that cannot be parsed, these still pass: the tools
-that only read, messages and session tools, writing inside the folder of its own registry, and these commands, each alone,
-without operators, redirections, variables or substitutions: `supervisor-lock` with `beat`, `register`, `brief`, `status`,
-`sessions`, `mission`, `turn`, `release` or `relay`; `ask-queue add` and `list`; `git status`, `log`, `diff` and `fetch`. It is enough
-to report, to record, to hand over and to open a mission so that somebody else repairs the control. It is a literal list in
-the hook itself, with no import of the modules that can break. `integrate`, `git commit` and `git push` are not in it. Above
-it there is only the switch, which is the developer's.
+The module cannot deny when it crashes or hangs: the wrapper hides its exit code and cuts it at 4 seconds (F33). So the
+wrapper itself prints the denial when the module ends badly or says nothing of a question, and stays silent for any other
+tool. Not knowing whether he is present is not an error of this kind (F37): the item decides.
 
-### D12. Structure: what is touched and what is not
-Mixed responsibilities found: «what is this session» answered in three places (`closing`, `session_roles`, `usage_role`);
-`lock` holds the questions reminder and will need the hand-over; `integration` mixes exclusion with permission. Those
-three are separated because this change would otherwise write a fourth copy. `watch`, `revival`, `waits` and `reports` are
-large and mixed too, but nothing here needs them split: an earlier restructure of the watcher was rejected, and its
-lessons apply to `mission_watch`: a line counts as told only when it was printed, and a state that cannot be written must
-not loop.
+### D11. Structure
+Mixed responsibilities found: «what is this session» answered in three places; `integration` mixes exclusion with
+permission. Those are separated, because this change would otherwise write a fourth copy. `watch`, `revival`, `waits` and
+`reports` are large and mixed too, but nothing here needs them split: an earlier restructure of the watcher was rejected,
+and its lessons apply to `mission_watch`: a line counts as told only when it was printed, and a state that cannot be
+written must not loop.
+
+### D12. Strict and cheap
+Strict is what the code looks at, every minute and without tokens; cheap is how often it wakes the root. So the watcher
+computes the ladder and stays silent until a step is due, in every phase and not only on guard. The end of a turn says
+nothing by itself. What waits for somebody else is recorded with that somebody and is not news until it changes. An approval
+of his is work owed to him, so it has an owner and an end that is checked (a turn of the session).
 
 ### D13. Interruptions: a reason, not a presence
 The test has two halves, and both must hold: it needs his attention, and neither the session nor its subagents can
@@ -226,11 +273,9 @@ An earlier idea was to deny any dialog with a recommended option. The data refus
 the questions that did need him, and deleting the mark evades it. What settles it is the reason; the mark only tells that
 an `undetermined` is not one.
 
-What it does not prove: that the sources were read well, or that the datum is nowhere. The round of the root and the
-measure of I10 are for that, and I12 puts a second reader, who
-did not write the question, before the questions session shows it: one agent per batch, which is the cost of this. What it rejects goes back once to its session with what it lacks,
-so a good question badly proved is not lost. The code stops what can be read without judgement: no reason, no proof, a
-repeat, a confirmation, a target that is paused. The reader stops the rest.
+What code does not prove: that the sources were read well, or that the datum is nowhere. In this delivery nobody else looks;
+the second reader comes in the next one. What a refusal does is name the field that is missing, so a needed question is
+completed and shown in the same turn (D15).
 
 The present exceptions, one by one:
 
@@ -240,11 +285,11 @@ The present exceptions, one by one:
 | `dialog_presence_min` | The value he set is not touched. The question control stops taking it as an admission; the message control keeps its use | The declared reason makes it unnecessary: D15 |
 | A phrase that asks to be asked | Kept, as `asked`, for that matter only. An invitation to discuss is not one: the answer is a position in the conversation | It is his order; reading more into it was a mistake of a supervisor |
 | The dialog another control offers for an order of his | Kept, as `authorization` | Only his answer opens it |
-| The questions session passes always, «without changing a word» | Same test, and a second reader | It is where most dialogs open |
+| The questions session passes always, «without changing a word» | Same test | It is where most dialogs open |
 | A denied dialog passes when repeated | It does not; an admitted reason is the way through | 23 dialogs reached him like that |
 | A confirmation needed to write to another project | Kept | It is a safety gate; loosening it is not in this change |
 | Radical course by a unanimous panel | Kept | It is the test, applied by three |
-| Partial batch: blocks an order, or is over a day old | Only what blocks an order of his; age is not a reason | A question does not become necessary by waiting |
+| Partial batch: blocks an order, or has blocked real work for a day, every 12 hours | Kept as he ordered it, for admitted items. The rest is on the page with its default | His order, and the test does not replace it: it says what can be asked, this says when |
 | Expensive resume | Kept, as `cost` | He reserved it |
 | Final batch: results, decisions to confirm, «anything else?» | Only admitted questions; the rest is told | If it was decided, it could be determined |
 | An approval a rule reserves to him (a voice, a poster) | Kept, as `authorization`; the provisional goes on meanwhile | Written by him |
@@ -256,10 +301,10 @@ A permission to do the work is not touched by any of this: a hard limit is still
 | Text | Change |
 |---|---|
 | `f5-decisiones.md`, «La tanda final», points 1, 4, 5 and 6, and the default «Confirmar» | Told on the page of decisions. Points 2 and 3 stay |
-| `f5-decisiones.md`: the recommendation first, and passing the questions as they came | The reason first; the second reader |
+| `f5-decisiones.md`: the recommendation first, and passing the questions as they came | The reason first |
 | `deny.py`, «con las opciones y la que recomiendas» | If you recommend one, apply it and report it |
 | `ask_gate` and `deny.py`: «salvo cuando te está escribiendo aquí» and the same in the other two denials | The reason test, in two sentences and with the command that records a decision |
-| `ask-queue-prompt`, which puts the stored questions in his next message | Only admitted items due by I6; the rest is re-decided by the session |
+| `ask-queue-prompt`, which puts the stored questions in his next message | Only admitted items; the rest is decided again by the session. That file is in the open branch: after it |
 | `desatencion-sin-preguntas.md`, «Si él está escribiendo…» | Presence says where, not whether; the paragraph on what the control does not match goes |
 | `supervisor-decide-lo-documentado.md`, `despliegue-y-limites-duros.md` | Their sections on when to ask point to the test |
 | `spawn-task-duplicate-gate`, the two denials that say to ask him about a second session | Go on with the existing session and say so |
@@ -296,7 +341,7 @@ A permission to do the work is not touched by any of this: a hard limit is still
 
 Then the table of roles above, in Spanish, and «¿cuál soy?»: `supervisor-lock role` answers it, and each role reads one file.
 
-| File | Who reads it | Comes from | Limit, delivery 1 → 3 |
+| File | Who reads it | Comes from | Limit now → third delivery |
 |---|---|---|---|
 | `SKILL.md` | Everybody | Rewritten | 15 000 (the core limit stays 17 500) |
 | `reference/raiz.md` | Root | `f1-f4`, F9, «Guardia», «La escalera», `subproyectos` §2 | 14 000 |
@@ -322,12 +367,12 @@ Deleted: `f1-f4.md`, `f6-f9.md`, `sesion-supervisada.md`, `subproyectos.md`, `an
 |---|---|
 | `SKILL.md`: title «una supervisora por proyecto», «¿La supervisora es otra sesión?», §0 | Replaced by the hierarchy |
 | `SKILL.md`, «Nunca parada» | To `raiz.md`: the four sources open missions, the root does none of them |
-| `SKILL.md` and `f6-f9`, F6 to F8 | To `cometido.md`. The root keeps «conceder el turno» |
+| `SKILL.md` and `f6-f9`, F6 to F8 | To `cometido.md`. The root keeps the order between two missions |
 | `f6-f9`, F9, points 7 and 8; `anti-patrones` 48 | Guard and a kept lock are for the root alone |
 | `subproyectos`, «Una supervisora no censa…», «Supervisoras que faltan», §2 | Deleted: they are the isolation |
 | `subproyectos` §1, §4 | Merged in `arranque.md` and `cometido.md` |
 | `sesion-supervisada`, «Lo que no eres» | Deleted for a feature; kept for support |
-| `f4b` and `f5`, «No se cierra ni se archiva» | Deleted with the delivery that replaces each |
+| `f4b` and `f5`, «No se cierra ni se archiva» | Deleted: H14 and H19 replace them |
 | `vigilancia`, «La escalera» | Only for a hung session; the one for lack of progress is in `raiz.md` |
 | `vigilancia`, «Guardia» | Merged in `raiz.md` |
 | `anti-patrones` | The items that a control enforces or a rule already says are deleted; the rest go to the file of their role |
@@ -337,65 +382,31 @@ Method texts carry no authorization: a machine's own policy (who may archive, de
 private file of its overlay, `reference/politica-de-la-maquina.md`, which `SKILL.md` names if present.
 
 ### D15. What the rule does to the questions that were asked
-The audit classified 705 questions of two weeks: 407 needed him, 298 did not. Two readers who knew neither the class nor
-his answer applied the rule of D13 to a sample by strata, with the three messages he had written before in each session.
+705 questions of two weeks: 407 needed him, 298 did not. Two readers who knew neither the class nor his answer applied the
+rule to a sample by strata (125 needed, 90 needless). They stopped 66 % of the needless ones and **8 % of the needed ones**,
+11 of the 125.
 
-| | In the set | Sample | Stopped |
-|---|---|---|---|
-| **Needed** | 407 | 125 | **8 %** (the wrong side: 11 of 125) |
-| Hard limits and authorizations | 120 | 35 | 3 |
-| He had asked to choose | 83 | 25 | 0 |
-| Expensive resumes | 81 | 15 | 1 |
-| Facts only he knows | 64 | 25 | 2 |
-| Approvals reserved to him | 19 | 10 | 2 |
-| End of a turn | 40 | 15 | 3 |
-| **Needless** | 298 | 90 | **66 %**, 76 % with the repeats that I13 recognises |
-| Confirm a decision or a state | 139 | 20 | 18 |
-| Other dialogs | 94 | 50 | 26 |
-| End of a turn | 65 | 20 | 7, and 9 more that were exact repeats |
+**Those 11, one by one.** For each, the reason that admits it and what its text lacked:
 
-So 24 % of the needless ones would still get through. Of those 72, 11 are the confirmation to write to another project,
-which stays on purpose; without them it is 21 %. This is the reading alone: the proofs of I3 (a sentence that has to be in its
-file, a panel that has to exist) were not available to the readers and can only lower it. By how much is unknown until it runs. Of what would reach him, some 16 % would be needless; today it is 42 %.
-
-**His value for old dialogs.** In two weeks it let through 14 needless questions at the end of a turn. With a declared
-reason 8 of the 14 are stopped by the reason and 5 because they repeat an open one: 13 of 14 without touching the
-value. Of the 5 needed ones of that path, the readers stopped 2; those go back once for their proof.
-
-Limits: the classes are the judgement of one reader, and a second one had agreed in 16 of 20; the samples are small (the
-8 % can be between 5 and 15). The collected questions are private and stay out of the repository. What is versioned is
-`cases/interruptions.json`: their patterns, rewritten.
-
-### D16. Budget, loops, number of subagents, frozen checks
-**Budget.** Calls, active minutes (gaps over 5 minutes do not count) and new tokens (input, cache writes and output), read
-from the transcript of the carrier and its subagents; the usage module is not needed.
-
-| Kind | Calls | Active min | New tokens | On the limit |
+| What it was | How many | Reason | What was missing | Once completed |
 |---|---|---|---|---|
-| `support` | 200 | 150 | 4 million | Stops. About one in twenty workers of the week passed one of them (F25) |
-| `feature` | 600 | 480 | 20 million | Only warns: there is no data, and these are about the most any worker used |
+| Sign in to a service; stop the site of a paused project; delete in an account he had closed to them | 3 | `authorization` | The sentence that reserves it | Shown |
+| Record a voice again; a public text in his name; put products on sale | 3 | `authorization` | The sentence that reserves it | Shown |
+| A minimum and a period of a survey; a commercial name | 2 | `datum` | Where it was looked for | Shown |
+| Wake a session; open others after an approval | 2 | `cost` | The batch of `resume-approval` | Shown |
+| A logo he had already chosen | 1 | None: it was answered | — | Stopped, rightly |
 
-`feature` becomes a stop with the P95 of its first 20 finished missions, or on 2027-01-29 with the numbers above if there are
-fewer by then. Task 9.6 has that date and its owner is the root of this project. `budget_warn_pct` 75,
-`handover_calls` 10.
+So 10 of the 11 were good questions badly presented. In this delivery no reader judges: the code refuses, names the field
+that is missing, and the same dialog opens in the same turn once it is there (I3, «Completed in the same turn»). The eleventh
+was not a needed question. **Needed questions lost for good: none of the 125**; the price is one more command in the turn. The ten patterns are in
+`cases/interruptions.json` (Q46 to Q55), each tried without its field and with it. The reasons were assigned by the author
+of this change, and that the sentence exists in a file was checked only for the rules, not for each project.
 
-**Loops.** What exists looks at Bash in background tasks and only hints. `loops.py` replaces its comparison: literal call plus
-hash of the result, for any tool, and cycles of up to three. Reading it costs the tail of the transcript, so it runs in the hook that
-already reads it. The hint, which ignores numbers, stays a hint: that is what gave false positives elsewhere.
+**The other error.** How many needless ones get through is not known. The 66 % is a reading; the code alone stops those
+without a reason, without proof, with a confirmation or with a recommended option under `undetermined`. A session that writes
+a good reason for a bad question gets its dialog until the second reader exists. Task 8.7 measures both after a week.
 
-**Subagents.** Nothing limits them today: the usage module measures them afterwards. `agents_at_once` 4, `agents_total` 20 for
-a feature and 6 for a support mission, `agents_depth` 2. The median session of the week used 6; one used 168.
-
-**Frozen checks.** No existing piece does it: the change about independent acceptance decides who judges, not what the worker may
-touch. The hash is of the files the finish names that existed at the opening, and of the scenarios and proofs of the
-specification once approved.
-
-### D17. Trials with agents
-`cases/agent-scenarios.md` has the five. Each run is one headless agent on the model of its role, in a temporary home with an
-invented project and false tools that only record what was called. What is judged is read from that record, by code.
-Estimate: 5 scenarios × (5 runs with the old text + 10 with the new) = 75 runs of some 60 000 new tokens, 4.5 million in all. It is a
-guess until the first run of each, which prints its own. `eval_max_tokens` is 6 million. They run when the text of the
-skill or these controls change, by hand, and with the usage window under half.
+The collected questions are private and stay out of the repository. What is versioned are their patterns, rewritten.
 
 ## Reuse
 
@@ -411,35 +422,44 @@ skill or these controls change, by hand, and with the usage window under half.
 | Mutual exclusion of integrations | Common | this repository: `integration` | reuse |
 | Sleeping by order | Common | the change that adds `asleep.py` | reuse once merged |
 
-Patterns of other repositories. Eight were read in their code, by stars. Patterns only: no code and no text is copied.
+Patterns of other repositories, read in their code by stars. Patterns only: no code and no text is copied.
 
 | Pattern | Seen in (licence) | Where it is here |
 |---|---|---|
 | No way to ask when nobody is there, also for subagents; a closed list of causes | deer-flow (MIT), superpowers (MIT) | I2, I3, I11 |
-| The one who directs has no tool to write; what cannot be parsed is refused | openclaw (MIT); oh-my-openagent (Sustainable Use: only the idea) | H2, H36 |
-| Turns, time and tokens from the start, warning, one last stretch to hand over | gemini-cli (Apache-2.0), deer-flow | H29 |
-| A finish that has to be declared, one reminder; read from disk, because reading the conversation failed after a compaction | gemini-cli, hermes-agent (MIT) | H30 |
-| A loop is call plus result, cycles included. Looking only at the command stopped good work there | deer-flow, gemini-cli | H31 |
-| Children at once, in total and in depth | openclaw, deer-flow | H32 |
-| The check is frozen when the work is given | hermes-agent | H33 |
-| Each role reads its own text. Workers with the text of the one who directs started the whole flow again | orca (MIT), superpowers | H34 |
-| Invented projects, repetitions and a pass mark for the text | orca, superpowers | H35 |
+| The one who directs has no tool to write | openclaw (MIT); oh-my-openagent (Sustainable Use: only the idea) | H2 |
+| Each role reads its own text. Workers with the text of the one who directs started the whole flow again | orca (MIT), superpowers | H23 |
 | The same stopped state is judged once | paperclip (MIT) | H25 |
-| A default limit of correction rounds | superpowers | Not added: the budget and `max_carriers` already end it |
+| Budgets, loops, limits of children, frozen checks, repeated trials | gemini-cli (Apache-2.0), hermes-agent (MIT) and the ones above | Third delivery |
 
 ## Other changes
 
 | Change | Taken | Superseded | Collides |
 |---|---|---|---|
 | `supervised-session-roles` | Records, marker, steps, the gate | SR1 (no integration or deployment), SR13 for the root, SR24 (who is outside) | `work_role`, `work_gate` |
-| `supervisor-subprojects` | Declarations, membership, titles, queue scopes, exclusion | Isolation of the root, no closing across scopes | `census`, `closing`, `subprojects` |
-| `unattended-never-blocks` | The «Mientras tanto» line, the order of the test | Presence as a door, age as a reason, decisions confirmed in the final batch | `ask_gate`, `deny`, the rule |
-| `supervision-inventory` | «What is said is not progress», closed list of waits, owner and deadline as data | Nothing: it observes, this declares | Both add watcher lines; its `UNACCOUNTED` and `NOMISSION` must not announce the same session: a row with a mission id is this change's |
-| `supervision-structure` (rejected) | The lessons of its refutation (D12) | — | None: this is not built on it |
-| The sleeping-session setting (in progress) | `asleep.holds` and `asleep.lock` as the only test of «asleep by order» | — | `revival`: integrated after it; that branch is not edited |
-| The closing census fix (in progress) | Its census | — | `census`, `closable`: after it |
-| Independent acceptance, message triage, quiet turns, bounded background work | — | — | `hook`, `watch`, `lock`, `work_gate`, `vigilancia.md`: whoever lands second merges; the files this change deletes are announced to them first |
-| Recovery of a hung supervisor | Its result: «gone» | — | None in code yet |
+| `supervisor-subprojects` | Declarations, membership, titles, queue scopes, exclusion | Isolation of the root | `census`, `closing`, `subprojects` |
+| `unattended-never-blocks` | The «Mientras tanto» line, the order of the test, the three early paths | Presence as a door; decisions confirmed in the final batch | `ask_gate`, `deny`, the rule |
+| `developer-question-batches` (published) | Order, a day of age, a batch every 12 hours | That an item without a reason can be due | `ask-queue` |
+| `questions-session-top-level` (published) | Where it hangs, `DETACH`, `ANSWERED` | That it is never denied twice, for the reason of its question | `ask_gate` |
+| `account-switch-questions-resume` (published) | All of it | Nothing (D9) | None |
+| `supervision-inventory` (open branch) | «What is said is not progress», closed list of waits | Nothing: it observes, this declares (D3) | Both add watcher lines |
+| `supervision-structure` (rejected) | The lessons of its refutation (D11) | — | None |
+| The branch of the account switch (open) | `asleep.holds` and `asleep.lock` as the only test of «asleep by order» | — | Nine files: the tasks marked «after» in `tasks.md` |
+
+## Rules of the machine that contradict this
+
+The repository has the general form of some; the machine has its own. They change with the text (tasks 5.5 and 8.2), because a
+root that reads both obeys the older one.
+
+| What it says today | What it has to say |
+|---|---|
+| In a supervised project only the supervisor deploys (the rule on deployments, the one on closing) | The carrier of the mission deploys its change; the root never does |
+| The supervisor integrates and deploys (the rule on what the supervisor decides, the table of roles and models) | It orders and checks; the carrier does |
+| The final batch presents each decision to confirm, the links to approve and «anything else?» (three rules) | Only admitted questions; the rest is on the page |
+| What blocks real work for over a day is shown, one batch every 12 hours | Stays |
+| The root is on guard when there is nothing to do | Stays, for the root alone |
+| A new supervisor leaves the former one alone; the questions session is never archived | Both go |
+| Nothing says that the root may archive without asking | The written authorization to archive what ended: the app asks for it (F36) |
 
 ## Migration
 
@@ -448,7 +468,7 @@ Merging the source is not enough where a private overlay replaces skill files. I
 1. Cut the overlay down to the policy file and the references that exist only there. Install. `skill-lint` measures the
    *installed* skill, so an overlay left in place fails.
 2. Change the machine's own rules that say that the supervisor deploys, or that the supervisor and its questions session
-   are never archived. The list is in `tasks.md`, 9.2.
+   are never archived. The list is above, «Rules of the machine that contradict this».
 3. Each live supervisor reloads, as with any change of the skill:
    - **Root:** runs `mission audit`. For each session, scope and lock without a mission it writes one with its finish, or
      closes it. Nothing is stopped to do this. It starts no session that was asleep, paused or waiting for approval.
@@ -465,18 +485,15 @@ Merging the source is not enough where a private overlay replaces skill files. I
 
 | Risk | Answer |
 |---|---|
-| The root, forbidden to act, leaves a project stuck when nobody can carry a mission | Orphan and unassigned missions hold its turn and are signalled; the carrier can always be a subagent |
-| Sessions learn to fill in a reason to get their dialog | The proofs that can be checked are checked against the transcript (panel, his words); the rest shows in the measure of I10 |
-| A needed question is denied (8 % in D15) | The denial names the reasons, the item goes back once with what it lacks, and the default holds meanwhile |
+| The root, forbidden to act, leaves a project stuck | One project first; the carrier can always be a subagent; a mission without a carrier is due at once |
+| In the other projects the root goes on executing until the switch | The round says how many times, and task 8.5 has its condition and its day |
+| The count of the doubtful never gets read | It is task 0.2 of the second delivery, and its owner is the root of this project |
+| A root ignores the same finding round after round | At the third the control itself tells the developer, in one line |
+| Sessions learn to fill in a reason to get their dialog | The proofs that can be checked are checked (file, transcript, batch); the rest shows in the log |
 | The control of questions breaks and he hears nothing | The log keeps each question and the round of the root shows them; the message of the turn can still say it |
-| The control of the root breaks and it cannot work | The way out of D11, tried with the control broken |
-| A budget stops good work | Its limits come from F25, it is warned before, it saves and hands over, and the root can extend it twice; features are only warned until there is data |
-| The trials with agents spend too much | Estimate first, a cap, never in a suite or a workflow |
-| A wrong «no progress» kills good work | Long waits are declared; reassigning saves the work first; three steps, two rounds |
-| More wakes, more tokens | One line per finding and round; the root does not wake to grant what the code can refuse; the text it has to read has a limit |
+| A wrong «no progress» replaces good work | Long waits are recorded; an order with an hour comes first; replacing saves the work |
 | Archiving loses something | Same conditions as closing today, plus hand-over; archiving is undone with `unarchive_session` |
-| The subagent shares the plan window with the root | Brief by path, short report; its context is its own |
-| A project declares its deployment badly and the gate does not see it | `deploy_commands` is declared; the text forbids it too; shown as «not enforced» when empty |
+| Title, role and mission disagree | The title is written from the record, never read as a source |
 
 ## Settled from written sources
 
@@ -484,13 +501,13 @@ Nothing is left for the developer. Each choice, its source and how to undo it:
 
 | Choice | Source | To undo |
 |---|---|---|
+| The root is denied the certain cases and the doubtful are counted | His first point, and the decision of the supervisor after the judgement | `root_executes: count`; `hierarchy: off` |
+| Commits, work branches and suites are counted, not denied | They are not in the list of certain cases of that decision; a commit of its own register is legitimate | Move the class in `root_gate.py` |
 | The questions session is archived with nothing to ask | His specification: only the root is permanent | Keep it open and asleep |
+| What blocks real work for a day is shown, every 12 hours | His order, which the newer one does not replace | `ask_due_after_h` |
 | Work without an order is asked for its reason once, then stopped with everything kept | His specification, point 3, and that nothing is lost | Stop at once |
-| The root cannot integrate or deploy, not even with an order typed in its session | His specification, point 1: it executes nothing | `hierarchy: off` |
-| Decisions already taken are told, not confirmed | His criterion for interrupting, newer than the rule of the final batch. He changed 21 of 125, so the page says how | Restore point 5 of the batch |
-| Age does not bring a question forward | Same criterion | `ask_due_after_h` |
+| Decisions already taken are told, not confirmed | His criterion for interrupting, newer than the rule of the final batch. He changed 21 of 125, so the page is put in front of him | Restore the confirmations of the batch |
 | The test also holds without a supervisor | The rule of unattended work: every session, supervised or not | A key per project, approved by its owner |
-| His value of `dialog_presence_min` stays | He set it; D15 shows that the reason makes it unnecessary | — |
+| His value of `dialog_presence_min` stays | He set it; the declared reason makes it unnecessary | — |
 | On an error the dialog is denied, also when he is present | Interrupting needs a reason, and an error is not one | `ASK_GATE=off` |
-| A support mission stops at its budget and a feature is only warned | Data of a week for the first, none for the second | `budget_warn_only`, and the limits |
-| Times of the ladder (60, 30 and 30 min, 3 carriers), `idle_wakes_max` 5, `takeover_min` 15, limits of subagents | Nothing written: a working value, to adjust with the first weeks of data | Keys of the configuration |
+| `progress_min` 60 and 30, `order_max_min` 60, `round_min` 30 | Nothing written: working values, to adjust with the first weeks | Keys of the configuration |
