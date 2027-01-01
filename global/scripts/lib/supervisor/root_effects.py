@@ -570,8 +570,12 @@ def news(key, project, now=None, every=0):
 
 
 def _moves(found):
-    """One for each move: the main branch here and the same commit in the remote are one thing that happened."""
-    return list({(one['what'], one.get('to') or one['sign']): one for one in found}.values())
+    """One for each move: the main branch here and the same commit in the remote are one thing that happened. The first one that was
+    written down stays, which is the one of the remote: it says that the commit was published."""
+    out = {}
+    for one in found:
+        out.setdefault((one['what'], one.get('to') or one['sign']), one)
+    return list(out.values())
 
 
 def _line(one):
