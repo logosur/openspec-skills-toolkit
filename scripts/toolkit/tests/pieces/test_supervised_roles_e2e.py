@@ -2,6 +2,8 @@
 
 Each one follows a session from its first message, over a synthetic machine: records of the app, a lock and a repository.
 """
+import importlib
+import json
 import os
 import subprocess
 import sys
@@ -9,6 +11,7 @@ import unittest
 
 from scripts.toolkit.tests.pieces.test_supervised_skills_gate import ENTRY
 from scripts.toolkit.tests.pieces.test_work_gate import MARK, GateBase
+from scripts.toolkit.tests.pieces.test_work_role import library
 
 WORDS = 'Quiero que se puedan exportar los pedidos a un fichero, con un botón en la lista.'
 START = 'mcp__ccd_session__start_session'
@@ -48,7 +51,10 @@ class AcceptanceTest(GateBase):
 
     def test_1_a_feature_told_in_words_to_a_child(self):
         self.assertIn(MARK, self.tool(START, session='cli-sup', tool_input={'cwd': self.repo, 'prompt': WORDS}) or '')
-        brief = f'{WORDS}\n{MARK} feature nueva: exportar pedidos'
+        with open(self.lock_file) as fh:
+            mission = importlib.import_module(f'{library().__name__}.missions').open_(
+                json.load(fh)['key'], goal='g', source={'kind': 'order', 'ref': 'r'}, kind='support', owner='root', finish=['integration'])
+        brief = f'{WORDS}\n{MARK} feature nueva: exportar pedidos\nMission: {mission["id"]}'      # H4: the root opens it for one
         self.assertIsNone(self.tool(START, session='cli-sup', tool_input={'cwd': self.repo, 'prompt': brief}))
         self.session('cli-c', 'local_c', self.repo, app={'spawnedFrom': {'sessionId': 'local_sup'}})
         self.has_skills('cli-c')
