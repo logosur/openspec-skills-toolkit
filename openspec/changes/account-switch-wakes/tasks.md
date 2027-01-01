@@ -61,13 +61,13 @@ Two independent refutations, each one with its cases as tests (`test_refute_swit
 
 Installation, in this order:
 
-- [ ] Write `asleep` in the `supervision.json` of each project with a supervisor he ordered asleep (`*`, or its subproject).
-- [ ] List the same ones in `asleep_ordered` of the machine's `resume-approval` piece, next to `after_switch_supervisors`.
-- [ ] `account-switch doctor` shows no failure about them before the next switch.
+- [x] Write `asleep` in the `supervision.json` of each project with a supervisor he ordered asleep (`*`, or its subproject).
+- [x] List the same ones in `asleep_ordered` of the machine's `resume-approval` piece, next to `after_switch_supervisors`.
+- [x] `account-switch doctor` shows no failure about them before the next switch.
 
 Left for later, none of them leaves a supervisor asleep or spends without his yes:
 
-- [ ] The rehearsal of every wave with a real list to its end: the last one ran out of time at the third wave, with no failure.
+- [x] The rehearsal of every wave with a real list to its end: every session back once, its supervisors within forty minutes.
 - [ ] The requirements of AA to AI in the spec and in the registry of behaviours: today only their tests hold them.
 - [ ] `test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing` reads the cold-wake budget of the machine
   it runs on: it fails where that budget is on, and passes with the defaults of the repository.

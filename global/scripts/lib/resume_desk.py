@@ -17,6 +17,7 @@ import resume_ledger as ledger
 FILE = 'desk.json'      # {'places': {project root: {session, ids, batches, at}}}; an older file is one place for every project
 HOLD_S = 3600      # how long a place lasts without a dialog on screen
 OWED_S = 300       # a wake owed to a live questions session for longer than this is not going to be delivered
+GONE, PAUSED = 'su carpeta ya no existe', 'su proyecto está en pausa'      # why no session of a project can ask
 CALLER_ENV = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID')
 
 
@@ -59,8 +60,8 @@ def _held(place, rows, now):
 
 
 class _Roots(dict):
-    """{folder: root of its project, as the queue names it (a worktree is its checkout), or None when it has none}. Kept for one
-    operation: each answer asks git."""
+    """{folder: root of its project, as the queue names it (a worktree is its checkout, a folder without a project is its own), or
+    None when it is gone}. Kept for one operation: each answer asks git."""
 
     def __missing__(self, cwd):
         self[cwd] = found = self._root(cwd)
@@ -69,9 +70,7 @@ class _Roots(dict):
     @staticmethod
     def _root(cwd):
         root = cost.project_of_cwd(cwd)[1]
-        projects = cost.supervisor_module('projects')
-        if not root or not (projects.common_dir_of(root)
-                            or not projects.is_home_or_above(root) and projects.workspace_marks(root)):
+        if not root:
             return None
         try:
             return cost.supervisor_module('providers').ask_queue_module().project_root(root)
@@ -79,10 +78,32 @@ class _Roots(dict):
             return os.path.realpath(root)
 
 
+    def place(self, cwd):
+        """What tells one project from another: the path of its root, also of one that is gone. Two may have the same name."""
+        if self[cwd] or not isinstance(cwd, str):
+            return self[cwd]
+        shared = cost._SHARED_WORKTREE.match(cwd)
+        return os.path.join(shared.group('base'), shared.group('project')) if shared else cwd
+
+
 def other_project(one, other):
-    """Whether two folders are of two projects, as far as it can be told."""
+    """Whether two folders are of two projects. One that is not known is not another."""
     roots = _Roots()
-    return bool(roots[one] and roots[other]) and roots[one] != roots[other]
+    one, other = roots.place(one), roots.place(other)
+    return bool(one and other) and one != other
+
+
+def own_targets(batch):
+    """The sessions of a batch, without those of another project with its name: an older version kept them together."""
+    roots, pending = _Roots(), ledger.pending()
+    return [t for t in batch.get('targets') or []
+            if roots.place((pending.get(t) or {}).get('cwd') or batch.get('cwd')) == roots.place(batch.get('cwd'))]
+
+
+def nobody_asks(batch):
+    """Why no session of its project can be given a batch, or ''."""
+    root = _Roots()[batch.get('cwd')]
+    return GONE if not root else PAUSED if _paused(root) else ''
 
 
 def _root_of_session(ids, rows, roots):
@@ -92,7 +113,7 @@ def _root_of_session(ids, rows, roots):
 
 
 def _root_of_batch(batch, roots):
-    """The project of a batch, or None when it cannot be told or its sessions are of several (two with one name)."""
+    """The project of a batch, or None when it cannot be told or its sessions are of several (one of an older version)."""
     pending = ledger.pending()
     found = {roots[cwd] for cwd in (batch.get('cwd'), *((pending.get(t) or {}).get('cwd') for t in batch.get('targets') or []))
              if cwd} - {None}
@@ -170,7 +191,7 @@ def of_another_project(session, folder):
     """Whether `session` is of another project than `folder`, where it may be working for a moment."""
     roots = _Roots()
     mine = _root_of_session(cost.supervisor_module('census').session_aliases(session), _rows(), roots)
-    return bool(mine) and mine != (roots[folder] or folder)
+    return bool(mine) and mine != roots.place(folder)
 
 
 def answered_where(batch, now=None):

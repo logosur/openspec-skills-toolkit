@@ -196,6 +196,7 @@ def reserve(target, model, now, batch=None, opener=None):
         nonce = secrets.token_hex(16)
         items[nonce] = dict(identity, model=model, created=now, expires=now + TTL, parents=parents,
                             batch=batch.get('id') if batch else None, target=target,
+                            notice=batch['desk'] if batch and batch.get('by_notice') else None,
                             event=waiting.get('event') if waiting else None, questions=bool(opener))
         save(items)
     when, last = 'solo en turno del usuario', 'No dupliques el trabajo ni cierres el original.'
@@ -330,7 +331,8 @@ def take_over(ticket, rec, items, store, now):
     entry = pending.get(ticket['target'])
     if ticket['batch']:
         parent = record(titles.opener_of(rec))
-        require(in_project(parent['cwd'], project), 'Otro proyecto.')
+        # where his press on the notice of the batch was answered is a folder of no project
+        require(in_project(parent['cwd'], project) or ticket.get('notice') == parent['sessionId'], 'Otro proyecto.')
         require(entry and info['event'] == ticket['event'] == entry.get('event'), 'La parada o la aprobación cambió.')
     packet = handoff_context.render(project, owner, ticket, entry)
     if 'subproject' in project:

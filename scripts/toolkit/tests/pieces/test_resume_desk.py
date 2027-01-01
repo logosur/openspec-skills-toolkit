@@ -4,6 +4,7 @@ Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_resume_desk -v   (fr
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -115,16 +116,98 @@ class DeskTests(BatchHarness):
             self.assertEqual([], desk.take('one', NOW))
         self.assertEqual([self.of['proj-a']], desk.take('one', NOW))
 
+    def twin(self):
+        """Another project in a folder with the same name, and its stopped session."""
+        folder = os.path.join(self.tmp, 'more', 'proj-a')
+        os.makedirs(folder)
+        subprocess.run(['git', 'init', '-q', folder], check=True)
+        target = self.seed_stopped('ccc', 240000, model='claude-opus-5-5', cwd=folder)
+        self.admit('revive', [target])
+        return folder, target
+
+    def batch_of(self, target):
+        (found,) = [bid for bid, b in batches.open_batches().items() if target in b['targets']]
+        return found
+
     def test_two_projects_with_one_name_are_not_mixed(self):
-        """Their batch is one (the name is its key): nobody but its questions session asks about it."""
-        twin = os.path.join(self.tmp, 'more', 'proj-a')
-        os.makedirs(twin)
-        subprocess.run(['git', 'init', '-q', twin], check=True)
-        target = self.seed_stopped('ccc', 240000, model='claude-opus-5-5', cwd=twin)
+        """The path of its folder tells a project from another one, not its name."""
+        folder, target = self.twin()
+        batches.sync(now=NOW)
+        self.assertEqual(self.of['proj-a'], self.batch_of(self.a), 'the first one keeps its batch')
+        self.awake('one'), self.awake('two', cwd=folder)
+        self.assertEqual(([self.batch_of(self.a)], [self.batch_of(target)]), (desk.take('one', NOW), desk.take('two', NOW)))
+        first, second = (batches.find_batch(self.batch_of(t)) for t in (self.a, target))
+        self.assertEqual('resume:proj-a', batches.notice_key(first))
+        self.assertNotEqual('resume:proj-a', batches.notice_key(second))
+        self.assertIn(folder, batches.where(second), 'the same name twice says nothing')
+        self.assertNotIn(folder, batches.where(first))
+
+    def test_a_batch_an_older_version_mixed_is_read_and_split(self):
+        folder, target = self.twin()
+        batches.sync(now=NOW)
+        mine, its = self.batch_of(self.a), self.batch_of(target)
+        stored = batches._batches()
+        stored.pop(its)
+        stored[mine]['targets'] = sorted([self.a, target])
+        for one in stored.values():
+            one.pop('notice', None)
+        stored['closed'] = dict(stored[mine], id='closed', status='closed', cwd=folder, targets=[])
+        ledger._write_json('batches.json', stored)
+        self.assertEqual({self.a}, {s['session'] for s in batches.dialog(mine, now=NOW)['sessions']}, 'before the next pass too')
+        batches.sync(now=NOW + 60)
+        self.assertEqual(mine, self.batch_of(self.a))
+        self.assertNotEqual(mine, self.batch_of(target))
+        self.awake('two', cwd=folder)
+        self.assertEqual([self.batch_of(target)], desk.take('two', NOW + 60))
+        key = batches.notice_key(batches.find_batch(self.batch_of(target)))
+        self.assertEqual('resume:proj-a', batches.notice_key(batches.find_batch(mine)))
+        self.assertEqual(2, len({key, 'resume:proj-a'}))
+        batches.answer(self.batch_of(target), deny=[target], now=NOW + 60)
+        self.admit('revive', [self.seed_stopped('eee', 240000, model='claude-opus-5-5', cwd=folder)])
+        batches.sync(now=NOW + 90)
+        again = next(b for b in batches.open_batches().values() if b['cwd'] == folder)
+        self.assertEqual(key, batches.notice_key(again), 'its next batch is the same matter')
+
+    def test_the_questions_session_of_the_other_project_with_that_name_never_asks(self):
+        folder, target = self.twin()
+        self.asks_itself()
+        named = [[s['local'] for s in batches.find_batch(self.batch_of(t))['questions_sessions']] for t in (self.a, target)]
+        self.assertEqual([['local_q'], []], named)
+        shutil.rmtree(folder)
+        batches.sync(now=NOW + 60)
+        self.assertEqual([], batches.find_batch(self.batch_of(target))['questions_sessions'], 'nor when its folder is gone')
+
+    def test_a_folder_without_a_project_asks_in_itself_only(self):
+        folder, inside = (os.path.join(self.tmp, 'plain', *more) for more in ((), ('inside',)))
+        os.makedirs(inside)
+        target = self.seed_stopped('ppp', 240000, model='claude-opus-5-5', cwd=folder)
         self.admit('revive', [target])
         batches.sync(now=NOW)
-        self.awake('one'), self.awake('two', cwd=twin)
-        self.assertEqual(([], []), (desk.take('one', NOW), desk.take('two', NOW)))
+        self.awake('in', cwd=inside), self.awake('here', cwd=folder), self.awake('one')
+        self.assertEqual(([], [self.batch_of(target)], [self.of['proj-a']]), tuple(desk.take(c, NOW) for c in ('in', 'here', 'one')))
+
+    def test_what_no_session_can_ask_says_where_it_is_answered(self):
+        """Its folder is gone, or its project is paused: a promise of the first session he types in would be false."""
+        batch = batches.find_batch(self.of['proj-a'])
+        os.environ['SUPERVISOR_NOTIFY'] = ''
+        self.assertIn('primera sesión', batches.where(batch))
+        with mock.patch.object(cost.supervisor_module('providers'), 'pause_of', return_value={'since': 1}):
+            self.assertIn('pausa', batches.where(batch))
+            self.assertNotIn('primera sesión', batches.where(batch))
+            self.assertIn('al reanudarlo', batches.where(batch))
+        shutil.rmtree(batch['cwd'])
+        self.assertIn('ya no existe', batches.where(batch))
+        self.assertIn('orden tuya', batches.where(batch), 'nothing groups the notices here, so none has options')
+        with mock.patch.object(batches.notice_client, 'grouped', return_value=True):
+            self.assertIn('en su aviso del escritorio', batches.where(batch))
+        log = self.notifier()
+        self.set_piece({'notify': True})
+        target = self.seed_stopped('ggg', 240000, model='claude-opus-5-5', cwd=os.path.join(self.tmp, 'left', 'proj-g'))
+        self.admit('revive', [target])
+        batches.sync(now=NOW)
+        (line,) = [x for x in self.notified(log) if 'proj-g' in x]
+        self.assertNotIn('primera sesión', line)
+        self.assertIn('ya no existe', line)
 
     def test_the_file_of_an_older_version_gives_each_session_only_its_own(self):
         """It held one place, with the batches of every project."""
@@ -194,6 +277,17 @@ class DeskTests(BatchHarness):
         with self.assertRaises(batches.AnswerError):
             batches.answer('desk', approve=[self.a, self.b], now=NOW)
         self.assertEqual([self.a], batches.answer('desk', approve=[self.a], now=NOW)['approved'])
+        self.assertEqual(['proj-b'], [b['project'] for b in batches.open_batches().values()])
+
+    def test_his_no_given_where_he_is_asked_counts(self):
+        other = self.waiting('proj-a', 'aab')
+        batches.sync(now=NOW)
+        self.awake('one'), self.caller('one')
+        desk.take('one', NOW)
+        self.said('one', NOW - 30)
+        done = batches.answer('desk', approve=[other], deny=[self.a], now=NOW)
+        self.assertEqual(([other], [self.a], []), (done['approved'], done['denied'], done['left']))
+        self.assertEqual('DENIED', self.admit('revive', [self.a])['results'][0]['verdict'])
         self.assertEqual(['proj-b'], [b['project'] for b in batches.open_batches().values()])
 
     def test_the_place_cannot_approve_without_his_message(self):

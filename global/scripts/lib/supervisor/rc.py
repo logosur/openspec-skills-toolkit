@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-from . import census, cold_wake, lock as lock_mod, providers, resume_admit, settings, subprojects, titles, util, wake_budget
+from . import asleep, census, cold_wake, lock as lock_mod, providers, resume_admit, settings, subprojects, titles, util, wake_budget
 from helper_policy import CONFIG_KEYS as OPTIONAL_HELPERS, retired_of   # scripts/lib: settings puts it on the path
 
 
@@ -313,7 +313,8 @@ def previous_reports_ids(key):
 def off_rows(key, now=None, live=None):
     """The sessions of lock `key` that must get Remote Control back, before the admission of wakes: lost (no process,
     whatever was reported, or woken again since it lost it: `is_lost`, no grace), or live and reported off for longer
-    than the grace (someone switched it off by hand); still wanted (a live app record) and not refused in the last 24 h.
+    than the grace (someone switched it off by hand); still wanted (a live app record), not refused in the last 24 h and, without a
+    process, not left asleep by his order.
     Each row says whether it needs a wake (no live process)."""
     now = time.time() if now is None else now
     live = live_ids() if live is None else live
@@ -337,8 +338,8 @@ def off_rows(key, now=None, live=None):
              'lost': is_lost(e, sid in live)}
             for sid, e in sorted(entries.items())
             if sid in records and not records[sid].get('isArchived') and not recycle_handover(sid, now)]
-    mark_lost([r['session_id'] for r in rows if r['needs_wake']], now)
-    return rows
+    mark_lost([r['session_id'] for r in rows if r['needs_wake']], now)   # also one left asleep: it counts once he opens it
+    return [r for r in rows if not (r['needs_wake'] and asleep.holds(r['session_id'], records[r['session_id']].get('cwd')))]
 
 
 def recycle_handover(sid, now):

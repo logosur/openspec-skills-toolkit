@@ -87,7 +87,39 @@ class FreshTests(BatchHarness):
         self.assertFalse(handoff.read())
         self.assertIn(self.old, ledger.pending())
 
-    def order_from(self, where, code=0):
+    def test_his_press_on_the_notice_opens_the_relay_whatever_folder_it_opens_in(self):
+        """The command of its option, run where the notice was explained to him: a folder of no project."""
+        folder = os.path.join(self.tmp, 'explanations')
+        os.makedirs(folder)
+        self.order_from(folder, notice=True)
+        (nonce,) = handoff.read()
+        self.app(parent='local_other')
+        with self.assertRaises(handoff.Refused):
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        self.app(parent='local_here')
+        self.assertIn('RELEVO OK', handoff.accept(nonce, 'local_child', NOW + 2, self.cwd))
+        self.assertFalse(ledger.pending())
+
+    def test_a_relay_that_cannot_be_says_why(self):
+        """He is asked about a session of a folder without a project in that folder, and nothing can take it over there."""
+        plain = os.path.join(self.tmp, 'plain')
+        os.makedirs(plain)
+        target = self.seed_stopped('pl', 240000, model='claude-opus-5-5', cwd=plain)
+        self.app(target, 'pl', cwd=plain)
+        self.admit('revive', [target])
+        batches.sync(now=NOW)
+        (bid,) = batches.open_batches()
+        (said,) = batches.answer(bid, approve=[target], now=NOW)['handoffs']
+        self.assertIn('no es un proyecto', said)
+        self.assertIn(target, ledger.pending())
+
+    def test_the_notice_of_one_batch_is_no_yes_for_another(self):
+        other = self.project('proj-b')
+        subprocess.run(['git', 'init', '-q', other], check=True)
+        self.order_from(other, code=3, notice='another')
+        self.assertFalse(handoff.read())
+
+    def order_from(self, where, code=0, notice=None):
         from datetime import datetime, timezone
         self.waiting('proj-a', 'original', ctx=200000)
         batches.sync(now=NOW)
@@ -95,6 +127,10 @@ class FreshTests(BatchHarness):
         self.app('local_here', 'here', cwd=where)
         command = [sys.executable, os.path.join(REPO_ROOT, 'global', 'scripts', 'resume-approval'), 'approve', '--target',
                    self.old, '--order', 'resume it', '--now', str(NOW)]
+        if notice:
+            (bid,) = batches.open_batches()
+            argv = batches._approve([self.old], bid if notice is True else notice)
+            command = [*command[:2], *(a.replace('{order}', 'resume it') for a in argv[1:]), '--now', str(NOW)]
         env = dict(os.environ, CLAUDE_CODE_SESSION_ID='here', CLAUDE_CODE_HOST_SESSION_ID='local_here',
                    SUPERVISOR_LOCK_BIN=os.path.join(REPO_ROOT, 'global', 'scripts', 'supervisor-lock'))
         self.assertEqual(3, subprocess.run(command, env=env, capture_output=True).returncode, 'without his message: no')
