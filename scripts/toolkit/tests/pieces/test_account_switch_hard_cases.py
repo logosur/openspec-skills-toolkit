@@ -337,7 +337,7 @@ class StaleAccountTests(World):
         admission = self.event()['admission']
         self.assertIsNone(admission['five_hour_pct'])
         self.assertIsNone(admission['plan'])
-        self.assertIn('cuenta anterior', self.mod.supervisors_stopped(self.event())[0]['why'])
+        self.assertIn('no consta que el CLI', self.mod.supervisors_stopped(self.event())[0]['why'])
 
     def test_the_credentials_arrive_while_the_list_is_being_read(self):
         self.start(supervisors=3, workers=1)

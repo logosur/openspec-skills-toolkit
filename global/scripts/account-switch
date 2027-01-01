@@ -3644,7 +3644,7 @@ def supervisors_stopped(event):
         words = {"aprobación": "espera tu visto bueno por lo que cuesta",
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
-                 "cupo": "el CLI sigue en la cuenta anterior y no se sabe el uso de la nueva"
+                 "cupo": "no consta que el CLI esté ya en la cuenta nueva, y sin eso no se sabe su uso"
                  if adm.get("account_known") is False else
                  "no se puede leer el uso de la cuenta y no se abre ninguna ola sin saberlo"
                  if adm.get("pct_blocked") and adm.get("five_hour_pct") is None else
