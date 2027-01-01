@@ -1,0 +1,126 @@
+# VERIFY — supervision-hierarchy
+
+Verification status: **NOT READY** to close. The code of tracks 1 to 6 can begin now; track 7 waits for the branch of the
+account switch, and nothing here can be archived before 0.1. The probes are done;
+the one about a host that dies went to the second delivery.
+
+- **Archiving and bringing back (0.3), known:** in a turn the developer did not open, in bypass permissions, an idle helper
+  session was archived, brought back and archived again at once, with no card.
+- **Not known:** the same with the supervisor of another scope, and with a session in another permission mode. H19 has what to
+  do if the app refuses; 8.6 tries the first.
+- **Refused hand-over:** the condition that failed is known (F19).
+
+Nothing is implemented. Every row is `pending` until its proof has run on the commit that is integrated; a test written by
+the author of the code does not prove 8.4 nor 8.6.
+
+| Requirement | Proof required | Task | State |
+|---|---|---|---|
+| I1 The first principle of the skill | Lint over the installed `SKILL.md`; a reader without context says what it is for | 5.1, 5.5 | pending |
+| I2 A question needs an admitted reason | The real hook with a dialog from each kind of session; the same call again | 1.3, 1.4 | pending |
+| I3 Each reason carries its proof | `cases/interruptions.json` through the real command and hook; one refusal and one acceptance for each reason | 1.1, 1.2 | pending |
+| I5 Presence is not a reason | The real hook with a message 90 s old, with `no-limit`, and with an invitation to discuss | 1.3 | pending |
+| I6 When an admitted question is shown | `list --due` over a queue with one item of each kind and a fixed clock | 1.2, 1.5 | pending |
+| I7 What was decided is told, not asked | The page of a closed cycle; text check of the final batch | 1.5, 7.7 | pending |
+| I8 Other ways of waiting for him | The real hook with the closing card, an offer, a plan and prose | 1.3 | pending |
+| I11 An error never opens a dialog | The real wrapper with an unreadable queue, a module that raises and one that hangs; the switch | 1.3, 1.4 | pending |
+| I13 One open question for each expensive resume | The same target from two sessions; a target asleep; a wake that fails | 1.2, 7.5 | pending |
+| I16 A question whose session is gone is open again | The real command over a queue with items asked in a session replaced, archived, alive and unreadable; a late answer | 1.6, 6.1, 6.3 | pending |
+| H1 One root per project, and only the root is permanent | `beat --phase guardia` from each role | 7.2 | pending |
+| H2 The root executes nothing | The real hook with each case of D7, root, subagent with a mission and without | 3.2, 3.4 | pending |
+| H37 What is doubtful is counted, not denied | The report over recorded events; no whole command stored | 3.1, 3.2, 7.1 | pending |
+| H38 The denial is switched on first in one project | Both values; the override of a project; the round | 0.2, 3.2, 8.4, 8.5 | pending |
+| H3 The role of every session can be read | `role` and the listing for one session of each kind; a title he wrote | 6.1, 6.4, 7.1 | pending |
+| H4 Work starts with a mission | The command and the role line of a brief | 2.1, 2.3, 3.4, 7.1 | pending |
+| H5 The root sees the whole project | Lists of a repository with three scopes; the same output as before without scopes | 6.2 | pending |
+| H6 Progress is measured on disk | Temporary repository with commits, tasks, proofs and waits | 2.2 | pending |
+| H7 What nobody specified is a finding the root settles | Watcher over a session with and without a source; asked once | 4.2, 4.3 | pending |
+| H8 The ladder of obligation | The two steps with a fixed clock; refusal of each jump | 2.3, 4.2 | pending |
+| H9 The carrier takes its mission to the end | A feature from its brief to its deployment | 3.5 | pending |
+| H11 A mission does not wait for the developer to come back | Launches with the line, without it and with `none`; in and out of its worktree | 3.3, 3.4 | pending |
+| H39 The control knows who calls, the command does not | Events of a subagent, a nested one and one without metadata | 3.3, 3.4 | pending |
+| H42 A launch is a carrier only once it started | A launch refused by another hook, a first call before the promotion, two in a row, with a fixed clock | 2.1, 3.3, 4.2 | pending |
+| H43 A command is judged by what it runs | Shell files, installed commands, wrappers, `cloud-tests status`, `routines list`, every way to move a branch | 3.1, 3.2 | pending |
+| H44 Not knowing whether a carrier lives | Silent, another host process, and a moment ago, with a fixed clock | 3.3, 4.2 | pending |
+| H13 A mission ends by proof and hands over | `done` with each part missing, with a rest and with an excuse; a hand-over with questions, holds and sessions | 2.1, 2.2, 2.3, 7.2 | pending |
+| H46 An order is never set aside in silence | Park and close with a reason only, his words typed or not, a queued limit, an hour that passes, a record from before | 2.4, 2.5 | pending |
+| H47 One row for each order | Words typed or not, each state, merged and not installed, the author accepting, the same words twice | 2.6 | pending |
+| H48 Two missions that change the same | The same file, a folder over a file, a parked one, a record that cannot be read | 2.7 | pending |
+| H49 A third delivery is seen by him | Two rejections, one message twice, words not typed, a new mission of the same change | 2.8 | pending |
+| H50 The size of the process is voted | No vote, one, two, four, a word that is not a choice, each result | 2.9 | pending |
+| H14 The root closes and archives what ended | Each reason that stops archiving | 2.3, 6.3 | pending |
+| H15 A supervisor of a scope needs a mission | `acquire --subproject` with and without a mission | 5.2, 7.2 | pending |
+| H16 The root is told, and does not rest on it | The real hook at the end of a turn: attended, ignored, ignored three times, unwritable state | 4.2, 4.3 | pending |
+| H17 Whoever ended can rest | End of turn, start and revival plan of a finished session | 4.3, 7.3 | pending |
+| H18 Helpers and replaced supervisors end too | A reclaimed lock | 5.2, 6.3 | pending |
+| H19 A questions session exists only while there is something to ask | Queue empty, with an item, with a batch of resumes | 0.3, 6.3, 7.6 | pending |
+| H20 What the root does not touch | One case of each limit | 4.2, 7.3, 8.3 | pending |
+| H22 A running machine moves over without stopping | `mission audit` over the machine of the scenario; nothing written | 2.3, 7.7, 8.3 | pending |
+| H23 The text says it first and stays short | Lint over the source and over the installed skill | 5.1, 5.2, 5.3, 7.7 | pending |
+| H24 It can be turned off and never breaks a session | Switch off, broken store, no lock | 0.2, 3.2, 4.3 | pending |
+| H25 Watching is cheap | The watcher with a fixed clock: end of turn, three at once, the same facts twenty times | 4.1 | pending |
+| H27 What he approved reaches its session | An approval without a turn, sent without a turn, and with one | 7.5 | pending |
+| `supervised-session-roles`: SR1 A work session has one of two roles | The tests of that change, and the new scenarios | 3.4 | pending |
+| `supervised-session-roles`: SR13 A subagent works under the role of its session | The tests of that change, and the new scenarios | 3.4 | pending |
+| `supervised-session-roles`: SR24 Who is outside | The tests of that change, and the new scenarios | 3.4 | pending |
+| `subproject-membership`: A supervisor is never closable by another scope | The same lists from three scopes, with the tests of that change | 6.2, 6.3 | pending |
+| `subproject-membership`: Census and open sessions are partitioned by membership | The same lists from three scopes, with the tests of that change | 6.2, 6.3 | pending |
+| `subproject-membership`: Watcher signals and heavy-job observations are scoped without changing slots | The same lists from three scopes, with the tests of that change | 4.1, 6.3 | pending |
+| `subproject-work`: Integrate serializes authorized commands per repository | Two missions, a wrong worktree, a failing command | 3.5 | pending |
+| `unattended-questions`: One definition of unattended work and of when he is interrupted | The text tests of that change, changed with it | 5.5 | pending |
+| `unattended-questions`: Presence does not turn a decision into a question | The text tests of that change, changed with it | 5.5 | pending |
+| `developer-question-batches`: A queued question is blocking-due by order or by age | `list --due` and the prompt over the queue of its scenarios | 1.2, 7.6 | pending |
+| `developer-question-batches`: Behaviour without a live supervisor is unchanged | `list --due` and the prompt over the queue of its scenarios | 1.2, 7.6 | pending |
+| `questions-session-top-level`: The ask gate never blocks the questions session twice | The real hook from the questions session, attached, detached and with a broken record | 1.3 | pending |
+
+## Cases that fail today
+
+Taken from what happened in supervised projects in a week. Each is a test that has to fail on the base commit and pass on
+the change, or it does not prove the requirement.
+
+| Case | Today | Requirement |
+|---|---|---|
+| A supervisor of a scope with its work merged, hundreds of turns later; its root wrote to it and never asked it to finish | No signal | H5, H8, H14 |
+| A supervisor replaced by another, open, in which he typed afterwards | Left alone by its text | H18 |
+| A questions session replaced 13 hours ago | Not listed | H18, H19 |
+| Five questions asked in a questions session that was replaced and stayed open | `asked` for 12 hours with nobody to answer them, and the session is not closed | H14, H18, I16 |
+| A session stopped by a limit with its run half done and no message of its root | Nobody owns it | H7, H8 |
+| A mission with everything done but what a third party owes | It can never end | H13 |
+| A session in which he only asked something, and it was answered | It has no finish | H4, H14 |
+| A resume he approved, 40 minutes without a turn | Nobody notices | H27 |
+| «A session finished a turn», 253 turns without an act | Wakes each time | H25 |
+| The root edits, merges, pushes to the main branch, merges a pull request, launches a workflow or deploys | Allowed | H2 |
+| The root deploys a project that declares no command of its own | Allowed | H2 |
+| A launch that another control refused | 11 in a week never started; a carrier recorded before the launch would be one that never existed | H42 |
+| A change with open tasks that nobody carries, while another one advances | No signal | H7 |
+| A command that `shell_writes` cannot read | Dropped in silence | H37 |
+| The carrier of a feature integrates it | Refused | H9 |
+| Ten «Confirmar» at the end of a cycle | Ordered by the text | I3, I7 |
+| A dialog with two recommended options, 93 seconds after a message of his | Allowed | I2, I5 |
+| The same dialog repeated after its denial | Allowed | I2 |
+| A dialog allowed because he answered another two days before | Allowed | I5 |
+| The control of questions breaks, or takes longer than its limit | The dialog opens | I11 |
+| The search of his last message runs out of time | He is counted as away | I11 |
+| The same request at the end of seven turns | Shown each time | I8 |
+
+## Cases that must keep passing
+
+- The 27 cases marked `allow` in `cases/interruptions.json`. Ten of them are refused first for the field they lack and go out
+  in the same turn: those patterns are the needed questions that a strict reading had stopped.
+- A fact only he knows, with the most likely option marked (F21); a choice he asked for, with the preferred one marked.
+- His yes for a hard limit he has just ordered, in the session where he is.
+- What has blocked real work for 24 hours, in a batch every 12 hours.
+- Every present test of `closing`, `session_roles`, `usage_role`, `shell_writes` and `integration`.
+- `python3 global/scripts/cloud-tests status` and `python3 global/scripts/routines list` in the root with `deny`: their texts
+  have `git push`, in their own tests and in a list of permissions, and they run none.
+- The installed `actions-launch --check`, and `git pull` from the branch's own upstream.
+- A carrier that integrates in the main checkout, runs the installer or writes in its temporary folder.
+- Inline programs, commits, suites and work branches of the root: counted, never denied in this delivery.
+
+## Not proved by any test
+
+- That a doubt is real, that the sources were read well, or that a datum is nowhere. I3 checks the trace; 8.7 measures it.
+- How many needless questions get through without a second reader. Nobody has measured it.
+- That a brief is good or that a mission was worth opening: the root judges it.
+- That a command of the root with an unusual name is a deployment: the built-in list and the one of the project are lists.
+- That an agent obeys the text in a real project: three trials with invented ones, then 8.6 and 8.7.
+- That the app archives the supervisor of another scope, or a session in another permission mode, without a card (0.3).
