@@ -244,6 +244,35 @@ class AccountTest(ShareBase):
         self.assertEqual(self.replay(scenario, 'stopped'), ([True, 0, False], [60, 76]))
 
 
+    def test_r16_22_what_is_not_a_decision(self):
+        """Of the session itself, without a reason that says something, and without an hour that can be read."""
+        why = ('--reason', 'los textos son largos y nadie más los espera hoy')
+
+        def scenario(w):
+            codes = []
+
+            def then(minute):
+                if minute == 61:
+                    for by, *extra in (('cli-a', '--until', w.case_time(80), *why), ('cli-sup', '--until', w.case_time(80)),
+                                       ('cli-sup', '--until', w.case_time(80), '--reason', 'ok'), ('cli-sup', *why),
+                                       ('cli-sup', '--until', 'luego', *why)):
+                        codes.append(w.case_exit('reader', '--decide', 'justified', *extra, by=by)[0])
+                    codes.append('reader' in w.stop())
+            self.reader(w, 77, then)
+            return codes, heard(w, 'supervisor', 'reader')
+        self.assertEqual(self.replay(scenario), ([2, 2, 2, 2, 2, True], [60]))
+
+
+    def test_the_hour_that_is_given(self):
+        """The next moment in which the wall says it, also after midnight; neither one that passed nor what is not an hour."""
+        def scenario(w):
+            from supervisor.bounded import account
+            late = time.mktime((2027, 1, 1, 23, 50, 0, 0, 0, -1))
+            hours = [account.hour(text, late) for text in ('00:15', ' 23:55 ', '23:50', '23:40', '12:00', '25:00', 'luego', None)]
+            return [h and round((h - late) / 60) for h in hours]
+        self.assertEqual(self.replay(scenario), [25, 5, None, None, None, None, None, None])
+
+
 class RecordTest(ShareBase):
     def test_r16_1_a_hung_command_below_the_most(self):
         def scenario(w, without):
@@ -559,6 +588,80 @@ class RealCasesTest(ShareBase):
             return {names[e['id']]: (e['how'], e['code']) for e in events(w, 'ended')}
         self.assertEqual(self.replay(scenario), {'good': ('result', 0), 'red': ('result', 1), 'killed': ('cut', 137), 'passed': ('result', 0),
                                                  'here': ('result', 1), 'expired': ('cut', None), 'outdated': ('neither', None)})
+
+    def test_a_helper_that_fails_between_two_looks(self):
+        """It was never seen alive: it is told all the same, once its session has had its time to take it up."""
+        def scenario(w, fails):
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 3:
+                    helper = w.helper('brief', 'comparar las capturas')
+                    w.provider_error(helper) if fails else w.say(helper, 'Comparadas: no hay diferencias.')
+                    w.meta(helper, finished=True)
+            w.run(40, script)
+            return [e['how'] for e in events(w, 'ended', id='brief')], [bool(t) for t in both(w, 'ayudante brief')]
+        self.assertEqual(self.replay(scenario, True), (['environment'], [True, True]))
+        self.assertEqual(self.replay(scenario, False), ([], [False, False]))
+
+    def test_what_would_be_answered_of_a_test(self):
+        """Only recorded: one that advances would be given the time it needs, and one that stopped would not."""
+        def scenario(w, until):
+            work = w.command('suite', 'bash run_suite.sh', 'test').run()
+            w.say('cli-a', 'espero')
+            w.run(100, lambda m: work.advance() if m < until else None)
+            return [(m, e['why']) for e in events(w, 'answer', id='suite') for m in minutes(w, [e])]
+        # at its limit both get time, as both had advanced; the one that stopped is not correct any more at the next one
+        self.assertEqual(self.replay(scenario, 999), [(30, '')])
+        self.assertEqual(self.replay(scenario, 20), [(30, ''), (60, 'still'), (75, 'still'), (90, 'still')])
+
+    def test_who_gives_time_after_three_cut_tries(self):
+        """Not its session: whoever supervises it (R15)."""
+        def scenario(w):
+            runs, given = [], []
+
+            def script(minute):
+                if minute % 5 == 0 and minute <= 15:
+                    if runs:
+                        runs[-1].end(notify=True, code=137)
+                    runs.append(w.command(f'run{minute}', 'timeout 900 node shots.js').run())
+                if minute == 18:
+                    given.extend(answer(w, 'run15', '--expect-min', '40', by=by)[:2] for by in ('cli-a', 'cli-sup'))
+            w.run(20, script)
+            return given
+        own, other = simulate(self, scenario)
+        self.assertEqual((own[0], other[0]), (2, 0))
+        self.assertIn('intentos cortados', own[1])
+
+    def test_what_cannot_be_parked(self):
+        """What executes, and what waits in a queue while its session does nothing else."""
+        def scenario(w):
+            w.command('index', 'python3 index.py', ['python3', 'index.py']).run()
+            w.command('shots', QUEUED_JOB.format('shots')).queue()
+            w.say('cli-a', 'espero')
+            w.run(20)
+            return [answer(w, name, '--exit', 'park', verdict='atascada')[:2] for name in ('index', 'shots')]
+        (runs, said), (idle, why) = simulate(self, scenario)
+        self.assertEqual((runs, idle), (2, 2))
+        self.assertIn('solo se aparca lo que espera en una cola', said)
+        self.assertIn('habéis producido nada en otra cosa', why)
+
+    def test_a_file_that_starts_again(self):
+        """A program that writes its log anew goes on being read: its counter is over what it had reached."""
+        def scenario(w):
+            work = w.command('index', 'python3 index.py', ['python3', 'index.py']).run()
+
+            def script(minute):
+                if minute <= 5:
+                    work.print(f'{minute}/900 ' + 'página leída del catálogo ' * 20)
+                if minute == 12:
+                    w.case.write(work.output, '400/900 páginas\n')
+                    os.utime(work.output, (w.now, w.now))
+            w.say('cli-a', 'espero')
+            w.run(14, script)
+            return w.listing(), [w.case_time(m) for m in (5, 12)]
+        text, (before, after) = simulate(self, scenario)
+        self.assertIn(f'último avance medido a las {after}', text)
 
     def test_the_list_of_tasks_once_the_limits_speak(self):
         """The work that is owed, the one that is not, and the case of what nobody saw ending, in both forms of the list."""
