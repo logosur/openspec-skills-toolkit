@@ -52,6 +52,22 @@ class StuckTest(total.TotalBase):
         self.assertTrue(simulate(self, self.rounds, 'peer', 15))
 
 
+class WatcherTest(total.TotalBase):
+    def waiting(self, w, before):
+        """Who hears of a supervisor's own watcher of three hours, launched with `before` in front."""
+        w.timer = True
+        w.command('watch', before + '~/.claude/scripts/supervisor-lock wait --owner local_sup', 'plain').run()
+        w.run(0, None, range(0, 181, 10))
+        return sorted({who for _, who, _ in w.log})
+
+    def test_r16_a_watcher_of_the_supervision_is_not_work(self):
+        self.assertEqual(simulate(self, self.waiting, ''), [])
+
+    def test_r16_a_watcher_with_its_limit_in_front_is_not_work_either(self):
+        """Every wait in the background has to carry its limit, and `timeout` is one of the forms."""
+        self.assertEqual(simulate(self, self.waiting, 'timeout 22000 '), [])
+
+
 class TwoCountersTest(unittest.TestCase):
     def test_r4_18_two_percentages_that_stay_are_not_progress(self):
         """A stuck command that says the same two things at each turn: `cpu 12%` and `memory 45%`."""
