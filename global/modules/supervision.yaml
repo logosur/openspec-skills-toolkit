@@ -88,6 +88,11 @@ notes:
     project; `feature_branch_globs` are the branches that always mean a feature, and `session_role_free_paths` the files
     that never count as product.
   - >-
+    With `root_executes: deny` the session that supervises executes nothing itself, and `supervised-skills-gate` runs also after
+    each call (PostToolUse, PostToolUseFailure) to find, by what changed, what no list of commands foresees: the main branch, a
+    tracked file, or somebody born without a mission. The folder where the supervisor keeps its notes goes in
+    `root_write_dirs`, a grant that the owner approves.
+  - >-
     A closing session (verifies, closes and archives the finished sessions) and a reports session (shows the periodic
     status report) are optional: `closer_sessions` and `reports_sessions` in the supervision config are `auto` by
     default, which keeps them off on a low-performance machine (16 GiB of RAM or less, or 8 CPU threads or less:

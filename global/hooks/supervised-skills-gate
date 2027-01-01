@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works, and has a
+"""PreToolUse, PostToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works, and has a
 role, with the steps of its change when it is a feature, before it changes the product.
 
 Why: a session under a supervisor is governed by the supervision skill, in its own role in it, whoever
@@ -8,6 +8,8 @@ the evidence it keeps are in lib/supervisor/child_skills.py; the Stop and Sessio
 supervisor-stop-gate. Never both for the same event.
 
 PreToolUse: notes a `Skill` call, and denies a work tool while a required skill is missing.
+PostToolUse and PostToolUseFailure: what a call of the supervising session, or of somebody who cannot be identified, changed
+in the project while it ran (lib/supervisor/root_effects.py).
 UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
 
 The second control, lib/supervisor/root_gate.py (config keys `hierarchy` and `root_executes`), holds the session that
@@ -21,13 +23,10 @@ fails open: any error is logged to hook-errors.log in the supervisor home and th
 Env: SUPERVISED_SKILLS_LIB overrides the path of the supervision package directory (tests).
 """
 import importlib
-import importlib.util
 import json
 import os
 import re
 import sys
-import traceback
-from datetime import datetime
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 LIB = os.environ.get('SUPERVISED_SKILLS_LIB') or os.path.join(os.path.dirname(HERE), 'scripts', 'lib', 'supervisor')
@@ -40,16 +39,17 @@ _PLAIN = r'(?!--(?:o(?!neline)|e))[\w./:@^=,+%~-]+'        # for git, which has 
 _READ = (rf'(?:(?:cd|ls|cat|head|tail|wc|pwd|echo|grep|stat|true)(?: +{_WORD})*'
          rf'|git(?: +-C +{_PLAIN})?(?: +--no-pager)? +(?:status|log|show|diff|rev-parse|ls-files|blame)(?: +{_PLAIN})*)'
          r'(?: +2>(?:&1|/dev/null))?')
-READS = re.compile(rf' *{_READ}(?: *(?:\||&&|\|\||;) *{_READ})* *;? *')
+READS = rf' *{_READ}(?: *(?:\||&&|\|\||;) *{_READ})* *;? *'
 
 
 def load(name='child_skills'):
     """A module of the supervision package installed next to this hook."""
     if PACKAGE in sys.modules:
         return importlib.import_module(f'{PACKAGE}.{name}')
-    spec = importlib.util.spec_from_file_location(PACKAGE, os.path.join(LIB, '__init__.py'),
+    from importlib import util       # here, because most of the calls load nothing
+    spec = util.spec_from_file_location(PACKAGE, os.path.join(LIB, '__init__.py'),
                                                   submodule_search_locations=[LIB])
-    package = importlib.util.module_from_spec(spec)
+    package = util.module_from_spec(spec)
     sys.modules[PACKAGE] = package
     spec.loader.exec_module(package)
     return importlib.import_module(f'{PACKAGE}.{name}')
@@ -57,6 +57,8 @@ def load(name='child_skills'):
 
 def log_error():
     """The library may be what failed, so this does not use it."""
+    import traceback
+    from datetime import datetime
     try:
         home = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME', '~/.claude/supervisor'))
         os.makedirs(home, exist_ok=True)
@@ -67,10 +69,10 @@ def log_error():
         pass
 
 
-def ask(name, payload):
+def ask(name, payload, what='gate'):
     """What one of the controls says. An error in it is logged and never costs the others."""
     try:
-        return load(name).gate(payload) or ''
+        return getattr(load(name), what)(payload) or ''
     except Exception:
         log_error()
         return ''
@@ -82,7 +84,15 @@ def only_reads(payload):
     if tool in READ_TOOLS:
         return True
     command = given.get('command') if tool == 'Bash' and isinstance(given, dict) else None
-    return isinstance(command, str) and len(command) < 2000 and bool(READS.fullmatch(command))
+    return isinstance(command, str) and len(command) < 2000 and bool(re.fullmatch(READS, command))
+
+
+def after(payload):
+    """A call ended. Only the ones noted before it ran have a mark, so for any other this ends here, with nothing loaded."""
+    one, home = payload.get('tool_use_id'), os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME', '~/.claude/supervisor'))
+    if isinstance(one, str) and re.fullmatch(r'[\w-]{1,128}', one) and os.path.isfile(os.path.join(home, 'root-gate', 'open', one)):
+        return ask('root_effects', payload, 'after')
+    return ''
 
 
 def joined(first, second):
@@ -102,12 +112,20 @@ def main():
         return
     if not isinstance(payload, dict):
         return
+    if payload.get('hook_event_name') in ('PostToolUse', 'PostToolUseFailure'):
+        out = after(payload)
+        if out:
+            print(out)
+        return
     out = ask('child_skills', payload)
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         out = joined(out, ask('work_gate', payload))       # an order counts also for a session that lacks a skill
     elif not out:
-        out = '' if only_reads(payload) else ask('root_gate', payload)
-        out = out or ask('work_gate', payload)
+        reads = only_reads(payload)
+        out = ('' if reads else ask('root_gate', payload)) or ask('work_gate', payload)
+        # the library of the version before has no `begin`: while an installation goes on, that is no error
+        if not out and not reads and hasattr(sys.modules.get(f'{PACKAGE}.root_gate'), 'begin'):
+            ask('root_gate', payload, 'begin')
     if out:
         print(out)
 

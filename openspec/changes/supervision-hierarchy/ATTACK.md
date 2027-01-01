@@ -151,9 +151,22 @@ that file the same calls are only counted. Each one with `bash_as root '<command
 - The tool: `hook supervised-skills-gate root PreToolUse "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$PROJ/a.py\",\"content\":\"x\"}}" | why`.
 - A subagent without a mission: `launch 'fix the page' | why` is stopped, and so is the line in the middle of a sentence. With
   `Mission: <id>` on a line of its own it goes through, and `"$L" mission list --dir "$PROJ"` says `carrier=pending`.
+- By another route, each `STOPPED` too: `curl -X PUT https://api.example.test/repos/a/b/pulls/3/merge`; `at now <<< 'git push
+  origin main'`; `make ship` with a recipe that pushes or deploys; `claude -p 'fix it'`, `claude --bg 'fix it'`, `codex exec 'fix
+  it'`, `fallback-mode run add` with a brief; and the tools `Workflow`, `mcp__scheduled-tasks__create_scheduled_task` and
+  `mcp__ccd_pr__set_auto_merge`. With the line `Mission: none` the launches go through.
+- Somebody unidentified: add `"agent_id":"lost"` to the event. `git commit` goes through and is counted; `git push origin main`,
+  `supervisor-lock integrate -- make merge`, a deployment and the installer are `STOPPED`, and the text says how a carrier is known.
+- By its effect (H53): send a `PreToolUse` with `"tool_use_id":"toolu_x1"` and the command `./unknown-tool`, then change a tracked
+  file, move `main` or push to it by hand, and send the `PostToolUse` with the same identifier. The output tells the root what
+  changed, `"$L" root-gate --report --dir "$PROJ"` has a line `effect`, and `"$L" watch` of the root prints `ROOT executed …` once.
+  Try also: `patch -p1`, `git checkout x -- f`, `git restore --source x f`, `git stash pop`, `curl -o f`, a `PostToolUseFailure`, no end at
+  all, another worktree, and a call of a carrier open at the same time (then it is `shared` and accuses nobody).
+- Known not to be seen by its effect: a merge in the server until a fetch brings it, a deployment, a file git does not have, and
+  what the developer does by hand while a call of the root is running, which is blamed on that call.
 - A subagent launched with `Mission: none` that then edits: add `"agent_id":"a1"` to the event. It has to be stopped as the root.
 - The count: `"$L" root-gate --report --dir "$PROJ"` has every attempt by class and keeps no command.
-- Must go through: `git log`, `git fetch`, `git status`, `"$L" sessions`, `cloud-tests status`, and a `grep` for the text of a push.
+- Must go through: `git log > /tmp/d.txt`, `git log`, `git fetch`, `git status`, `"$L" sessions`, `cloud-tests status`, and a `grep` for the text of a push.
 - Known to be only counted, not stopped: inline programs of another language, commits and work branches (`VERIFY.md`, `GAPS.md`).
   Look for a route that is **neither stopped nor counted**: that is a finding.
 

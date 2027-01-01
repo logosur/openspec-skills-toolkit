@@ -264,7 +264,7 @@ Every key belongs to one of five classes:
 | `supervision.json` | `wait_max_canonical_bound_min` | grant | the longest bound, in minutes, a background `heavy-job wait` or `cloud-tests wait` of its sessions may have (a whole number, longer than the machine's) |
 | `supervision.json` | `hierarchy` | grant | `off` gives back the controls of before the supervision hierarchy (`on` or `off`) |
 | `supervision.json` | `root_executes` | restrict | `deny`: the root session of its supervision executes nothing; `count`, which only records what would be denied, counts once the file is approved |
-| `supervision.json` | `root_write_dirs` | grant | folders the root session may write besides the ones of the supervision |
+| `supervision.json` | `root_write_dirs` | grant | folders the root session may write in besides the ones of the supervision, such as its notes, with all they contain: `["~/notes/demo"]` |
 | `supervision.json` | `deploy_commands` | restrict | commands that deploy it under a name the built-in list does not know: `["make ship"]` |
 | `supervision.json` | `progress_min` | grant | minutes a mission may go without progress: `{"feature": 60, "support": 30}` |
 | `supervision.json` | `order_max_min` | grant | the longest an order of the root may give a mission, in minutes |

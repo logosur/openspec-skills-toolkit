@@ -119,8 +119,8 @@ class SubagentTest(HookBase):
         self.subagent('renamed', call=None, launchId='toolu_1')
         for name in ('renamed', 'missing'):
             self.assertEqual(self.file(self.src, session='cli-sup', agent_id=name), '')
-            self.assertEqual(self.shell('supervisor-lock integrate -- make merge', session='cli-sup', agent_id=name), '')
-        self.assertEqual([one['cls'] for one in self.log()], ['unknown'] * 4)
+            self.assertIn('no se sabe quién', self.shell('supervisor-lock integrate -- make merge', session='cli-sup', agent_id=name))
+        self.assertEqual([(one['cls'], one['action']) for one in self.log()], [('unknown', 'count'), ('merge', 'deny'), ('unknown', 'count')] * 2)
 
     def test_a_launch_that_another_control_refused(self):
         rec = self.mission()
