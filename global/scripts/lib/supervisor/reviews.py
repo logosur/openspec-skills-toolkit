@@ -13,7 +13,9 @@ module measures helps that review and never stands for it.
   the grace (`REVIEWLATE`), so that it writes to that session.
 
 One file per session keeps what was reviewed. See the change `detect-stalled-child-agents`."""
+import contextlib
 import fcntl
+import io
 import json
 import os
 import re
@@ -355,7 +357,8 @@ def kept_still(cwd):
     """A paused project or a fallback episode: nothing is asked of any session."""
     from . import projects, providers
     try:
-        checkout = projects.resolve(cwd).get('checkout')
+        with contextlib.redirect_stderr(io.StringIO()):
+            checkout = projects.resolve(cwd).get('checkout')
     except SystemExit:                      # not a git repository nor a workspace: the folder itself
         checkout = os.path.realpath(cwd)
     return bool(providers.pause_of(checkout) or providers.fallback_of(project=checkout))

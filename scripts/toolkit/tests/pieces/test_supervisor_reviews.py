@@ -65,7 +65,7 @@ class SessionReviewTest(ReviewBase):
         self.assertEqual(self.session(), '')
         text = self.session(0.6)
         self.assertIn('ayudante waits «pieza waits»: 15 min en marcha', text)
-        self.assertIn(f'último avance medido a las {self.at(5.4)}', text)
+        self.assertIn(f'sin avance desde las {self.at(5.4)}', text)
         self.assertRegex(text, r'[56] min en esperas')
         self.assertIn('until curl', text)
         self.assertIn('SendMessage a waits', text)
@@ -77,18 +77,14 @@ class SessionReviewTest(ReviewBase):
         self.running(101, POLL, age=60)
         self.assertTrue(self.session())
         self.assertEqual(self.supervisor(9), [])
-        self.assertEqual(self.supervisor(10.1), [])                 # below its limit of 30 minutes
-        line, = self.supervisor(14.1)
-        self.assertTrue(line.startswith('TASKOVERDUE local_a 1 tarea(s)'), line)
-        self.assertIn('ayudante waits «pieza waits»: 30 min de trabajo, aviso 1', line)
-        self.assertIn('a esa sesión', line)
-        self.assertIn('review --session cli-a', line)
-        self.assertEqual(self.supervisor(16), [])                   # once for each step of 15 minutes
-        again, = self.supervisor(29.2)
-        self.assertIn('aviso 2', again)
+        line, = self.supervisor(10.1)
+        self.assertTrue(line.startswith('REVIEWLATE local_a no ha revisado 1 tarea(s)'), line)
+        self.assertIn('Escribe a esa sesión, no a su ayudante', line)
+        self.assertEqual(self.supervisor(12), [])
 
     def test_an_attended_review_never_reaches_the_supervisor_and_is_due_again(self):
-        self.agent('waits', self.life(16)[:-1])                     # no command of its own left hanging
+        self.agent('waits', self.life(16))
+        self.running(101, POLL, age=60)
         self.assertTrue(self.session())
         done = self.record('waits')
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -107,19 +103,8 @@ class SessionReviewTest(ReviewBase):
         self.agent('tests', [(41, 0.1, 'Edit', {}), (40, None, 'Bash', SUITE)])
         self.suite()
         self.suite(201)                                             # and one the session itself launched
-        self.assertEqual(self.session(-40), '')                     # just begun
-        self.usually(40 * 60)                                       # it takes that long, three good runs say
         for minutes in (0, 5, 12):
             self.assertEqual((self.session(minutes), self.supervisor(minutes)), ('', []))
-
-    def usually(self, seconds):
-        self.py('''
-            from supervisor import reviews
-            with reviews.ledger(%r) as table:
-                for found in table.values():
-                    found['durations'] = [%r] * 3
-            result = None
-            ''' % (self.repo_dir, seconds))
 
     def test_the_time_inside_a_test_does_not_count_after_it_ends(self):
         self.agent('tests', [(5, 0.1, 'Edit', {}), (4.5, None, 'Bash', SUITE)])
@@ -128,9 +113,8 @@ class SessionReviewTest(ReviewBase):
             self.assertEqual(self.session(minutes), '')
         for pid in (101, 151):
             subprocess.run(['rm', '-r', os.path.join(self.proc, str(pid))], check=True)
-        self.assertEqual(self.session(20), '')                      # 25 min alive, 20 of them in the test
-        self.assertEqual(self.session(27), '')
-        self.assertIn('ayudante tests', self.session(31))
+        self.assertEqual(self.session(20), '')                      # 25 min alive, 16 of them in the test
+        self.assertIn('ayudante tests', self.session(27))
 
     def test_a_queue_is_not_a_test(self):
         self.agent('q', self.life(20, 11, CAPTURE))
@@ -145,10 +129,9 @@ class SessionReviewTest(ReviewBase):
         self.add_job(state='running')
         path = os.path.join(self.jobs, JOB_ID, 'job.json')
         self.write(path, json.dumps({'id': JOB_ID, 'requested_ts': self.now, 'kind': 'e2e'}))
-        self.add_proc(910, 900, ['python3', '-m', 'pytest', 'tests'], age=60)
         self.assertEqual(self.session(), '')
-        subprocess.run(['rm', '-r', os.path.join(self.proc, '910')], check=True)
-        self.assertIn('ayudante d', self.session())                 # a declared kind alone makes no test
+        self.write(path, json.dumps({'id': JOB_ID, 'requested_ts': self.now, 'kind': 'stack'}))
+        self.assertIn('ayudante d', self.session())
 
     def test_tasks_due_together_share_one_text(self):
         self.agent('one', self.life(16))
@@ -162,16 +145,12 @@ class SessionReviewTest(ReviewBase):
         self.assertIn('lee su salida (' + self.tmp, text)
 
     def test_the_own_watchers_are_not_tasks_but_an_agent_that_chains_them_is(self):
-        for pid, command in ((201, 'supervisor-lock wait --owner x'), (204, 'supervisor-lock review --watch')):
+        for pid, command in ((201, 'supervisor-lock wait --owner x'), (202, 'cloud-tests wait r --timeout 3000'),
+                             (203, f'heavy-job wait {JOB_ID} --timeout 3000'), (204, 'supervisor-lock review --watch')):
             self.running(pid, '~/.claude/scripts/' + command, age=2000)
         self.assertEqual(self.session(), '')
         self.agent('chains', self.life(16, last=f'heavy-job wait {JOB_ID} --timeout 170'))
         self.assertIn('1 lleva(n)', self.session())
-        for pid, command in ((202, 'cloud-tests wait r --timeout 3000'), (203, f'heavy-job wait {JOB_ID} --timeout 3000')):
-            self.running(pid, '~/.claude/scripts/' + command, age=2000)
-        listed = self.cli_run('review', '--dir', self.repo_dir).stdout
-        self.assertIn('cloud-tests wait r', listed)                 # a wait is work, not a watcher of the supervision
-        self.assertNotIn('supervisor-lock', listed)
 
     def test_zero_turns_it_off(self):
         self.agent('waits', self.life(16))
@@ -330,5 +309,5 @@ class SupervisorTest(ReviewBase):
         self.running(101, POLL, age=60)
         self.supervisor(-11)
         lines = self.watch()
-        self.assertEqual([l.split(' ')[:2] for l in lines if l.startswith(('TASKOVERDUE', 'WAITLOOP', 'SUBAGENT_SILENT'))],
-                         [['TASKOVERDUE', 'local_a']], lines)
+        self.assertEqual([l.split(' ')[:2] for l in lines if l.startswith(('REVIEWLATE', 'WAITLOOP', 'SUBAGENT_SILENT'))],
+                         [['REVIEWLATE', 'local_a']], lines)

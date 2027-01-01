@@ -9,10 +9,11 @@ import subprocess
 import sys
 import time
 
-from scripts.toolkit.tests.pieces.background_world import simulate
+from scripts.toolkit.tests.pieces.background_world import WORDS, simulate
+from scripts.toolkit.tests.pieces.test_background_replays import answering
 from scripts.toolkit.tests.pieces.test_supervisor_queue import NOW_TS, QueueBase
-from scripts.toolkit.tests.pieces.test_supervisor_waits_gates import GateBase
 from scripts.toolkit.tests.pieces.test_supervisor_stalls import StallBase
+from scripts.toolkit.tests.pieces.test_supervisor_waits_gates import GateBase
 from scripts.toolkit.tests.pieces.test_supervisor_waits_signal import SignalBase
 
 
@@ -209,17 +210,6 @@ class QueueStallTest(QueueBase):
         self.assertEqual(len(out[1]), 1)
 
 
-def works_on_something(case, session='cli-a'):
-    """A transcript in which `session` has just written a file: other work that somebody does."""
-    stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
-    records = [{'type': 'assistant', 'timestamp': stamp, 'message': {'role': 'assistant', 'content': [
-                    {'type': 'tool_use', 'id': 't1', 'name': 'Write', 'input': {'file_path': '/x/a.md', 'content': 'a'}}]}},
-               {'type': 'user', 'timestamp': stamp, 'message': {'role': 'user', 'content': [
-                    {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]}}]
-    case.write(os.path.join(case.home, '.claude', 'projects', 'demo', f'{session}.jsonl'),
-               ''.join(json.dumps(r) + '\n' for r in records))
-
-
 class QueueExitCommandTest(FakeHeavyMixin, SignalBase):
     def setUp(self):
         super().setUp()
@@ -251,12 +241,9 @@ class QueueExitCommandTest(FakeHeavyMixin, SignalBase):
 
     def test_cloud_with_a_run_and_the_other_ways(self):
         self.set_cloud({'run-1': 'queued'}, key=self.key)
-        works_on_something(self)
         for args in (('--exit', 'cloud', '--run', 'run-1'),
-                     ('--exit', 'other-work', '--by', 'cli-a', '--reason',
-                      'launching the child that reviews the other branch'),
-                     ('--exit', 'park', '--by', 'cli-a', '--reason',
-                      'parked until the holder ends; the same session retakes it')):
+                     ('--exit', 'other-work', '--reason', 'launching the child that reviews the other branch'),
+                     ('--exit', 'park', '--reason', 'parked until the holder ends; the same session retakes it')):
             with self.subTest(args=args):
                 r = self.exit_(*args)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -291,9 +278,8 @@ class QueueGateTest(FakeHeavyMixin, GateBase):
         self.assertIn('park', reason)
 
     def test_recorded(self):
-        works_on_something(self)
         r = self.cli_run('queue-exit', '--dir', self.repo_dir, '--session', 'local_sup', '--job', '7', '--exit',
-                         'other-work', '--by', 'cli-a', '--reason', 'launching the child that reviews the other branch')
+                         'other-work', '--reason', 'launching the child that reviews the other branch')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.stop('cli-sup'), '')
 
@@ -504,7 +490,7 @@ class TrueExitTest(StallBase):
 
         def script(minute):
             if minute < stops:
-                w.call(writer, 'Write', {'file_path': f'/x/{minute}.md', 'content': f'parte {minute}'})
+                w.call(writer, 'Write', {'file_path': f'/x/{minute}.md', 'content': f'sobre {WORDS[minute]}'})
         w.run(until, script)
         return job
 
@@ -540,3 +526,33 @@ class TrueExitTest(StallBase):
             w.now = w.case.now = w.start + 90 * 60
             return result[0], here, self.valid(w, job)
         self.assertEqual(simulate(self, scenario), (0, True, False))
+
+    def asked(self, w, until):
+        """(minutes of TASKOVERDUE, minutes of QUEUESTALL, what holds the turn at 60) in a queue that moves, whose
+        session answers and has nothing else to do."""
+        job = w.command('piece', 'bash a.sh', 'test').queue(2)
+        stalls, turn = [], []
+
+        answering(w, 'piece')
+
+        def script(minute):
+            if minute % 10 == 5:
+                w.moves()
+            if self.signals(w):
+                stalls.append(minute)
+            if minute == 61:
+                turn.append(w.stop())
+        w.run(until, script)
+        return w.told('supervisor', 'TASKOVERDUE'), stalls, str(job.inner) in turn[0] and 'queue-exit' in turn[0]
+
+    def test_r8_7_the_signal_of_the_queue_goes_on(self):
+        """What the queue says is, minute by minute, what it says of a session that the change does not look at."""
+        def unseen(w):
+            w.rows[0]['live'] = False
+            return self.asked(w, 121)[1]
+        self.assertEqual(simulate(self, self.asked, 121)[1], simulate(self, unseen))
+
+    def test_both_ask_each_at_its_minute(self):
+        self.assertEqual(simulate(self, self.asked, 121), ([30, 120], [60], True))
+        # while the change only records: the hours that passed (R16d) and the work at its most
+        self.assertEqual(simulate(self, self.asked, 121, speaks=False), ([60, 90, 120], [60], True))

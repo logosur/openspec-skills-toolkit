@@ -49,7 +49,8 @@ def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=Fals
     over = max(0, counted - limit) if past else 0
     if expired is not None:                             # not owed before the declared time ended
         over = min(over, expired)
-    if past and not aside or mode == 'test':
+    until = mode == 'other' and counted < (clock.get('given') or 0)     # another party gave it time: nothing is asked before
+    if past and not aside or mode == 'test' or until:
         due = past or bool(loop)
     else:
         every = cap(settings.TASK_RECHECK_MIN if clock.get('weak') and mode != 'service' and not aside
@@ -58,6 +59,13 @@ def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=Fals
         over = max(0, counted - clock.get('since', 0) - every)
     return {'mode': mode, 'age': age, 'counted': counted, 'limit': limit, 'past': past and not aside, 'due': due,
             'owed': now - over, 'tries': goals.tries(found, start), 'old': counted >= longest(mode), 'aside': aside}
+
+
+def why_past(view):
+    """What put it past its limit, as it is told: its time, or the tries that were cut."""
+    if view['counted'] >= view['limit']:
+        return f'LÍMITE de {int(view["limit"] // 60)} min superado'
+    return f'LÍMITE superado: van {view["tries"]} intentos'
 
 
 def approved(clock, view, progressed, now):
@@ -71,7 +79,7 @@ def approved(clock, view, progressed, now):
 
 def attended(clock):
     """The review is not owed any more: nothing that was told about it stays."""
-    for name in ('due', 'bad', 'answered', 'asked', 'told', 'kept', 'held', 'line'):
+    for name in ('due', 'bad', 'answered', 'asked', 'told', 'ruled', 'kept', 'held', 'line'):
         clock.pop(name, None)
 
 

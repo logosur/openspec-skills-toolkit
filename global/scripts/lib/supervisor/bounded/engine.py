@@ -137,8 +137,13 @@ def outcome(session, cwd, rec, machine, ended, main, now):
             how = worklist.helper_end(rec['path'], rec['id'], now)
             if how:
                 return how[0], 0, how[1]
-        return ('environment', None, rec.get('looked', now)) if cli is None else None
+        return ('environment', None, gone_at(rec, now)) if cli is None else None
     return command_outcome(rec, machine, main, cli, now)
+
+
+def gone_at(rec, now):
+    """When something that nobody saw ending was cut: after the last look that saw it alive, and by the next one."""
+    return min(now, rec.get('looked', now) + 60)
 
 
 def command_outcome(rec, machine, main, cli, now):
@@ -151,7 +156,7 @@ def command_outcome(rec, machine, main, cli, now):
         told, text = (seen and (seen[0], '', seen[1])), seen[2] if seen else ''
     if told is None:
         if cli is None or machine.snap.procs[cli]['start'] > rec.get('cli', 0) + 1:
-            return 'environment', None, rec.get('looked', now)
+            return 'environment', None, gone_at(rec, now)
         gone = rec.setdefault('gone', now)
         return ('lost', None, rec.get('looked', gone)) if now - gone >= SEEN_LATE_S else None
     code, status, end = told
@@ -349,7 +354,7 @@ def parked(tasks, state, task, cwd, now):
         if now - since < settings.QUEUED_EXIT_RENEW_MIN * 60 and other_product(state, tasks, task, now):
             return True
         del mine['parked']
-        mine['due'] = now
+        mine['due'] = mine['lapsed'] = now
     key = goals.key_of(cwd)
     return any(fairness.valid_record(key, 'exits', job, now) for job in [task['id']] + [str(p) for p in task['pids']])
 
@@ -398,6 +403,11 @@ def look(session, cwd, state, table, now, machine):
             found['clock'].pop('line', None)
         observe(task, task['rec'], found, machine, cwd, now)
         task['rec']['looked'] = now
+    for task in tasks:                       # the time that a helper waits for a test of its own does not count as its age (R2)
+        if task['type'] == 'agent':
+            began = [t['rec']['spans'][-1][0] for t in tasks if t['type'] == 'command' and t['parent'] == task['path']
+                     and t['rec'].get('turn') and t['facts']['mode'] == 'test' and t['rec']['spans']]
+            task['rec']['tested'] = executed(task['rec'], min(began, default=None), False, now)
     for task in tasks:                       # after all of them: parking looks at what the others produced
         mine, aside = task['found']['clock'], parked(tasks, state, task, cwd, now)
         task['view'] = viewed(task, mine, now, not speaks, aside)
@@ -442,6 +452,7 @@ def settle(task, mine, view, speaks, now):
         mine.setdefault('due', min(since))
     else:
         mine.pop('due', None)
+        mine.pop('ruled', None)         # what is owed later is owed anew, with its own grace
     view['due'] = 'due' in mine
 
 
@@ -526,7 +537,7 @@ def measure(task, now):
     if view['tries'] > 1:
         head += f', {view["tries"]} intentos'
     if view['past']:
-        head += f', LÍMITE de {minutes(view["limit"])} superado'
+        head += f', {limits.why_past(view)}'
     passed = (task['found']['clock'].get('acc') or {}).get('until')
     if passed and passed <= now:
         bits.append(f'dijiste que acababa a las {clock(passed)}')
@@ -763,6 +774,9 @@ def answer(args, state, tasks, task, session, cwd, now):
         why = why or account.refused(args, acc, view, now)
         if not why:
             limits.approved(mine, view, measured, now)
+            if view['mode'] == 'test' and view['past'] and acc.get('until'):
+                # its hour is its limit from here on (R16d); it ends before when nothing advances, as with --expect-min
+                mine.update(expect=view['counted'] + acc['until'] - now, expect_at=now)
             account.reviewed(acc, measured)
     else:
         mine.update(bad=now, answered=now)

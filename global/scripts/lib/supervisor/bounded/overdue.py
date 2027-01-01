@@ -20,11 +20,13 @@ def due(clock, view, now):
     """True when the one rule tells the supervisor now: the review has been owed for the grace, and the work is past its
     limit or nothing was recorded since it became due; then again every `task_review_min`. In a queue, once at its limit,
     and again only while the queue stands still or from the most of age."""
-    owed, told = clock.get('due'), clock.get('told')
+    owed, told = clock.get('due'), clock.get('ruled')       # an hour that passed is told apart, and moves nothing here
     if owed is None:
         return False
+    if now - clock.get('lapsed', 0) < cap(settings.TASK_REVIEW_GRACE_MIN):      # it was set aside until now (R8)
+        return False
     if view['queued'] and view['counted'] >= longest('other') and not view['aside']:
-        return told is None or told < now - view['counted'] + longest('other') or now - told >= every()
+        return told is None or now - told >= every()
     if told is not None:
         if view['queued'] and (view['moving'] or now < view['still'] + cap(settings.TASK_HARD_LIMIT_MIN)):
             return False
@@ -47,7 +49,7 @@ def line(session, row, items, now):
     told = []
     for item in items:
         clock = item['clock']
-        clock.update(told=now, n=clock.get('n', 0) + 1)
+        clock.update(told=now, n=clock.get('n', 0) + 1, **({} if item.get('account') else {'ruled': now}))
         clock.pop('held', None)
         tries = f', {item["tries"]} intentos' if item['tries'] > 1 else ''
         text = f'{item["name"]}: {int(item["age"] // 60)} min de trabajo{tries}, aviso {clock["n"]}; {item["facts"]}.'
