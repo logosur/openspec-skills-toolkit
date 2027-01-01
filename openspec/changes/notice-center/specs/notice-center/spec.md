@@ -120,6 +120,7 @@ A notice closed by the developer SHALL mark its matters as seen: they stay open,
 A matter SHALL be a decision only when its sender names a waiting batch of resumes, or what was
 tried before concluding that only a person can do it. Any other SHALL be stored as informative. The service SHALL NOT
 record answers by itself, and a decision tied to a batch SHALL end when the batch is closed, wherever it was answered.
+What something is already mending SHALL be only in the list until that way is exhausted.
 
 #### Scenario: A question already answered elsewhere
 - **GIVEN** a decision of a batch of resumes
@@ -129,10 +130,15 @@ record answers by itself, and a decision tied to a batch SHALL end when the batc
 #### Scenario: Something a task will solve
 - **GIVEN** a stopped supervision that the revival task is going to wake
 - **WHEN** the watchdog posts it
-- **THEN** it is informative, and it becomes a decision only when the revival is exhausted
+- **THEN** it is informative and only in the list, and it becomes a decision, and comes out, only when the revival is exhausted
+
+#### Scenario: Nothing wakes a supervision that ended its turn without a watcher
+- **GIVEN** its matter in the list
+- **WHEN** it has been quiet for an hour and no automatic way has woken it
+- **THEN** it is a decision on screen
 
 ### Requirement: Only what needs a decision insists
-An informative matter SHALL be shown at most once, in a transient notice that never stays until attended, and only within its life. A matter with a decision pending SHALL have no end of its own unless its sender declares one.
+An informative matter SHALL be shown at most once, in a transient notice that never stays until attended, and only within its life. A matter with a decision pending SHALL have no end of its own unless its sender declares one, and a relative one SHALL count only from when the developer closed it or from its last repetition. Opening its explanation SHALL NOT count as an answer: 24 hours later a matter that is still open SHALL be told again.
 
 #### Scenario: News while present
 - **WHEN** 3 informative matters are posted within the grouping wait
@@ -146,12 +152,25 @@ An informative matter SHALL be shown at most once, in a transient notice that ne
 - **WHEN** the developer returns 11 minutes after an informative matter with the default life
 - **THEN** it is not shown and `notice list --all` has it
 
+#### Scenario: Nobody was there
+- **GIVEN** a decision whose sender gave a life of 12 hours
+- **WHEN** the developer returns three days later and it is not resolved
+- **THEN** its notice comes out
+
+#### Scenario: Opened and not decided
+- **WHEN** 24 hours pass after the press and the matter is still open, whether its session was shown, sent, archived by anybody or deleted
+- **THEN** its notice comes out again, without the matters that were resolved or left as they are
+
 ### Requirement: Pressing opens an explanation to decide on
 Pressing a decision notice SHALL open one session in the desktop app that already contains an explanation of every open matter of the notice, with numbered options and their consequences. It SHALL answer on screen at once, run one preparation at a time, and fall back to a filled draft when the session cannot be prepared or opened within its limits.
 
 #### Scenario: A press
 - **WHEN** the notice is pressed
 - **THEN** "Preparing the explanation…" replaces it within 1 second, one session identifier is prepared and that one is opened
+
+#### Scenario: A sender that offers nothing to choose
+- **WHEN** a decision without options is pressed
+- **THEN** its explanation offers to put it right in that session or to leave it as it is
 
 #### Scenario: Several signals of one press
 - **WHEN** the desktop emits the same press 5 times
@@ -190,17 +209,37 @@ Pressing a decision notice SHALL open one session in the desktop app that alread
 
 ### Requirement: The temporary session has an owner and an end
 The service SHALL record each session it opened with its matters and its time, and SHALL consider it finished when those
-matters are resolved or 24 hours after opening it. `notice sessions --finished` SHALL list the finished ones that are not
+matters are resolved and it has not been used for 10 minutes, or 24 hours after its last use. `notice sessions --finished` SHALL list the finished ones that are not
 archived, for the task of the app that archives. The session SHALL NOT count as work of a project nor be resumed by an
 account change or by the revival task.
 
 #### Scenario: Its matters are resolved
-- **WHEN** the last matter of a session is resolved
+- **WHEN** the last matter of a session is resolved and nobody uses it for 10 minutes
 - **THEN** the session is listed as finished until `notice sessions --archived` names it
 
+#### Scenario: Left as it is
+- **WHEN** the developer chooses there to leave the last matter as it is and nobody uses the session for 10 minutes
+- **THEN** it is listed as finished, and the matter is told again only if it changes
+
+#### Scenario: Settled while it is being read
+- **WHEN** the last matter of a session is resolved and the developer has written in it in the last 10 minutes
+- **THEN** it is not listed as finished yet
+
+#### Scenario: Sent from a draft
+- **WHEN** a session sent from a draft is quiet for 30 minutes and none of the matters that drafts were opened for in the last 24 hours is waiting
+- **THEN** it is listed as finished
+
 #### Scenario: Forgotten
-- **WHEN** 24 hours pass with its matters open
-- **THEN** it is listed as finished, and pressing the notice prepares another one
+- **WHEN** 24 hours pass with its matters open and nobody uses it
+- **THEN** it is listed as finished, and pressing the notice, which is out again, prepares another one
+
+#### Scenario: Archived before it is noted
+- **WHEN** the app already says that a session is archived and `notice sessions --archived` names it
+- **THEN** it is noted and the exit code is 0
+
+#### Scenario: Deleted in the app
+- **WHEN** the developer deletes a session of a press
+- **THEN** it is not listed as finished
 
 #### Scenario: An account change
 - **WHEN** the account changes with a temporary session open
@@ -248,6 +287,15 @@ A command SHALL be stored only if script, subcommand and options are in the conf
 - **WHEN** a decision is posted
 - **THEN** it is delivered directly, and that notice is closed when the service processes again
 
+#### Scenario: A rehearsal
+- **GIVEN** a program with another home, with a store of its own or inside a test, started with or without the address of the real desktop
+- **WHEN** it notifies, by the center, the client without it or the stand-in
+- **THEN** nothing reaches the real desktop
+
+#### Scenario: A rehearsal that presses
+- **WHEN** a rehearsal opens the explanation of a matter
+- **THEN** no session is prepared nor opened with the programs of the machine
+
 #### Scenario: Module not installed
 - **WHEN** a piece notifies in an installation without the module
 - **THEN** it does so as before this change
@@ -262,6 +310,13 @@ The service SHALL wake only for a change in the store, a desktop signal, its nex
 #### Scenario: Ten quiet minutes
 - **WHEN** nothing happens for 10 minutes with matters open and seen
 - **THEN** the service has neither woken for its own reasons nor written the store
+
+### Requirement: The same trouble in several places is one line
+Matters of a notice whose titles are equal up to a colon SHALL be one line that names up to 4 of them and how many more.
+
+#### Scenario: Resumes of three projects
+- **WHEN** the resumes of three projects wait and nothing else does
+- **THEN** the notice has that title once and the three names
 
 ### Requirement: Inhibition, silence and order
 Matters held by another open one or silenced by configuration SHALL be listed and not shown. The notice SHALL order by severity and then by age, and an urgent matter SHALL NOT wait more than 5 seconds for others.
@@ -296,9 +351,22 @@ Every piece of the toolkit that notifies SHALL do it through the client with a s
 - **WHEN** the revival is exhausted
 - **THEN** the watchdog posts it again as a decision
 
+#### Scenario: A supervision that waits for an answer
+- **WHEN** the watchdog finds it stopped in a question to the developer
+- **THEN** it is posted as a decision in that pass, also if an earlier version had told it and left nothing in the list
+
 #### Scenario: A batch of resumes is answered
 - **WHEN** the batch closes, wherever it was answered
 - **THEN** its matter is resolved
+
+#### Scenario: The same sessions stop waiting and wait again
+- **GIVEN** the matter of a project's resumes, closed by the developer without answering
+- **WHEN** its batch ends unanswered and another one is made with the same sessions within the time of a flap
+- **THEN** it does not come out again, and one with another session does
+
+#### Scenario: Resumes of a paused project
+- **WHEN** a session of a paused project waits for approval
+- **THEN** it is only in the list, and it comes out when the project is resumed
 
 #### Scenario: A routine works again
 - **WHEN** a failed routine ends well
@@ -318,7 +386,11 @@ The stand-in for `notify-send` SHALL turn a plain call into a matter and SHALL r
 
 #### Scenario: A plain critical call
 - **WHEN** a script calls it with `-u critical`, a title and a text
-- **THEN** there is a decision with the key of its application and title and a life of one day
+- **THEN** there is a decision with the key of its application and title, which ends two days after it is closed or last repeated
+
+#### Scenario: A script tells the end of its trouble
+- **WHEN** two calls have the same replacement hint of the desktop
+- **THEN** the second takes the place of the first
 
 #### Scenario: A call with a button
 - **WHEN** it is called with `-A`

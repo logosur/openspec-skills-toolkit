@@ -46,8 +46,10 @@ Ninguna pieza llama a `notify-send`: usa `notice_client` (`post` y `resolve`, en
 
 - **Clave:** nombra la situación, no el mensaje. Repetirla actualiza el mismo aviso.
 - **Final:** quien avisa de que algo va mal llama a `resolve` donde se arregla. Si puede arreglarse sin que nadie lo vea, añade `check`, un comando que sale con 0 mientras siga pasando y con 1 cuando ya no.
-- **Necesidad:** solo lleva `needs` lo que ya no puede resolver nadie más, y dice qué se ha intentado. Todo lo demás informa y caduca.
+- **Necesidad:** solo lleva `needs` lo que ya no puede resolver nadie más, y dice qué se ha intentado. Todo lo demás informa y caduca. Si algo lo está arreglando ya, lleva `severity='low'`: queda en la lista y no sale en pantalla.
 - **Comandos:** el script y el subcomando de `check`, `action` y `options` tienen que figurar en `commands` de `global/config/notices.json`; si no, el aviso se guarda sin ellos.
+
+Un ensayo no llega al escritorio: con otra carpeta personal, otro `NOTICES_HOME` o dentro de una prueba, `notice_client.desktop_env` da un bus que no existe. Quien llame a `notify-send` por otro camino usa ese entorno. Tampoco abre sesiones en la app: solo arranca programas de su propia carpeta. Si hay que probar con la app de verdad, la sesión que lo hace archiva la suya en el mismo turno, también si la prueba falla.
 
 `notice replay <registro>` cuenta cuántos avisos habría dado un registro antiguo.
 

@@ -240,6 +240,20 @@ class Press(CenterCase):
         self.assertEqual((self.explanations.calls, self.on_screen()), ([['a', 'b']], []))
         self.assertTrue(all(i['seen_at'] and not i['ended_at'] for i in self.store.all()))
 
+    def test_pressed_and_not_decided_comes_out_again_a_day_later_whatever_became_of_its_session(self):
+        self.shown('a', 'left', 'solved')
+        self.click()
+        self.host.run()
+        self.store.mark(['left'], back_at=None, left_at=self.now)
+        self.resolve('solved')
+        self.go(86000)
+        self.assertEqual(self.on_screen(), [])
+        self.go(600)
+        self.assertEqual((self.on_screen(), self.desktop.sent[-1]['body']), (['Title a'], 'Text a'))
+        self.dismiss()
+        self.go(30 * 86400)
+        self.assertEqual(self.on_screen(), [], 'closed by him, it waits for a change')
+
     def test_the_close_may_be_told_before_the_press(self):
         self.shown('a')
         ident = self.decision_id()

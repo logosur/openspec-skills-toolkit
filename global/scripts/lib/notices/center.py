@@ -259,7 +259,7 @@ class Center:
         elif opened:
             self._close(self.message)
             self.message = 0
-            self._mark(versions_of(items), seen_at=self.clock())
+            self._mark(versions_of(items), **self.store.opened())
         else:
             self._close(self.message)
             self.message = 0
@@ -275,7 +275,7 @@ class Center:
         self.tick()
 
     def _earlier(self):
-        return sum(1 for i in self.store.open_items() if i['needs'] and i['seen_at'])
+        return sum(1 for i in self.store.open_items() if i['needs'] and i['seen_at'] and not i.get('left_at'))
 
     def _run_own(self, keys):
         item = next((i for i in self.store.open_items() if [i['key']] == keys and i.get('action')), None)
@@ -283,7 +283,7 @@ class Center:
         if not argv:
             self.tick()
             return
-        self._mark(versions_of([item]), seen_at=self.clock())
+        self._mark(versions_of([item]), **self.store.opened())
 
         def work():
             return commands.run(commands.scoped(argv), commands.ACTION_S, env=commands.clean_env(commands.session_env()))[0]

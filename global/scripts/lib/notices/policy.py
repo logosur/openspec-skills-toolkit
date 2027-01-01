@@ -1,7 +1,8 @@
 """What each slot of the screen has to show, and when to look again. Pure: no clock, no files, no desktop.
 
 Two slots. `decision` has every open matter that needs the developer, in one notice; `news` has the informative ones that
-have not come out yet, in one that the desktop removes by itself. GNOME decides a banner with the urgency a notice had
+have not come out yet, in one that the desktop removes by itself. One of `low` severity never comes out: something is on
+it already, and it is only in the list. GNOME decides a banner with the urgency a notice had
 before it was replaced, so a slot knows three operations: APPEAR (a banner), QUIET (the list changes, no banner) and
 WITHDRAW. CHECK asks first whether the matters still hold.
 """
@@ -11,7 +12,7 @@ import fnmatch
 from dataclasses import dataclass, field
 
 from notices import settings
-from notices.store import SEVERITIES, is_decision, is_open, past
+from notices.store import SEVERITIES, end_of, is_decision, is_open, past
 
 DECISION, NEWS = 'decision', 'news'
 APPEAR, QUIET, WITHDRAW, CHECK = 'appear', 'quiet', 'withdraw', 'check'
@@ -72,14 +73,32 @@ def order(items):
     return sorted(items, key=lambda i: (-SEVERITIES.index(i['severity']), i['changed_at'], i['key']))
 
 
+def _groups(items):
+    """[(what, [which one])]: the matters whose titles say the same before a colon, together."""
+    groups = {}
+    for item in items:
+        what, colon, which = item['title'].partition(': ')
+        groups.setdefault((what, '') if colon else (what, item['key']), []).append(which)
+    return [(what, which) for (what, _), which in groups.items()]
+
+
+def _names(which, cfg):
+    more = [settings.say(cfg, 'more', n=len(which) - LINES)] if len(which) > LINES else []
+    return ', '.join([*which[:LINES], *more])
+
+
 def content(items, cfg, slot, earlier=0) -> tuple[str, str]:
     """Title and text of the notice for these matters, in order."""
     extra = settings.say(cfg, 'earlier_one' if earlier == 1 else 'earlier', n=earlier) if earlier else ''
     if len(items) == 1:
         return items[0]['title'], '\n'.join(filter(None, [items[0]['text'], extra]))
-    lines = [settings.say(cfg, 'line', title=i['title']) for i in items[:LINES]]
-    if len(items) > LINES:
-        lines.append(settings.say(cfg, 'more', n=len(items) - LINES))
+    groups = _groups(items)
+    if len(groups) == 1:
+        what, which = groups[0]
+        return what, '\n'.join(filter(None, [_names(which, cfg), extra]))
+    lines = [settings.say(cfg, 'line', title=': '.join(filter(None, [what, _names(which, cfg)]))) for what, which in groups[:LINES]]
+    if len(groups) > LINES:
+        lines.append(settings.say(cfg, 'more', n=sum(len(which) for _, which in groups[LINES:])))
     title = settings.say(cfg, 'many' if slot == DECISION else 'news', n=len(items))
     return title, '\n'.join(filter(None, [*lines, extra]))
 
@@ -101,7 +120,7 @@ def _decisions(view, usable, later):
     slot, cfg = view.slots[DECISION], view.cfg
     decisions = [i for i in usable if is_decision(i)]
     unseen = order([i for i in decisions if not i['seen_at']])
-    earlier = len(decisions) - len(unseen)
+    earlier = sum(1 for i in decisions if i['seen_at'] and not i.get('left_at'))
     back = view.away_s >= cfg['reappear_after_s']
     new = [i for i in unseen if not i['shown_at'] or back and i['shown_at'] < view.present_since]
     # what left the screen without an answer (it was held, or over and back) comes out again, but never ahead of its turn
@@ -170,11 +189,13 @@ def plan(view: View) -> tuple[list[Op], float | None]:
     """The operations to do now, at most one for each slot, and when to look again if nothing happens before."""
     times = []
     for item in view.items:
-        if is_open(item, view.now) and item.get('expires_at') is not None:
+        if is_open(item, view.now) and item['severity'] != 'low':
             shown = any(item['key'] in s.keys for s in view.slots.values())
-            if shown or not item['shown_at']:
-                times.append(item['expires_at'])
-    usable = [i for i in view.items if is_open(i, view.now) and not held_by(i, view.items, view.cfg, view.now)]
+            if end_of(item) is not None and (shown or not item['shown_at']):
+                times.append(end_of(item))
+            if item.get('back_at'):
+                times.append(item['back_at'])
+    usable = [i for i in view.items if is_open(i, view.now) and i['severity'] != 'low' and not held_by(i, view.items, view.cfg, view.now)]
     ops = [None if view.frozen else _decisions(view, usable, times.append), _news(view, usable, times.append)]
     return [op for op in ops if op], min((t for t in times if t > view.now), default=None)
 
@@ -186,6 +207,8 @@ def why(item, view: View) -> str:
     holder = held_by(item, view.items, view.cfg, view.now)
     if holder:
         return 'muted' if holder == 'mute' else f'held by {holder}'
+    if item['severity'] == 'low':
+        return 'only in the list'
     for slot in view.slots.values():
         if slot.id and item['key'] in slot.keys:
             return 'on screen'
