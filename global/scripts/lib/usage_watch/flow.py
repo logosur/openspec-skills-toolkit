@@ -20,6 +20,12 @@ from .state import Locked, read_json, read_json_quiet, write_json
 
 OK, USAGE, REFUSED, TOO_EARLY = 0, 2, 3, 4
 HOUR = 3600
+# Why only the developer can answer these questions: the rule of the usage role, in the skill installed next to this piece.
+# The queue looks for the sentence in the file, so the two change together (AskTest asks with the real file).
+ROLE_RULE = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..', 'skills', 'supervisa-sesiones',
+                         'reference', 'subsupervision-consumo.md')
+ROLE_RULE_SAYS = 'nunca aplica nada sin una respuesta registrada en la cola de preguntas'
+TRIED = 'measured the transcripts and checked that the change is not in force yet; apply refuses without a recorded answer'
 
 
 def _err(text: str) -> None:
@@ -121,7 +127,8 @@ def ask(cfg: dict, fid: str, question: str | None, project: str | None, now_ts: 
         args = ['add', '--project', target, '--question',
                 f'{text}\n\n{change_line(cfg, f)}\n\n{cfg["authorize_hint"]}',
                 '--default', cfg['no_default'], '--why', evidence_line(cfg, f), '--blocks', 'nothing',
-                '--key', f'usage-watch:{fid}']
+                '--key', f'usage-watch:{fid}', '--reason', 'authorization', '--tried', TRIED,
+                '--rule', os.path.normpath(ROLE_RULE), '--says', ROLE_RULE_SAYS]
         if str(cfg['order_text']).strip():
             args += ['--order', str(cfg['order_text']).strip()]
         r = role.run(role.ASK_QUEUE, *args)
