@@ -92,10 +92,10 @@ class ClosedTests(World):
         self.clock(self.now + 2 * MIN)
         self.close(force=True)
         self.clock(self.now + 10 * MIN)
-        self.assertFalse(self.mod.reopen_closed())
+        self.assertFalse(self.mod.catch_up())
         self.cut('sup1', self.now)
         self.clock(self.now + MIN)
-        self.assertTrue(self.mod.reopen_closed(), 'this one was cut after it')
+        self.assertTrue(self.mod.catch_up(), 'this one was cut after it')
         self.assertEqual(['local_sup1'], [s['sessionId'] for s in self.event()['sessions'] if s.get('resume_deferred')])
 
     def test_one_asleep_by_order_or_with_the_pass_off_opens_nothing(self):
@@ -103,10 +103,104 @@ class ClosedTests(World):
         self.cut('sup0', self.now + 5 * MIN)
         self.clock(self.now + 10 * MIN)
         self.set_piece({'after_switch_supervisors': False})
-        self.assertFalse(self.mod.reopen_closed())
+        self.assertFalse(self.mod.catch_up())
         self.set_piece({'after_switch_supervisors': True})
         self.mod.kept_asleep = lambda sid, cwd=None: True
-        self.assertFalse(self.mod.reopen_closed())
+        self.assertFalse(self.mod.catch_up())
+
+
+class RecordTests(World):
+    """A supervisor whose record in the app is late, damaged, archived or says no conversation."""
+
+    def record(self, name, change):
+        """Change the record of one that exists; None takes it away. Returns how it was."""
+        path = os.path.join(self.dirs['app'], 'b', 'o2', f'local_{name}.json')
+        with open(path) as fh:
+            before = fh.read()
+        if change is None:
+            os.remove(path)
+        else:
+            with open(path, 'w') as fh:
+                fh.write(change if isinstance(change, str) else json.dumps(dict(json.loads(before), **change)))
+        return before
+
+    def switched(self, change, supervisors=2):
+        """The switch lists what it can read when sup1's record is `change`."""
+        self.start(supervisors=supervisors)
+        before = self.record('sup1', change)
+        folder = os.path.join(self.dirs['app'], 'b', 'o2')
+        self.mod.save(self.mod.EVENT, dict(self.event(), sessions=self.mod.stopped_sessions(folder)))
+        self.assertEqual(['local_sup0'], [s['sessionId'] for s in self.event()['sessions']])
+        return before
+
+    def named(self):
+        return {r['sessionId']: r['why'] for r in self.mod.supervisors_stopped(self.event())}
+
+    def test_a_late_record_gets_its_supervisor_woken_in_the_open_switch(self):
+        before = self.switched(None)
+        self.assertEqual(['local_sup0'], self.claim())
+        self.assertIn('no la tiene', self.named()['local_sup1'])
+        self.record_back(before)
+        self.assertEqual(['local_sup0', 'local_sup1'], self.mine())
+        self.wake(['local_sup0', 'local_sup1'])
+        self.assertEqual({}, self.named())
+
+    def record_back(self, text):
+        with open(os.path.join(self.dirs['app'], 'b', 'o2', 'local_sup1.json'), 'w') as fh:
+            fh.write(text)
+
+    def test_and_in_one_that_was_closed(self):
+        for broken in (None, '{"half'):
+            with self.subTest(broken=broken):
+                self.rows = []
+                before = self.switched(broken)
+                self.wake(self.claim())
+                self.assertEqual(0, self.mod.cmd_done(argparse.Namespace(session='caller', force=False)), 'nothing it can do')
+                self.clock(self.now + 20 * MIN)
+                self.assertFalse(self.mod.catch_up())
+                self.record_back(before)
+                self.assertTrue(self.mod.catch_up())
+                self.assertTrue(self.mod.rescue_due())
+                self.assertEqual(['local_sup1'], self.claim('later'))
+                self.clock(NOW)
+
+    def test_what_no_wake_can_reach_is_named_with_its_reason(self):
+        for change, words in ((None, 'no la tiene'), ('{"half', 'dañado'), ({'cliSessionId': None}, 'a mano'),
+                              ({'isArchived': True}, 'archivada')):
+            with self.subTest(change=change):
+                self.rows, self.notes[:] = [], []
+                self.clock(NOW)
+                self.switched(change)
+                self.wake(self.claim())
+                self.clock(NOW + 31 * MIN)
+                lines = self.mod.supervisors_notice()
+                self.assertEqual(1, len(lines), lines)
+                self.assertIn(words, lines[0])
+                self.assertIn(words, str(self.notes))
+
+    def test_one_archived_after_its_wake_was_listed_is_named_until_its_lock_is_released(self):
+        self.start(supervisors=2)
+        self.record('sup1', {'isArchived': True})
+        self.assertIn('archivada', self.named()['local_sup1'])
+        os.remove(os.path.join(self.dirs['locks'], 'locks', 'p-sup1.json'))
+        self.assertEqual(['local_sup0'], list(self.named()))
+
+    def test_asleep_by_order_working_or_out_of_the_life_of_the_switch_is_not_missed(self):
+        self.switched(None)
+        self.mod.kept_asleep = lambda sid, cwd=None: sid == 'local_sup1'
+        self.assertNotIn('local_sup1', self.named())
+        self.mod.kept_asleep = lambda sid, cwd=None: False
+        self.assertIn('local_sup1', self.named())
+        self.clock(NOW + 15 * 24 * HOUR)
+        self.assertNotIn('local_sup1', self.named())
+
+    def test_a_supervisor_that_began_after_the_switch_is_not_listed(self):
+        self.start(supervisors=1)
+        self.session('new')
+        self.say('new', NOW + 5)
+        self.clock(NOW + 10)
+        self.assertFalse(self.mod.catch_up())
+        self.assertEqual(['local_sup0'], list(self.named()))
 
 
 class SpentWeekTests(World):

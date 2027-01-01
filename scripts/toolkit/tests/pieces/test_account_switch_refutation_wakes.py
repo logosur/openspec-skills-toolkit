@@ -399,7 +399,8 @@ class Broken(Steps):
         self.detect()
         self.take()
         self.send_all('task')
-        self.assertTrue(sid(0) in self.woken or 'Title ' + cli(0) in str(self.supervisors_left()), (self.woken, self.supervisors_left()))
+        # its title was only in the damaged record: the lock says whose supervisor it is
+        self.assertTrue(sid(0) in self.woken or 'p-' + cli(0) in str(self.supervisors_left()), (self.woken, self.supervisors_left()))
 
     def test_the_record_is_not_in_the_new_account_yet(self):
         """The records are copied between accounts by another program, which may end after the switch was noticed."""
