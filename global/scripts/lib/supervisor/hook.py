@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     accounting, actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, meanwhile, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
+    lock as lock_mod, meanwhile, mission_watch, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
     subprojects, supervised, titles, unshown, util, waits, work_gate,
 )
 
@@ -27,6 +27,15 @@ def first_block(blocks):
         if reason:
             return reason
     return ''
+
+
+def _finished(owner, local):
+    """`mission_watch.ended`; an error of it leaves the session with the controls of before (H24)."""
+    try:
+        return mission_watch.ended(owner, local)
+    except Exception:
+        util.hook_log('hook-errors.log', 'mission ended\n' + traceback.format_exc().rstrip())
+        return False
 
 
 def in_selftest_sandbox(pid, sandbox):
@@ -127,8 +136,8 @@ def _hook_decide(raw):
     if event == 'PreToolUse' and payload.get('tool_name') in unshown.GATED_TOOLS:
         # a supervisor clearing itself over what the developer has not seen; closing sessions behind unshown deliverables
         return recycle_unseen.gate_decide(payload) or unshown.gate_decide(payload)
-    if event == 'PreToolUse' and not ask_gate.asks_developer(payload):
-        return ''  # fires on every tool call of every session: only a question needs the lock and gate lookups
+    if event == 'PreToolUse':       # only a question needs the lock and gate lookups
+        return question_hook.decide(payload, lock_mod.read_locks()) if ask_gate.asks_developer(payload) else ''
     if event == 'SessionStart' and payload.get('agent_id'):
         # compacting a subagent fires SessionStart with its parent's session id: only `agent_id` tells them apart
         return ''
@@ -136,8 +145,8 @@ def _hook_decide(raw):
         child_skills.reset(payload.get('session_id'))   # an empty context has no skill loaded, supervised or not
     locks = lock_mod.read_locks()
     if not locks:
-        # nobody supervises anything: Stop / SessionStart have nothing to do; a developer question meets the ask gate
-        return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
+        # nobody supervises anything: a turn may still not end on a question that is not for him
+        return supervised.stop_question(payload) if event == 'Stop' and not payload.get('stop_hook_active') else ''
     session = payload.get('session_id')
     local = census.local_owner_of(session, locks)
     if local is None:
@@ -168,12 +177,12 @@ def _hook_decide(raw):
                                                 child_skills.stop_reason(payload))
             # a supervised session may not end its turn on a question, nor in English, nor without its skills
             decision = child_skills.with_reason(
-                supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
+                supervised.stop_question(payload) or supervised.stop_supervised_english(payload)
                 or waits.stop_supervised(payload), child_skills.stop_reason(payload))
             return work_gate.at_stop(decision, payload)      # nor with changes its role does not allow
         if event == 'Stop':
             return work_gate.at_stop('', payload)
-        return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
+        return ''
     owner = locks[local]
     if event == 'Stop':
         # before every block and whatever stop_hook_active says: a report resets the report clock even on a turn the
@@ -211,34 +220,16 @@ def _hook_decide(raw):
                            f'`supervisor-lock beat --session {local} --skill-seen`); ese aviso no es una reanudación.')
             return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
         return ''
+    if event in ('Stop', 'SessionStart') and _finished(owner, local):
+        # H17: whoever ended its mission can rest; neither its start nor the end of its turn asks it to watch or report
+        if event == 'SessionStart':
+            return recycle_hook.additional_context(mission_watch.release_text(owner, local))
+        reason = '' if payload.get('stop_hook_active') else mission_watch.release_notice(owner, local)
+        return json.dumps({'decision': 'block', 'reason': reason}) if reason else ''
     if event == 'Stop' and recycle_hook.exempt_stop(owner, local, payload):
         return ''   # the applying turn of a recycle: exactly one Stop passes with no block of any kind
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
              f'ronda {owner.get("round")}')
-    if event == 'PreToolUse':
-        if ask_gate.ask_gate_disabled():    # the switch frees the supervisor too, as in ask_gate_decide
-            ask_gate.ask_gate_log(session, 'allow-off', payload.get('tool_name'), 'kill switch, owner')
-            return ''
-        # An owner the developer is driving in person (writing in it right now, or asking to be asked, or giving an
-        # order another gate wants confirmed in a dialog) may ask exactly as a supervised session may
-        # (present_verdict); otherwise every question is denied, and a plan or an offer card still waits for nobody.
-        if not ask_gate.parked_tool_kind(payload):
-            try:
-                verdict = ask_gate.present_verdict(payload, session, time.time(), ask_gate.ask_gate_presence_minutes())
-            except Exception:
-                ask_gate.ask_gate_error(f'{str(session)[:8]} owner presence\n' + traceback.format_exc().rstrip())
-                verdict = None
-            if verdict:
-                repeated = ask_gate.ask_gate_backstop(payload, session)  # never raises; an answered question is not asked again
-                repeated = repeated or meanwhile.verdict(payload, str(session), owner=True)   # never raises either
-                if repeated:
-                    return repeated
-                ask_gate.ask_gate_log(session, f'allow-{verdict[0]}-owner', payload.get('tool_name'), verdict[1])
-                return ''
-        ask_gate.ask_gate_log(session, 'owner-deny', payload.get('tool_name'), f'lock owner {local}')
-        if ask_gate.parked_tool_kind(payload):
-            return deny.deny_parked_tool(ask_gate.parked_tool_kind(payload), owner)
-        return deny.deny_question(owner, local)
     if event == 'SessionStart':
         head = (f'Esta sesión es la supervisora de {where}, último latido hace '
                 f'{util.age_seconds(owner.get("heartbeat")) // 60} min). ')
@@ -315,7 +306,10 @@ def _hook_decide(raw):
                 ('backlog-guard', lambda: backlog.guard_block(owner, local)),
                 ('backlog-idle', lambda: backlog.idle_block(owner, local, payload)),
                 ('english', lambda: language.english_block(payload, session)),
-                ('report', lambda: guard_report.report_block(owner, local, payload, session))))
+                ('report', lambda: mission_watch.with_minutes(
+                    owner, guard_report.report_block(owner, local, payload, session))),
+                # last: the missions never take the place of another control, and what they hold waits its turn
+                ('missions', lambda: mission_watch.stop_block(owner, local))))
             # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
             try:
                 extra = reports_stop.stop_reasons(owner, local, payload, session)
@@ -343,10 +337,13 @@ def _hook_decide(raw):
 
 
 def cmd_hook(args):
+    """`hook` of the command line, for a caller that did not come through `question_hook.main`."""
+    return answer(sys.stdin.read())
+
+
+def answer(raw):
     """Stop / SessionStart / PreToolUse hook: never fails the session, prints only a decision or context."""
-    raw = ''
     try:
-        raw = sys.stdin.read()
         out = hook_decide(raw)
     except Exception:
         trace = traceback.format_exc().rstrip()
@@ -355,7 +352,7 @@ def cmd_hook(args):
         except Exception:
             pass
         if 'PreToolUse' in raw:
-            ask_gate.ask_gate_error(trace)  # a broken PreToolUse payload fails open
+            ask_gate.ask_gate_error(trace)  # nothing printed: for a question, the wrapper denies
         return 0
     if out:
         print(out)

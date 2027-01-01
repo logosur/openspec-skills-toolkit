@@ -1,0 +1,139 @@
+"""The watcher of the root under the supervision hierarchy (H25): in every phase it ends only with the events of guard.
+
+Synthetic machine only: a throwaway HOME, made-up session records and no desktop notice command.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+from scripts.toolkit.tests.pieces.test_supervisor_lock import ENTRY, Base
+
+
+class WatchBase(Base):
+    """One repository, a lock held by `local_sup`, and session records this test writes."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = self.mkdir('app')
+        self.cli = self.mkdir('cli-sessions')
+        self.env.update(SUPERVISOR_NUDGE='', SUPERVISOR_NOTIFY='', SUPERVISOR_SESSIONS_DIR=self.cli,
+                        SUPERVISOR_APP_SESSIONS_GLOB=os.path.join(self.app, '*', '*', 'local_*.json'))
+        self.repo_dir = self.repo('proj')
+
+    def acquire(self, *extra, session='local_sup', directory=None):
+        r = self.run_cli('acquire', '--dir', directory or self.repo_dir, '--session', session, *extra)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def configure(self, **values):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump(values, fh)
+
+    def session(self, local, turns=3, status='idle', cwd=None):
+        """A live CLI record (this test's pid) and the app record with its turn count."""
+        with open(os.path.join(self.cli, f'cli-{local}.json'), 'w') as fh:
+            json.dump({'sessionId': f'cli-{local}', 'hostSessionId': local, 'cwd': cwd or self.repo_dir,
+                       'pid': os.getpid(), 'status': status, 'name': local}, fh)
+        folder = os.path.join(self.app, 'acct', 'org')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, local + '.json'), 'w') as fh:
+            json.dump({'sessionId': local, 'cliSessionId': f'cli-{local}', 'cwd': cwd or self.repo_dir,
+                       'lastActivityAt': int(time.time() * 1000), 'title': local, 'completedTurns': turns}, fh)
+
+    def watch(self, *extra, owner='local_sup', during=None, timeout='3', directory=None):
+        """Run the watcher; `during()` runs after its first snapshot and before its first poll. Its stdout lines."""
+        ready, hold = os.path.join(self.tmp, 'ready'), os.path.join(self.tmp, 'hold')
+        for path in (ready, hold):
+            if os.path.exists(path):
+                os.remove(path)
+        args = [sys.executable, ENTRY, 'wait', '--dir', directory or self.repo_dir, '--owner', owner,
+                '--interval', '0.2', '--timeout', timeout, *extra]
+        open(hold, 'w').close()
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.tmp,
+                                env=dict(self.env, SUPERVISOR_WAIT_READY=ready, SUPERVISOR_WAIT_HOLD=hold))
+        try:
+            deadline = datetime.now().timestamp() + 30
+            while not os.path.exists(ready) and proc.poll() is None and datetime.now().timestamp() < deadline:
+                subprocess.run(['sleep', '0.05'])
+            if during is not None:
+                during()
+            os.remove(hold)
+            out, err = proc.communicate(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        self.assertEqual(proc.returncode, 0, err)
+        return out.splitlines()
+
+    @staticmethod
+    def words(lines):
+        return [line.split(' ', 1)[0] for line in lines]
+
+
+class RootWatcherFilterTest(WatchBase):
+    def setUp(self):
+        super().setUp()
+        self.session('local_work', turns=3, status='busy')
+        self.acquire()
+        self.watch(timeout='1')     # what already belongs to no mission is told here, once
+
+    def ends_a_turn(self):
+        self.session('local_work', turns=4, status='idle')
+
+    def test_a_turn_that_ends_does_not_wake_the_root_in_a_cycle(self):
+        lines = self.watch('--all-idle-after', '0.1', during=self.ends_a_turn)
+        self.assertEqual(self.words(lines), ['TIMEOUT'], lines)
+
+    def test_an_event_of_guard_still_wakes_it_without_the_rest(self):
+        def both():
+            self.ends_a_turn()
+            self.session('local_new')
+        lines = self.watch(during=both)
+        self.assertEqual(lines, ['NEW local_new', 'NOMISSION session local_new'])
+
+    def test_events_ready_together_come_in_one_wake(self):
+        def two():
+            self.session('local_new')
+            self.session('local_other')
+        self.assertEqual(self.watch(during=two), ['NEW local_new', 'NEW local_other', 'NOMISSION session local_new',
+                                                  'NOMISSION session local_other'])
+
+    def test_off_gives_back_the_turns(self):
+        self.configure(hierarchy='off')
+        lines = self.watch(during=self.ends_a_turn)
+        self.assertIn('TURN local_work 3->4', lines)
+        self.assertIn('STATUS local_work busy->idle', lines)
+
+    def test_a_watcher_that_holds_no_lock_is_as_before(self):
+        lines = self.watch(owner='local_nobody', during=self.ends_a_turn)
+        self.assertIn('TURN local_work 3->4', lines)
+
+
+class RootFindingsTest(WatchBase):
+    def setUp(self):
+        super().setUp()
+        self.session('local_work', turns=3, status='busy')
+        self.acquire()
+
+    def test_what_belongs_to_no_mission_ends_the_wait_once(self):
+        self.assertEqual(self.watch(), ['NOMISSION session local_work'])
+        self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
+
+    def test_off_says_nothing_of_missions(self):
+        self.configure(hierarchy='off')
+        self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
+
+
+class ScopeWatcherTest(WatchBase):
+    def test_the_supervisor_of_a_scope_is_not_the_root(self):
+        area = self.mkdir('proj/marketing')
+        self.configure(subprojects={'proj': {'marketing': {'paths': ['marketing']}}})
+        self.session('local_work', turns=3, status='busy', cwd=area)
+        self.session('local_mkt', cwd=area)
+        self.acquire('--subproject', 'marketing', session='local_mkt', directory=area)
+        lines = self.watch(owner='local_mkt', directory=area,
+                           during=lambda: self.session('local_work', turns=4, status='idle', cwd=area))
+        self.assertIn('TURN local_work 3->4', lines)

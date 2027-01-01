@@ -28,7 +28,7 @@ When `/verifica-tarea [<slug>]` runs, **read this skill in the same turn** and e
 1. **Command token:** first kebab-case token after `verifica-tarea` if `openspec/changes/<slug>/` exists → record `slug_source: command-token`.
 2. **Prompt context (same message):** explicit slug (backticks, `openspec/changes/<slug>/`), or natural reference («verifica el change X», «esta tarea», «lo que acabamos de aplicar») mapping to **exactly one** folder → `slug_source: prompt-context`.
 3. **Conversation context (same turn):** prior `/aplica-tarea <slug>`, `/mejora-tarea <slug>`, or attached OpenSpec path — use when **one** slug matches → `slug_source: conversation-context`.
-4. **Zero or multiple candidates:** ask once, list `openspec/changes/*` folder names, stop — do not guess.
+4. **Several candidates:** the one worked on most recently in this conversation or, if it does not say, on disk (`openspec list --json`) → say which and name the others in one line → `slug_source: most-recent`. **None:** stop and say so.
 
 Do **not** force slug re-type when the prompt already identifies the target unambiguously.
 
@@ -68,7 +68,7 @@ Path: **`.claude/context/verification/openspec-<slug>/matrix.md`**
 Include:
 
 - Timestamp with timezone
-- Target slug, **`slug_source`** (`command-token` | `prompt-context` | `conversation-context`)
+- Target slug, **`slug_source`** (`command-token` | `prompt-context` | `conversation-context` | `most-recent`)
 - Host scope
 - Git commit + branch when in repo
 - `openspec status` + `openspec validate` outcomes

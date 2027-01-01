@@ -17,6 +17,30 @@ ASK_GATE_DUP_RATIO = 0.9
 _ASK_IDS = re.compile(r'ask-queue:\s*([\w-]+(?:\s*,\s*[\w-]+)*)')
 
 
+def dialog_answers(rec):
+    """[(question, answer, typed)] of a record with the answers he gave in a dialog, else []. `typed`: he wrote it himself
+    instead of choosing an option. A dialog that was denied or dismissed has no answers."""
+    result = rec.get('toolUseResult') if rec.get('type') == 'user' else None
+    given = result.get('answers') if isinstance(result, dict) else None
+    if not isinstance(given, dict):
+        return []
+    offered = {}
+    for one in result.get('questions') if isinstance(result.get('questions'), list) else []:
+        if isinstance(one, dict):
+            options = one.get('options') if isinstance(one.get('options'), list) else []
+            offered[one.get('question')] = {opt.get('label') for opt in options if isinstance(opt, dict)}
+    notes = result.get('annotations') if isinstance(result.get('annotations'), dict) else {}
+    out = []
+    for question, answer in given.items():
+        if isinstance(answer, str) and answer.strip():
+            labels = offered.get(question) or set()
+            out.append((question, answer, answer not in labels and not all(one in labels for one in answer.split(', '))))
+        note = notes.get(question)
+        if isinstance(note, dict) and isinstance(note.get('notes'), str) and note['notes'].strip():
+            out.append((question, note['notes'], True))
+    return out
+
+
 def ask_source_ids(tool_input):
     """Queue ids named in an AskUserQuestion's `metadata.source`, in order, without repeats."""
     meta = tool_input.get('metadata') if isinstance(tool_input, dict) else None
@@ -43,9 +67,20 @@ def norm_question(text):
 
 
 def similar_questions(a, b):
-    """True when two questions from `norm_question` are the same. Where the line ends and the context begins is a guess, so
+    """True when two questions from `norm_question` are the same and about the same thing (see `same_matter`): his answer to
+    one is never his answer to another. Where the line ends and the context begins is a guess, so
     two that carry it must look alike both ways: neither a different context nor a shared line may be missed."""
-    return _alike(a[0], b[0]) and (a[1] is None or b[1] is None or _alike(a[1], b[1]))
+    return same_matter(a[0], b[0]) and _alike(a[0], b[0]) and (a[1] is None or b[1] is None or _alike(a[1], b[1]))
+
+
+def same_matter(a, b):
+    """False when two texts, however alike, name other figures (an amount, a number, a date), or each one names something that
+    the other does not: another recipient, another target."""
+    from . import interruptions
+    if sorted(re.findall(r'\d+', a)) != sorted(re.findall(r'\d+', b)):
+        return False
+    a, b = interruptions.stems(a), interruptions.stems(b)
+    return not (a - b and b - a)
 
 
 def _alike(a, b):

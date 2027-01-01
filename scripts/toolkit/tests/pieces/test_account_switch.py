@@ -63,6 +63,16 @@ def local_text(moment, tzinfo, other_day):
     return shown.strftime('el %d-%m a las %H:%M' if other_day else 'las %H:%M')
 
 
+def own_settings(test, home):
+    """For as long as `test` lasts this process reads settings under `home` only. The program reads some of them while it
+    runs (the budget of wake-ups, the resume approval), so patching only while a module loads leaves a loaded module
+    reading those of whoever runs the tests."""
+    own = mock.patch.dict(os.environ, {'HOME': home,
+                                       'CLAUDE_TOOLKIT_CONFIG_DIR': os.path.join(home, '.claude', 'toolkit', 'config')})
+    own.start()
+    test.addCleanup(own.stop)
+
+
 class AccountSwitchTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix='account-switch-state-')
@@ -83,6 +93,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.queue = tempfile.mkdtemp(prefix='account-switch-queue-')   # nor the real ask queue
         for d in (self.home, self.queue):
             self.addCleanup(shutil.rmtree, d, True)
+        own_settings(self, self.home)
         self.queue_bin = ASK_QUEUE
         # Existing tests run without credentials/usage fixtures; opt out of quota admission in the base fixture
         # (ResumeAdmissionTest tests admission with the real defaults).
@@ -1378,6 +1389,11 @@ class AccountSwitchTest(unittest.TestCase):
         item = self.ask('add', '--project', self.project(project), '--question', question, '--default', 'No',
                         '--why', 'w', '--blocks', 'b')
         if status != 'open':
+            path = self.queue_file(project)      # only an item with a reason may be marked as asked
+            with open(path) as fh:
+                rows = [json.loads(line) for line in fh]
+            with open(path, 'w') as fh:
+                fh.writelines(json.dumps({'admitted': 'datum', **row}) + '\n' for row in rows)
             self.ask('asked', item, '--to', to)
         if status == 'answered':
             self.ask('answer', item, '--text', 'si')
@@ -1433,8 +1449,9 @@ class AccountSwitchTest(unittest.TestCase):
         other = self.item(project='other')
         self.lock(key='demo', mailbox='local_box', checkout=self.project('demo'))
         self.lock(key='other', mailbox='local_other', checkout=self.project('other'))
-        with open(self.queue_file('demo'), 'ab') as fh:
-            fh.write(b'\xff\xfe broken\n')
+        broken = self.queue_file('demo')      # a file that cannot be opened at all
+        os.remove(broken)
+        os.mkdir(broken)
         self.assertEqual(set(self.read_queue(mod)), {other})
         self.assertNotIn(mine, self.read_queue(mod))
 
@@ -1547,8 +1564,9 @@ class AccountSwitchTest(unittest.TestCase):
         self.demo_lock(key='second', mailbox='local_other')
         self.item()
         theirs = self.item(to='local_other', project='second')
-        with open(self.queue_file('demo'), 'ab') as fh:
-            fh.write(b'\xff\xfe broken\n')
+        broken = self.queue_file('demo')      # a file that cannot be opened at all
+        os.remove(broken)
+        os.mkdir(broken)
         rows = self.rows(folder)
         self.assertEqual({k: v['kind'] for k, v in rows.items()},
                          {'local_boss': 'watcher', 'local_hard1': 'hard', 'local_other': 'questions'})
@@ -2753,8 +2771,6 @@ class AccountSwitchTest(unittest.TestCase):
             # remote-next before done: once the switch is done the message gate refuses its texts
             self.assertLess(task.index('account-switch remote-next'), task.index('account-switch done'))
             self.assertLess(task.index('account-switch done'), task.index('account-switch audit --notify'))
-        changes = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
-        self.assertIn('sidebar-plan\n   --claim', changes)
 
     # --- the cold-wake budget on every plan (D7) -------------------------------------------------------------------
 
@@ -3514,6 +3530,7 @@ class ResumeAdmissionTest(unittest.TestCase):
         self.home = tempfile.mkdtemp(prefix='account-switch-adm-home-')
         self.addCleanup(shutil.rmtree, self.state, True)
         self.addCleanup(shutil.rmtree, self.home, True)
+        own_settings(self, self.home)
 
     def module(self):
         spec = importlib.util.spec_from_loader('account_switch_adm',
@@ -3629,6 +3646,7 @@ class ModuleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='account-switch-mod-')
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        own_settings(self, self.mkdir('home'))
         self.state = self.mkdir('state')
         self.projects = self.mkdir('projects')
         self.app = self.mkdir('app')

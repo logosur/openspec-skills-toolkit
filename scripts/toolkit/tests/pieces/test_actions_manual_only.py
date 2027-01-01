@@ -469,6 +469,7 @@ class SignalAndGateTest(sl.TitlesBase):
         self.assertEqual(len(items), 1, items)
         item = items[0]
         self.assertEqual((item['default'], item['status']), ('No aprobarla', 'open'))
+        self.assertEqual(item['admitted'], 'authorization', 'with no reason no dialog could show it to him')
         self.assertTrue(item['blocks'].startswith('nada'), item['blocks'])
         self.assertIn('ci.yml', item['question'])
         self.assertIn('runs the contract probes on every pull request', item['question'])
@@ -929,10 +930,7 @@ class TextsTest(unittest.TestCase):
                     continue
 
     def test_no_paragraph_about_the_key_says_it_needs_no_approval(self):
-        cambios = self.SKILL / 'reference/cambios.md'
         for path, text in self.shipped():
-            if path == cambios:
-                continue  # the history of reload steps keeps the old entry, reversed by a newer one
             for block in re.split(r'\n\s*\n|\n(?=\s*(?:[-*|]|\d+\.)\s)', text):
                 if 'actions_auto_allowed' in block:
                     with self.subTest(file=str(path.relative_to(REPO_ROOT)), block=block[:80]):
@@ -949,14 +947,6 @@ class TextsTest(unittest.TestCase):
         for word in ('PENDING', 'aprueba'):
             self.assertIn(word, row)
         self.assertNotIn('actions_auto_allowed', (self.SKILL / 'SKILL.md').read_text(encoding='utf-8'))
-
-    def test_the_reload_step_reverses_the_old_one(self):
-        text = (self.SKILL / 'reference/cambios.md').read_text(encoding='utf-8')
-        start = text.index('## 2026-12-11 (2)')
-        entry = text[start:text.index('\n## ', start + 4)]
-        for word in ('2026-12-05 (5)', '$L workflows', 'PENDING', 'No aprobarla', 'No la registres'):
-            self.assertIn(word, entry)
-        self.assertLess(start, text.index('## 2026-12-05 (5)'), 'the newest entry is on top')
 
 
 if __name__ == '__main__':

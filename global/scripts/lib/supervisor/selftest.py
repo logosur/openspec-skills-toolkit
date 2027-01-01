@@ -270,7 +270,8 @@ def cmd_self_test(args):
     # The watchdog and `beat` keep session titles in line by default (`titles_sync`); the checks below that read lock
     # titles and "nothing written" run with it off, and the titles section at the end calls `titles` directly.
     with open(os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json'), 'w') as fh:
-        json.dump({'titles_sync': False}, fh)
+        # the controls of before: a session that no mission carries would add its own line to many of them
+        json.dump({'titles_sync': False, 'hierarchy': 'off'}, fh)
     failures = []
 
     def check(name, ok):
@@ -471,7 +472,7 @@ def cmd_self_test(args):
         os.makedirs(os.path.join(sub_repo, relative))
     try:
         with open(config_path, 'w') as fh:
-            json.dump({'titles_sync': False, 'subprojects': {'demo-repo': {
+            json.dump({'titles_sync': False, 'hierarchy': 'off', 'subprojects': {'demo-repo': {
                 'app-web': {'paths': ['app', 'web'], 'branch_prefixes': ['app-web/']},
                 'marketing': {'paths': ['marketing'], 'branch_prefixes': ['marketing/']},
             }}}, fh)
@@ -479,6 +480,12 @@ def cmd_self_test(args):
         sub_base = sub_main.get('base_key')
         sub_keys = {scope: sub_base + ('' if scope == 'main' else '--' + scope)
                     for scope in ('main', 'app-web', 'marketing')}
+        bare = run('acquire', '--dir', sub_repo, '--session', 'local_sub_bare', '--subproject', 'app-web')
+        check('subprojects: a scope without a mission has no lock (H15)',
+              bare.returncode == 12 and not os.path.exists(os.path.join(lock_home, 'locks', sub_keys['app-web'] + '.json')))
+        scope_missions = {scope: run('mission', 'open', '--goal', scope, '--source', 'order:m', '--kind', 'support',
+                                     '--finish', 'file:x', '--scope', scope, '--dir', sub_repo).stdout.split()[1]
+                          for scope in ('app-web', 'marketing')}
         acquired = {scope: run('acquire', '--dir', sub_repo, '--session', 'local_sub_' + scope,
                                '--subproject', scope) for scope in sub_keys}
         listed = json.loads(run('list', '--json').stdout or '{}').get('locks') or []
@@ -854,7 +861,7 @@ def cmd_self_test(args):
     # set nowake_min to 0.2 (12 s) so they do not wait twenty minutes, and restore the sandbox config afterwards
     config_path = os.path.join(env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'supervision.json')
     with open(config_path, 'w') as fh:
-        json.dump({'titles_sync': False, 'nowake_min': 0.2}, fh)
+        json.dump({'titles_sync': False, 'hierarchy': 'off', 'nowake_min': 0.2}, fh)
     reset()
     cli('local_n1', sessionId='cli-n1', status='idle')            # silent for 15 min, no hand-back: NOWAKE
     write_jsonl(tpath('cli-n1'), [typed(1000), said(900, 'Lanzado el trabajo; espero.')], age=900)
@@ -881,7 +888,7 @@ def cmd_self_test(args):
     check('wait: NOWAKE is announced once, not at every re-arm (also with the last activity at the edge of a minute)',
           not any(ln.startswith('NOWAKE local_n1 ') for lines in rearms for ln in lines))
     with open(config_path, 'w') as fh:
-        json.dump({'titles_sync': False}, fh)
+        json.dump({'titles_sync': False, 'hierarchy': 'off'}, fh)
     reset()
 
     check('closing_text: trailing assistant text only; a tool call or a user record last -> None',
@@ -1822,8 +1829,8 @@ def cmd_self_test(args):
         """The latency checks: `decide` run three times in-process, with the sandbox's variables set; (its output, or a
         marker when the runs disagree, and the fastest run in s). One scheduling hiccup on a loaded machine does not turn
         the check red; a timed path slower than the bound is slower in every run."""
-        saved = {k: os.environ.get(k) for k in env if k.startswith(('SUPERVISOR_', 'ASK_GATE'))}
-        os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE'))})
+        saved = {k: os.environ.get(k) for k in env if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))}
+        os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))})
         try:
             outs, times = [], []
             for _ in range(3):
@@ -1873,7 +1880,7 @@ def cmd_self_test(args):
     authorised_cfg = os.path.join(tmp, 'config-archive-authorised')
     os.makedirs(authorised_cfg)
     with open(os.path.join(authorised_cfg, 'supervision.json'), 'w') as fh:
-        json.dump({'archive_preauthorised': True}, fh)
+        json.dump({'archive_preauthorised': True, 'hierarchy': 'off'}, fh)
     default_cfg = env.get('CLAUDE_TOOLKIT_CONFIG_DIR')
     env['CLAUDE_TOOLKIT_CONFIG_DIR'] = authorised_cfg
     # the config is part of what a reload covers: the owner reads the skill again under the config of this section
@@ -2734,14 +2741,43 @@ def cmd_self_test(args):
     put(sessions_dir, 'pt.json', {'pid': os.getpid(), 'cwd': repo, 'sessionId': 'cli-pt', 'hostSessionId': 'local_pt', 'name': 'pt', 'status': 'busy'})
     put(sessions_dir, 'px.json', {'pid': os.getpid(), 'cwd': repo, 'sessionId': 'cli-px', 'hostSessionId': 'local_px', 'name': 'px', 'status': 'busy'})
 
+    env['ASK_QUEUE_BIN'] = os.path.expanduser(env.get('ASK_QUEUE_BIN', os.path.join(os.path.dirname(runtime.ENTRY), 'ask-queue')))
+
+    def admitted_item(reason='asked', question='¿Cuál?'):
+        """The id of an item of the queue whose reason `ask-queue add` has admitted: without one no session asks anything."""
+        admitted_n[0] += 1
+        item_id = f'q20270101000000-{admitted_n[0]:06x}'
+        os.makedirs(env['ASK_QUEUE_DIR'], exist_ok=True)
+        with open(os.path.join(env['ASK_QUEUE_DIR'], 'selftest-gate.jsonl'), 'a') as fh:
+            fh.write(json.dumps({'id': item_id, 'ts': hb_ago(0), 'project': '/selftest-gate', 'question': question, 'default': 'd',
+                                 'why': 'w', 'blocks': 'nada', 'status': 'open', 'admitted': reason}) + '\n')
+        return item_id
+    admitted_n = [0]
+
+    def asked_input(tool, tool_input):
+        """The input of a tool call; that of a dialog without one of its own names an admitted item."""
+        if tool == 'AskUserQuestion' and tool_input is None:
+            return {'questions': [], 'metadata': {'source': f'ask-queue:{admitted_item()}'}}
+        return {} if tool_input is None else tool_input
+
+    def card(ask='¿Sigo?'):
+        """The input of a closing card whose question names an admitted item."""
+        return {'recap': 'r', 'ask': f'{ask} [{admitted_item(question=ask)}]'}
+
     def pre(tool, session='cli-pt', tool_input=None):
-        return {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'tool_input': {} if tool_input is None else tool_input}
+        return {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'tool_input': asked_input(tool, tool_input)}
 
     def verdict(r):
+        """The decision, with the whole text of a denial that came shortened in place of its short one."""
         try:
-            return json.loads(r.stdout).get('hookSpecificOutput', {})
+            said = json.loads(r.stdout).get('hookSpecificOutput', {})
         except ValueError:
             return {}
+        short, _, path = said.get('permissionDecisionReason', '').rstrip('`').partition(' Detalle: `cat ')
+        if path:
+            with open(path, encoding='utf-8') as fh:
+                said['permissionDecisionReason'] = fh.read().strip()
+        return said
 
     r = hook(pre('AskUserQuestion'))
     out = verdict(r)
@@ -2755,7 +2791,7 @@ def cmd_self_test(args):
     reason = verdict(hook(pre('AskUserQuestion'))).get('permissionDecisionReason', '')
     check('hook PreToolUse: owner with a live mailbox -> deny naming the mailbox id, no "ábrela"',
           'la sesión de preguntas es local_box (SendMessage)' in reason and 'ábrela' not in reason and 'sin pregunta ni botones' in reason
-          and 'ni en prosa' in reason and settings.DECISION_CRITERION in reason and 'pre-producción' in reason and 'radical por unanimidad' in reason)
+          and 'ni en prosa' in reason and settings.DECISION_CRITERION in reason and 'pre-producción' in reason and '--radical --cost' in reason)
     put(app_dir, 'local_box.json', {'sessionId': 'local_box', 'cwd': repo, 'isArchived': True})
     reason = verdict(hook(pre('AskUserQuestion'))).get('permissionDecisionReason', '')
     check('hook PreToolUse: archived mailbox is treated as missing (and named)', 'ábrela' in reason and 'local_box' in reason and 'la sesión de preguntas es local_box (SendMessage)' not in reason)
@@ -2772,7 +2808,11 @@ def cmd_self_test(args):
     r = hook(pre('AskUserQuestion', session='cli-px'))
     check('hook PreToolUse: a session that owns no lock may ask -> nothing', r.returncode == 0 and r.stdout == '')
     check('hook PreToolUse: unknown session -> nothing', hook(pre('AskUserQuestion', session='cli-nobody')).stdout == '')
-    check('hook PreToolUse: non-owner wrap_up with ask -> nothing', hook(pre(wrap, session='cli-px', tool_input={'ask': 'q', 'actions': [1]})).stdout == '')
+    check('hook PreToolUse: non-owner wrap_up whose ask names an admitted item -> nothing',
+          hook(pre(wrap, session='cli-px', tool_input=card())).stdout == '')
+    check('hook PreToolUse: no session asks without an admitted item, in a dialog or in the closing card',
+          all(verdict(hook(pre(t, session=s, tool_input=ti))).get('permissionDecision') == 'deny' for s in ('cli-px', 'cli-nobody', 'cli-pt')
+              for t, ti in (('AskUserQuestion', {'questions': [{'question': '¿Sigo?'}]}), (wrap, {'ask': 'q', 'actions': [1]}))))
     for n in range(2):
         put_lock(f'k-pre{n}', f'local_pre{n}', 10)
     speedy, took = best_of_three(lambda: hook_mod.hook_decide(json.dumps(pre('AskUserQuestion', session='cli-not-an-owner'))))
@@ -2820,7 +2860,7 @@ def cmd_self_test(args):
 
     def ag_ask(records, tool='AskUserQuestion', session='cli-ag', tool_input=None, hook_env=None, path=None):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'cwd': repo,
-                   'tool_input': {} if tool_input is None else tool_input}
+                   'tool_input': asked_input(tool, tool_input)}
         if records is not None:
             payload['transcript_path'] = path or ag_transcript(records)
         return hook(payload, hook_env=hook_env)
@@ -2989,18 +3029,18 @@ def cmd_self_test(args):
     os.remove(os.path.join(sessions_dir, 'ow.json'))
 
     # 11b-2. backstop against asking twice: queue ids in metadata.source, and near-identical answered questions
-    aq_bin = os.path.expanduser(env.get('ASK_QUEUE_BIN', os.path.join(os.path.dirname(runtime.ENTRY), 'ask-queue')))
-    env['ASK_QUEUE_BIN'] = aq_bin  # the hook reads the same queue CLI (the sandbox HOME has none installed)
+    aq_bin = env['ASK_QUEUE_BIN']  # the hook reads the same queue CLI (the sandbox HOME has none installed)
 
     def aq(*cli_args):
         r = subprocess.run([sys.executable, aq_bin, *cli_args], capture_output=True, text=True, env=env)
         return r.stdout.strip()
 
     def aq_item(question):
-        return aq('add', '--project', repo, '--question', question, '--default', 'd', '--why', 'w', '--blocks', 'b')
+        return aq('add', '--project', repo, '--question', question, '--default', 'd', '--why', 'w', '--blocks', 'b',
+                  '--reason', 'datum', '--tried', 'the notes and the site')
 
     def ask_in(question, ids=None, **extra):
-        meta = {'source': 'ask-queue:' + ','.join(ids)} if ids else {'source': 'supervisor'}
+        meta = {'source': 'ask-queue:' + ','.join(ids or [admitted_item(question=question)])} if ids != [] else {'source': 'supervisor'}
         text = question + '\n\nMientras tanto: nada, porque no queda otro trabajo.'   # see meanwhile.py
         return {'questions': [{'question': text, 'header': 'h', 'options': []}], 'metadata': meta, **extra}
 
@@ -3031,19 +3071,19 @@ def cmd_self_test(args):
     reason = verdict(r).get('permissionDecisionReason', '')
     check('ask gate backstop: a mix of open and answered ids -> denied, naming only the answered one',
           denied(r) and q_voice in reason and q_open not in reason)
-    check('ask gate backstop: open ids, an unknown id, or no ids -> allowed (developer present)',
+    check('ask gate backstop: open ids -> allowed (developer present); an unknown id, or no ids -> denied: nothing was admitted',
           allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_open])))
-          and allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', ['q-ghost'])))
-          and allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x'))))
+          and denied(ag_ask([old_human, here] + busy, tool_input=ask_in('x', ['q-ghost'])))
+          and denied(ag_ask([old_human, here] + busy, tool_input=ask_in('x', []))))
     aq('asked', q_open, '--to', 'local_mb')
     check('ask gate backstop: an `asked` id is still pending -> allowed',
           allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_open]))))
     check('ask gate backstop: kill switch ASK_GATE=off lets the stale dialog through',
           allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_voice]), hook_env=dict(env, ASK_GATE='off'))))
-    check('ask gate backstop: wrap_up is not touched by it',
-          allowed(ag_ask([old_human, here] + busy, tool=wrap, tool_input={'recap': 'r', 'ask': '¿Voz?', 'metadata': {'source': f'ask-queue:{q_voice}'}})))
-    check('ask gate backstop: queue unreadable (ASK_QUEUE_BIN missing) -> fails open, error logged',
-          allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_voice]), hook_env=dict(env, ASK_QUEUE_BIN='/nonexistent/ask-queue')))
+    check('ask gate backstop: a closing card that names an answered item is denied too',
+          denied(ag_ask([old_human, here] + busy, tool=wrap, tool_input=card('¿Voz?') | {'metadata': {'source': f'ask-queue:{q_voice}'}})))
+    check('ask gate backstop: queue unreadable (ASK_QUEUE_BIN missing) -> denied (an error never opens a dialog), error logged',
+          denied(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_voice]), hook_env=dict(env, ASK_QUEUE_BIN='/nonexistent/ask-queue')))
           and 'backstop' in open(os.path.join(ag_dir, 'errors.log')).read())
 
     question = '¿Quieres que grabe las voces del vídeo de portada con tu voz o con una voz sintética del equipo?'
@@ -3064,9 +3104,10 @@ def cmd_self_test(args):
     r = ag_ask([old_human] + bare_dialog(30, question) + [here] + busy, tool_input=ask_in(question))
     check('ask gate backstop: a transcript without toolUseResult falls back to the tool_use (answer unknown)',
           denied(r) and 'consta su respuesta en esta misma conversación' in verdict(r).get('permissionDecisionReason', ''))
+    r = ag_ask([old_human] + earlier + [here] + busy, tool_input={
+        'questions': [{'question': 'Otra cosa distinta por completo'}, {'question': same}], 'metadata': {}})
     check('ask gate backstop: one of several questions matching is enough',
-          denied(ag_ask([old_human] + earlier + [here] + busy, tool_input={
-              'questions': [{'question': 'Otra cosa distinta por completo'}, {'question': same}], 'metadata': {}})))
+          denied(r) and 'casi idéntica' in verdict(r).get('permissionDecisionReason', ''))
     check('ask gate backstop: a dialog nobody has answered yet (no result) does not block its retry',
           allowed(ag_ask([old_human, a_tool(30, name='AskUserQuestion', tid='toolu_q7', questions=[{'question': question}]), here] + busy,
                          tool_input=ask_in(question))))
@@ -3078,9 +3119,12 @@ def cmd_self_test(args):
     put_lock('k-owner-bs', 'local_owner', 10)
     put(sessions_dir, 'ow.json', {'pid': os.getpid(), 'cwd': repo, 'sessionId': 'cli-owner', 'hostSessionId': 'local_owner', 'name': 'sup', 'status': 'busy'})
     r = ag_ask([old_human] + busy, session='cli-owner', tool_input=ask_in('x', [q_voice]))
-    check('ask gate backstop: a lock owner with the developer away gets only the owner deny',
-          denied(r) and 'Eres la supervisora de proj' in verdict(r).get('permissionDecisionReason', '')
-          and 'ya no están pendientes' not in verdict(r).get('permissionDecisionReason', ''))
+    check('ask gate backstop: a lock owner is told that the question is answered, wherever the developer is (the reason goes '
+          'before the place)',
+          denied(r) and 'ya no están pendientes' in verdict(r).get('permissionDecisionReason', ''))
+    r = ag_ask([old_human] + busy, session='cli-owner', tool_input=ask_in('x', [q_open]))
+    check('ask gate backstop: ...and with an open one, that it is not shown there',
+          denied(r) and 'Eres la supervisora de proj' in verdict(r).get('permissionDecisionReason', ''))
     r = ag_ask([old_human, here] + busy, session='cli-owner', tool_input=ask_in('x', [q_voice]))
     check('ask gate backstop: a lock owner the developer is typing in may ask, but not a question the developer already answered',
           denied(r) and 'ya no están pendientes' in verdict(r).get('permissionDecisionReason', ''))
@@ -3088,8 +3132,8 @@ def cmd_self_test(args):
     os.remove(os.path.join(sessions_dir, 'ow.json'))
 
     # 11b-3. session_role: owner / mailbox / supervised / free, judged by live locks
-    saved_env = {k: os.environ.get(k) for k in env if k.startswith(('SUPERVISOR_', 'ASK_GATE'))}
-    os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE'))})
+    saved_env = {k: os.environ.get(k) for k in env if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))}
+    os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))})
     try:
         lock_key = projects.resolve(repo)['key']
         role_lock = {'key': lock_key, 'project': 'proj', 'session_id': 'local_rown', 'title': 'T', 'state': 'running',
@@ -3183,13 +3227,13 @@ def cmd_self_test(args):
                                       ('ssv', 'local_ssv', 'trabajo', repo), ('sfree', 'local_sfree', 'libre', other)):
         put(sessions_dir, name + '.json', {'pid': os.getpid(), 'cwd': where, 'sessionId': 'cli-' + name, 'hostSessionId': local,
                                            'name': title, 'status': 'busy'})
-    def sv_ask(session, cwd=repo, tool='AskUserQuestion', tool_input=None, records=None):
+    def sv_ask(session, cwd=repo, tool='AskUserQuestion', tool_input=None, records=None, **more):
         # Without records, the developer typed here 2 min ago. The transcript is written at each call: one written once
         # and reused by checks far below went past the 3-min presence window on a loaded machine (2026-12-02).
         typing = u_text(2, 'sigue', origin={'kind': 'human'})
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'session_id': session, 'cwd': cwd,
                    'transcript_path': ag_transcript([old_human, typing] + busy if records is None else records),
-                   'tool_input': {} if tool_input is None else tool_input}
+                   'tool_input': asked_input(tool, tool_input), **more}
         return hook(payload)
 
     away = [old_human] + busy
@@ -3207,7 +3251,7 @@ def cmd_self_test(args):
           and allowed(sv_ask('cli-ssv', tool=wrap, tool_input={'recap': 'r'}, records=away)))
     check('a supervised session the developer is driving (input 2 min ago) may ask them, '
           'AskUserQuestion and a wrap_up with ask, logged allow-present-supervised',
-          allowed(sv_ask('cli-ssv')) and allowed(sv_ask('cli-ssv', tool=wrap, tool_input={'recap': 'r', 'ask': '¿Sigo?'}))
+          allowed(sv_ask('cli-ssv')) and allowed(sv_ask('cli-ssv', tool=wrap, tool_input=card()))
           and '\tallow-present-supervised\t' in open(os.path.join(ag_dir, 'decisions.log')).read())
     stale_here = [old_human, u_text(10, 'sigue con lo tuyo', origin={'kind': 'human'})] + busy
     asked_to = [old_human, u_text(10, 'pregúntame antes', origin={'kind': 'human'})] + busy
@@ -3245,16 +3289,19 @@ def cmd_self_test(args):
     check('T10: the lock owner is denied ExitPlanMode and offered sessions too, with the owner-flavoured head',
           denied(r) and 'ningún plan' in verdict(r).get('permissionDecisionReason', '')
           and denied(sv_ask('cli-sown', tool=offer_t, tool_input=offer)))
-    check('T10: a free session (project without a supervisor) and the mailbox keep ExitPlanMode and offers, even with the '
-          'developer away (the presence rule is for questions)',
-          all(allowed(sv_ask(sid, cwd=cwd, tool=t, tool_input=ti, records=[old_human] + busy))
+    check('T10: a free session (project without a supervisor) and the mailbox are denied them too: nobody waits for him',
+          all(denied(sv_ask(sid, cwd=cwd, tool=t, tool_input=ti, records=[old_human] + busy))
               for sid, cwd in (('cli-sfree', other), ('cli-smb', repo))
               for t, ti in ((plan_t, {'plan': 'x'}), (offer_t, offer))))
+    check('T10: a plan passes when the developer put the session in plan mode, and not when the session did it itself',
+          allowed(sv_ask('cli-ssv', tool=plan_t, tool_input={'plan': 'x'}, permission_mode='plan'))
+          and denied(sv_ask('cli-ssv', tool=plan_t, tool_input={'plan': 'x'}, permission_mode='plan',
+                            records=[old_human] + busy + [a_tool(1, name='EnterPlanMode', tid='toolu_pm')])))
     check('T10: wrap_up with only a recap is still allowed for a supervised session (unchanged)',
           allowed(sv_ask('cli-ssv', tool=wrap, tool_input={'recap': 'r'})))
     t10_log = open(os.path.join(ag_dir, 'decisions.log')).read()
-    check('T10: decisions.log records deny-plan, deny-offer, allow-plan and allow-offer',
-          all(f'\t{d}\t' in t10_log for d in ('deny-plan', 'deny-offer', 'allow-plan', 'allow-offer')))
+    check('T10: decisions.log records deny-plan, deny-offer and allow-plan',
+          all(f'\t{d}\t' in t10_log for d in ('deny-plan', 'deny-offer', 'allow-plan')))
 
     def dialog_row(sid8, mins=2):
         when = datetime.fromtimestamp(time.time() - mins * 60).strftime('%Y-%m-%d %H:%M:%S')
@@ -3285,13 +3332,13 @@ def cmd_self_test(args):
     # the supervisor itself, while the developer types in it, asks them exactly like a supervised session the developer drives
     check('the lock owner the developer is typing in (2 min ago) may ask them, AskUserQuestion and a wrap_up with ask, '
           'logged allow-present-owner',
-          allowed(sv_ask('cli-sown')) and allowed(sv_ask('cli-sown', tool=wrap, tool_input={'recap': 'r', 'ask': '¿Sigo?'}))
+          allowed(sv_ask('cli-sown')) and allowed(sv_ask('cli-sown', tool=wrap, tool_input=card()))
           and '\tallow-present-owner\t' in open(os.path.join(ag_dir, 'decisions.log')).read())
     r = sv_ask('cli-sown', records=away)
     reason = verdict(r).get('permissionDecisionReason', '')
     check('...with the developer away the owner is still denied, with the owner text, which now says when '
           'it may ask',
-          denied(r) and 'Eres la supervisora de proj' in reason and 'te está escribiendo aquí' in reason and '\n' not in reason)
+          denied(r) and 'Eres la supervisora de proj' in reason and 'lo que pidió elegir' in reason and '\n' not in reason)
     check('...the developer\'s message 10 min ago, not asking to be asked, does not let the owner ask; one asking to be '
           'asked does',
           denied(sv_ask('cli-sown', records=stale_here)) and allowed(sv_ask('cli-sown', records=asked_to)))
@@ -3353,7 +3400,7 @@ def cmd_self_test(args):
           denied(r) and 'no está delante' in verdict(r).get('permissionDecisionReason', ''))
     check('questions session: ASK_GATE_MAILBOX_CLOSED_DAYS widens the window (10 days -> allowed again)',
           allowed(hook({'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-cbx', 'cwd': repo,
-                        'transcript_path': ag_transcript(away), 'tool_input': {}},
+                        'transcript_path': ag_transcript(away), 'tool_input': asked_input('AskUserQuestion', None)},
                        hook_env=dict(env, ASK_GATE_MAILBOX_CLOSED_DAYS='10'))))
     write_closed(released(1, mailbox='local_other'), released(1))
     check('questions session: a released lock that names another mailbox, or none, does not cover this session',
@@ -3413,7 +3460,8 @@ def cmd_self_test(args):
         r = run('beat', '--dir', ad_repo, '--session', 'local_ad')
         check('ASKDUE: young items, or items that block nothing, are not due', r.returncode == 0 and 'ASKDUE' not in r.stderr)
         q_order = aq('add', '--project', ad_repo, '--question', '¿Qué cuenta uso?', '--default', 'Esperar', '--why', 'w',
-                     '--blocks', 'la tarea ordenada', '--order', 'hazlo primero')
+                     '--blocks', 'la tarea ordenada', '--order', 'hazlo primero', '--reason', 'datum',
+                     '--tried', 'mirado en las notas y en el sitio')
         r = run('beat', '--dir', ad_repo, '--session', 'local_ad')
         check('ASKDUE: an --order item -> beat tells the owner on stderr, stdout unchanged',
               r.returncode == 0 and r.stdout.strip().startswith('BEAT ') and f'ASKDUE 1 {q_order} ' in r.stderr
@@ -3459,9 +3507,10 @@ def cmd_self_test(args):
     check('Stop supervised: the final paragraph ends in `?` -> block, naming the supervisor, project and panel',
           sv_blocked(r) and '«Supervisora P» (proj)' in reason and 'decisiones_abiertas' in reason
           and '~/.claude/skills/panel-de-decision/SKILL.md' in reason and 'termina igual' in reason and '\n' not in reason)
-    check('a supervised session the developer is driving (input 2 min ago) may end on a question',
-          sv_stop('cli-ssv', [old_human, u_text(2, 'ayúdame con esto', origin={'kind': 'human'}),
-                              a_text(1, 'Hecho lo anterior.\n\n¿Marco la casilla yo o tú?')]).stdout == '')
+    check('a supervised session the developer is driving (input 2 min ago) is held once on a question too: it says the reading '
+          'it takes and goes on',
+          sv_blocked(sv_stop('cli-ssv', [old_human, u_text(2, 'ayúdame con esto', origin={'kind': 'human'}),
+                                         a_text(1, 'Hecho lo anterior.\n\n¿Marco la casilla yo o tú?')])))
     check('Stop supervised: markdown/quote closers after the `?` still count',
           all(sv_blocked(sv_stop('cli-ssv', [old_human, a_text(1, f'Resumen.\n\n{tail}')]))
               for tail in ('**¿Sigo?**', '«¿Sigo?»', '`¿Sigo?`', '(¿Sigo?)', '_¿Sigo?_  ')))
@@ -3496,8 +3545,9 @@ def cmd_self_test(args):
           and sv_stop('cli-ssv', ending_q, last_assistant_message='Fin.').stdout == '')
     check('Stop supervised: no readable transcript -> fails open', sv_stop('cli-ssv').stdout == ''
           and hook({'hook_event_name': 'Stop', 'session_id': 'cli-ssv', 'cwd': repo, 'transcript_path': '/nonexistent/t.jsonl'}).stdout == '')
-    check('Stop free session (project without a live lock) ending in `?` -> nothing',
-          sv_stop('cli-sfree', ending_q, cwd=other).stdout == '')
+    check('Stop free session (project without a live lock) ending in `?` -> held once, like the supervised ones',
+          sv_blocked(sv_stop('cli-sfree', ending_q, cwd=other))
+          and sv_stop('cli-sfree', ending_q, cwd=other, stop_hook_active=True).stdout == '')
     check('Stop question mailbox ending in `?` -> nothing', sv_stop('cli-smb', ending_q).stdout == '')
     r = sv_stop('cli-sown', ending_q, background_tasks=[])
     out = json.loads(r.stdout or '{}')
@@ -3547,8 +3597,8 @@ def cmd_self_test(args):
         check(f'ask gate: malformed payload {bad[:14]!r} -> exit 0, no output', allowed(r))
     check('ask gate: malformed payloads left a traceback in errors.log',
           os.path.exists(errors_log) and open(errors_log).read().count('Traceback') >= 2)
-    saved_env = {k: os.environ.get(k) for k in env if k.startswith(('SUPERVISOR_', 'ASK_GATE'))}
-    os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE'))})
+    saved_env = {k: os.environ.get(k) for k in env if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))}
+    os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))})
     real_scan = human_turns.last_human_input
 
     def boom(*args):
@@ -3557,31 +3607,33 @@ def cmd_self_test(args):
     human_turns.last_human_input = boom
     try:
         out = hook_mod.hook_decide(json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-ag',
+                                      'tool_input': asked_input('AskUserQuestion', None),
                                       'transcript_path': ag_transcript([old_human])}))
     finally:
         human_turns.last_human_input = real_scan
         for k, v in saved_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-    check('ask gate: an exception inside the gate -> allowed and the traceback is logged',
-          out == '' and 'RuntimeError: boom' in open(errors_log).read())
+    check('ask gate: an exception inside the gate -> denied, told to apply the default, and the traceback is logged',
+          'Aplica la opción por defecto' in (json.loads(out or '{}').get('hookSpecificOutput') or {}).get(
+              'permissionDecisionReason', '') and 'RuntimeError: boom' in open(errors_log).read())
 
     def over_budget(*args):
         raise TimeoutError('transcript scan over budget')
 
     human_turns.last_human_input = over_budget
-    os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE'))})
+    os.environ.update({k: v for k, v in env.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))})
     try:
         out = hook_mod.hook_decide(json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-ag',
+                                      'tool_input': asked_input('AskUserQuestion', None),
                                       'transcript_path': ag_transcript([old_human])}))
     finally:
         human_turns.last_human_input = real_scan
         for k, v in saved_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     to_rows = [ln.split('\t') for ln in open(os.path.join(ag_dir, 'decisions.log')).read().splitlines()]
-    check('ask gate: a TimeoutError reading the transcript counts as absent -> denied, logged deny-timeout (not allow-error)',
-          json.loads(out)['hookSpecificOutput']['permissionDecision'] == 'deny'
-          and 'no está delante' in json.loads(out)['hookSpecificOutput']['permissionDecisionReason']
-          and to_rows[-1][2] == 'deny-timeout')
+    check('ask gate: a TimeoutError reading the transcript is not proof of absence -> an admitted question is allowed, and the '
+          'log says that the presence is not known',
+          out == '' and to_rows[-1][2] == 'allow-presence-unknown' and 'presence not known' in to_rows[-1][4])
     # a big transcript: only the tail inside the window is read
     big = os.path.join(tmp, 'ag', 'big.jsonl')
     filler = json.dumps(a_tool(300, command='x' * 900), separators=(',', ':'))
@@ -3590,7 +3642,8 @@ def cmd_self_test(args):
         for _ in range(24000):
             fh.write(filler + '\n')
         fh.write(json.dumps(u_text(1, 'sigue', origin={'kind': 'human'}), separators=(',', ':')) + '\n')
-    payload_big = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-ag', 'transcript_path': big}
+    payload_big = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-ag', 'transcript_path': big,
+                   'tool_input': asked_input('AskUserQuestion', None)}
 
     def timed_hook(expect):
         """The whole hook process three times: every run must give the expected answer, and the fastest is the time.
@@ -3615,7 +3668,8 @@ def cmd_self_test(args):
     decisions = {row[2] for row in log_rows}
     check('ask gate: decisions.log has `ts sid8 decision tool reason` rows for allow and deny',
           all(len(row) == 5 and row[1] for row in log_rows) and {'deny-absent', 'deny-supervised', 'allow-fresh', 'allow-requested', 'deny-stale-presence', 'allow-mailbox', 'allow-dialog',
-                                                                  'allow-off', 'allow-no-transcript', 'allow-error', 'owner-deny', 'deny-timeout'} <= decisions)
+                                                                  'allow-off', 'allow-no-transcript', 'deny-error', 'owner-deny', 'deny-unnamed',
+                                                                  'allow-presence-unknown'} <= decisions)
 
     # 12. hook Stop: the skill changed on disk after the owner loaded it
     clear_locks()
@@ -4082,8 +4136,8 @@ def cmd_self_test(args):
     cur = dict(json.load(open(lock_file)), phase='guardia')   # back on guard for the cases below (work is left: beat would refuse)
     json.dump(cur, open(lock_file, 'w'))
 
-    saved = {k: os.environ.get(k) for k in genv if k.startswith(('SUPERVISOR_', 'ASK_GATE'))}
-    os.environ.update({k: v for k, v in genv.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE'))})
+    saved = {k: os.environ.get(k) for k in genv if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))}
+    os.environ.update({k: v for k, v in genv.items() if k.startswith(('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE'))})
     try:
         gkey = cur['key']
         reason = backlog.guard_block(cur, 'local_g')
@@ -4280,7 +4334,8 @@ def cmd_self_test(args):
 
     def qask():
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-qbox', 'cwd': qrepo,
-                   'tool_input': {'questions': [{'question': '¿Cuál prefieres?', 'options': []}]}}
+                   'tool_input': {'questions': [{'question': '¿Cuál prefieres?', 'options': []}],
+                                  'metadata': {'source': f'ask-queue:{admitted_item(question="¿Cuál prefieres?")}'}}}
         return subprocess.run([sys.executable, runtime.ENTRY, 'hook'], input=json.dumps(payload), capture_output=True,
                               text=True, env=qenv).stdout.strip()
 
@@ -4438,7 +4493,7 @@ def cmd_self_test(args):
 
     def reccfg(**recycle):
         with open(reccfg_path, 'w') as fh:
-            json.dump({'titles_sync': False, 'recycle': recycle} if recycle else {'titles_sync': False}, fh)
+            json.dump({'titles_sync': False, 'hierarchy': 'off', **({'recycle': recycle} if recycle else {})}, fh)
 
     def recrun(*a, stdin=None):
         return subprocess.run([sys.executable, runtime.ENTRY, *a], capture_output=True, text=True, env=env, input=stdin)

@@ -157,6 +157,9 @@ def cmd_watchdog(args, pushed=frozenset()):
         reports.ensure_for(owner, cloud_enabled=use_cloud)   # its own pause and standby checks; silent, never raises, never changes this output
         if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))) or asleep.lock(owner):
             continue  # a project the developer paused, or a supervision he left asleep, is quiet on purpose: no alert, no incident
+        from . import mission_watch    # lazily: it imports the readers of the census
+        if mission_watch.at_rest(owner.get('session_id'), owner=owner):
+            continue  # its mission is over (H17)
         if use_cloud and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
         beat_age = util.age_seconds(owner.get('heartbeat'))

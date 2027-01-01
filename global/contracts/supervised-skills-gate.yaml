@@ -26,7 +26,7 @@ probes:
     stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
     exit: [0]
     stdout: json
-    contains: ['"deny"', 'supervisa-sesiones', 'sesion-supervisada.md', 'local_sup']
+    contains: ['"deny"', 'supervisa-sesiones', 'cometido.md', 'local_sup']
   - name: the questions session needs the skill in its own role
     repo: demo
     env: *supervised

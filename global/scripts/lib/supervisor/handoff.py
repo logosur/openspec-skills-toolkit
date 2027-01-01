@@ -5,6 +5,7 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import safe_state
@@ -255,13 +256,26 @@ def prompt(payload):
         return f'Contexto largo. {exc} Evita duplicar trabajo o releer la conversación.'
 
 
+def require_successor(ticket, rec):
+    """One refusal for each condition of the new session, with what its record says and what the ticket expects (F19)."""
+    sid, cli, opener = rec['sessionId'], rec['cliSessionId'], titles.opener_of(rec)
+    created, fork = (util.num(rec.get('createdAt')) or 0) / 1000, rec.get('forkedFrom') or rec.get('isFork')
+    hour = lambda at: time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) if at else 'sin fecha'
+    require(sid != ticket['old'], f'La sesión que acepta es {sid}, la misma que se releva. Tiene que ser otra, recién abierta.')
+    require(cli != ticket['cli'], f'La conversación que acepta es {cli}, la misma que se releva. Tiene que ser otra, recién abierta.')
+    require(opener in ticket['parents'], f"A {sid} la abrió {opener or 'nadie que conste'}. Tenía que abrirla "
+                                         f"{' o '.join(ticket['parents'])}: ábrela desde ahí con start_session.")
+    require(created >= ticket['created'], f"{sid} se creó a las {hour(created)}. Tenía que crearse después de este relevo, "
+                                          f"pedido a las {hour(ticket['created'])}.")
+    require(not fork, f"{sid} es una bifurcación de {fork if isinstance(fork, str) else 'otra conversación'}. Tenía que ser "
+                      'una sesión nueva, sin conversación anterior.')
+
+
 def recipient(ticket, session, directory, cfg, items):
     import resume_cost as cost
     rec = record(session)
     sid, cli = rec['sessionId'], rec['cliSessionId']
-    require(sid != ticket['old'] and cli != ticket['cli'] and titles.opener_of(rec) in ticket['parents']
-            and (util.num(rec.get('createdAt')) or 0) >= ticket['created'] * 1000
-            and not rec.get('isFork') and not rec.get('forkedFrom'), 'No es la nueva sesión esperada.')
+    require_successor(ticket, rec)
     require(os.environ.get('CLAUDE_CODE_SESSION_ID', cli) == cli
             and os.environ.get('CLAUDE_CODE_HOST_SESSION_ID', sid) == sid, 'Identidad distinta.')
     require(os.path.realpath(directory) == os.path.realpath(rec['cwd']) == ticket['cwd'], 'Directorio distinto.')
@@ -285,7 +299,8 @@ def transfer(store, project, owner, items, ticket, sid):
             for key in list(owner):
                 if key.startswith(('skill_seen', 'skill_text_', 'alert')):
                     del owner[key]
-            owner.update(heartbeat=util.now_iso(), reclaimed_from=ticket['old'])
+            former = {k: original.get(k) for k in ('session_id', 'heartbeat', 'state', 'registry')}
+            owner.update(heartbeat=util.now_iso(), reclaimed_from=former)     # as `reclaim` writes it
         store.write(project['key'], owner)
     ticket['to'] = sid
     try:

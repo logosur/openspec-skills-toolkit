@@ -5,9 +5,10 @@
 from `beat`. The supervisor then sends the due items to its questions session, the way it sends a radical question.
 Reading the queue is advisory: any failure gives no line and never changes what the caller prints or returns.
 """
+import os
 import traceback
 
-from . import census, cloud, lock, providers, subprojects, util
+from . import census, cloud, kinds, lock, providers, session_roles, subprojects, util
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
@@ -32,7 +33,56 @@ def askdue_state(project):
         return None
 
 
-def askdue_line(project, state=None):
+def still_to_ask(item):
+    """True for what a questions session exists for: shown to him and not answered, or open with an admitted reason (H19)."""
+    return item.get('status') == 'asked' or item.get('status') == 'open' and bool(item.get('admitted') or item.get('resume'))
+
+
+def nothing_to_ask(owner):
+    """True when the queue of this lock was read and holds nothing for a questions session: no reminder asks for one then."""
+    try:
+        queue = providers.ask_queue_module()
+        root = queue.project_root(owner['checkout'])
+        scope = subprojects.queue_scope(owner) if 'subproject' in owner else None
+        return not any(still_to_ask(item) and queue.in_scope(item, scope) for item in queue.read_items(queue.queue_path(root)))
+    except (Exception, SystemExit):     # no queue here, or one that cannot be read: the reminder stays
+        return False
+
+
+def _is_box_title(title):
+    return any(util.fold_text(one) in util.fold_text(title) for one in session_roles.ASK_GATE_MAILBOX_TITLES)
+
+
+def archived_box(owner):
+    """The archived questions session that the root brings back instead of opening another, '' when the registered one can be
+    told or when there is none (H19)."""
+    box, key = owner.get('mailbox'), lock.base_key_of(owner)
+    if box and not kinds.gone(box, key):
+        return ''
+    root, found, open_ones = os.path.realpath(owner.get('checkout') or ''), [], set()
+    for rec in census.read_json_files(census.app_glob()):
+        sid, title, cwd = rec.get('sessionId'), rec.get('title'), rec.get('cwd')
+        if not (isinstance(sid, str) and isinstance(title, str) and isinstance(cwd, str)):
+            continue
+        ours = sid == box or _is_box_title(title) and session_roles.title_in_lock_scope(title, owner) \
+            and (os.path.realpath(cwd) + os.sep).startswith(root + os.sep)
+        if ours and not rec.get('isArchived'):
+            open_ones.add(sid)         # the app copies records: one that is open anywhere is open
+        elif ours:
+            found.append((sid == box, util.num(rec.get('lastActivityAt')) or 0, sid))
+    found = [one for one in found if one[2] not in open_ones]
+    return max(found)[2] if found and not open_ones - {box} else ''
+
+
+def bring_back(owner):
+    """What the root does before it delivers a question or a batch, '' when its questions session can be told."""
+    sid = archived_box(owner or {})
+    return (f' Antes devuelve tu sesión de preguntas, no abras otra: `unarchive_session` de {sid} y `~/.claude/scripts/'
+            f'supervisor-lock beat --session {owner.get("session_id")} --mailbox {sid}`. Si no vuelve, la pregunta espera en '
+            f'la cola y el trabajo sigue.') if sid else ''
+
+
+def askdue_line(project, state=None, owner=None):
     """`ASKDUE <n> <ids> (…)` when the project's partial batch may be sent now, else None."""
     state = askdue_state(project) if state is None else state
     if not isinstance(state, dict) or not state.get('allowed') or not state.get('due'):
@@ -47,7 +97,7 @@ def askdue_line(project, state=None):
             f'Míralas con `~/.claude/scripts/ask-queue list --due --project "{project["checkout"]}"{flag}`, márcalas con '
             f'`ask-queue asked <ids> --to <sesión de preguntas>{flag}` y mándalas juntas a tu sesión de preguntas, como un '
             f'radical; lo afectado se aparca y lo demás sigue. Mientras no se le presenten, nada dice que espera su '
-            f'respuesta (f5-decisiones.md, «Antes del final»))')
+            f'respuesta (f5-decisiones.md, «Antes del final»).{bring_back(owner)})')
 
 
 def long_questions(owner):
@@ -71,16 +121,58 @@ def long_questions(owner):
                   'pregunta)') for bid in waiting]
 
 
+def waiting_batches(owner):
+    """[(batch id, line)] of the expensive resumes that wait for a questions session that is archived: the batch stays pending,
+    and is delivered once the root brings the session back (H19)."""
+    told = bring_back(owner)
+    if not told:
+        return []
+    try:
+        import resume_batch
+        import resume_cost
+        if not resume_cost.load()['enabled']:
+            return []
+        key = lock.base_key_of(owner)
+        mine = sorted(bid for bid, batch in resume_batch.open_batches().items() if batch.get('cwd')
+                      and lock.repository_of(batch['cwd']) == key)
+    except (Exception, SystemExit):
+        util.hook_log('askdue-errors.log', traceback.format_exc().rstrip())
+        return []
+    return [(bid, f'ASKDUE {bid} (una tanda de reanudaciones espera su visto bueno y no hay sesión donde preguntárselo.{told} '
+                  'La tanda se entrega sola después)') for bid in mine]
+
+
 def askdue_events(project, now=None):
     """The ASKDUE lines through announce_once: once per set of due ids, again after ASKDUE_REANNOUNCE_S."""
-    long = long_questions(lock.Store().read(project['key']))
+    owner = lock.Store().read(project['key'])
+    long = long_questions(owner) + (waiting_batches(owner) if owner else [])
     return (cloud.announce_once(project['key'], 'longquestion', long, ASKDUE_REANNOUNCE_S, now) if long else []) \
-        + _due_events(project, now)
+        + _due_events(project, now, owner)
 
 
-def _due_events(project, now):
+def queue_damage(project):
+    """What is wrong with the file of the queue of a project, '' when it is whole, or there is none."""
+    try:
+        queue = providers.ask_queue_module()
+        path = queue.queue_path(queue.project_root(project['checkout']))
+        what = queue.damage(path)
+    except (Exception, SystemExit):
+        return ''
+    return what and f'{path}: {what}'
+
+
+def _due_events(project, now, owner):
+    wrong = queue_damage(project)
+    damaged = cloud.announce_once(project['key'], 'askdamaged', [(wrong, (
+        f'ASKDUE damaged (la cola de preguntas no está entera: {wrong}. Puede haber preguntas para el desarrollador que no salen '
+        'en ninguna lista. No la reescribas: haz una copia, recupera la línea y repite `ask-queue list --due`)'))],
+        ASKDUE_REANNOUNCE_S, now) if wrong else []
+    return damaged + _due_lines(project, now, owner)
+
+
+def _due_lines(project, now, owner):
     state = askdue_state(project)
-    line = askdue_line(project, state) if state else None
+    line = askdue_line(project, state, owner) if state else None
     if not line:
         return []
     pair = ','.join(sorted(str(i.get('id')) for i in state['due']))

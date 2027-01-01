@@ -200,7 +200,7 @@ with one warning and leaves only `main`. Subprojects do not nest, do not span re
 session by themselves, and the heavy-job slots are untouched. Removing a declaration first requires closing and releasing
 its supervisors.
 `examples/override-full/` has a synthetic `demo-repo` example, and the operating detail is in the `supervisa-sesiones`
-skill's `reference/subproyectos.md`.
+skill's `reference/arranque.md`.
 
 **Contracts.** A piece the override replaces must behave like the one it replaces (Liskov).
 `global/contracts/<piece>.yaml` lists probes (input, expected exit code and output); `install` runs
@@ -262,6 +262,15 @@ Every key belongs to one of five classes:
 | `supervision.json` | `session_role_free_paths` | grant | globs, from the root of the checkout, of the files a session may change without a role or its steps: `["docs/notes/*"]` |
 | `supervision.json` | `wait_max_bound_min` | grant | the longest bound, in minutes, a background poll loop or hand-made wait of its sessions may have (a whole number, longer than the machine's) |
 | `supervision.json` | `wait_max_canonical_bound_min` | grant | the longest bound, in minutes, a background `heavy-job wait` or `cloud-tests wait` of its sessions may have (a whole number, longer than the machine's) |
+| `supervision.json` | `hierarchy` | grant | `off` gives back the controls of before the supervision hierarchy (`on` or `off`) |
+| `supervision.json` | `root_executes` | restrict | `deny`: the root session of its supervision executes nothing; `count`, which only records what would be denied, counts once the file is approved |
+| `supervision.json` | `root_write_dirs` | grant | folders the root session may write besides the ones of the supervision |
+| `supervision.json` | `deploy_commands` | restrict | commands that deploy it under a name the built-in list does not know: `["make ship"]` |
+| `supervision.json` | `progress_min` | grant | minutes a mission may go without progress: `{"feature": 60, "support": 30}` |
+| `supervision.json` | `order_max_min` | grant | the longest an order of the root may give a mission, in minutes |
+| `supervision.json` | `round_min` | grant | the minutes of one round of the root |
+| `supervision.json` | `order_idle_min` | grant | the minutes an order of the developer may go without moving on disk before the round says so |
+| `supervision.json` | `wait_share_max_pct` | grant | the percent of its time an open mission may spend not working before the round says so |
 | `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |
 | `worktree-location.json` | `no_worktrees` | restrict | no worktree is ever created for it |
 
@@ -470,7 +479,7 @@ Runs phases **one after another** (never in parallel) for an existing change und
 | State | `openspec/changes/<slug>/RUN-LOOP.md` — written after every phase, so the loop resumes after a compaction, a new session or a `/loop` tick |
 | Paced mode | `/loop /run-spec <slug>` runs one phase per tick (`ScheduleWakeup` in Claude Code, monitored-shell sentinel in Cursor) |
 | Git | One authorized mutation: commit + `git push -u origin <current-branch>`. Never a merge, rebase, tag, force-push or another branch, and nothing at all on the production branch |
-| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order (the developer's global rules or the project's docs, never this toolkit), a deploy to pre-production, and that order is the approval. A supervised session (a supervisor owns the deploy), an excluded project, a project no standing order covers, or `--no-deploy` ends at `READY TO DEPLOY` |
+| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order (the developer's global rules or the project's docs, never this toolkit), a deploy to pre-production, and that order is the approval. In a supervised project, whoever carries the mission of the change deploys it. Another session's change, an excluded project, a project no standing order covers, or `--no-deploy` ends at `READY TO DEPLOY` |
 | Verdict | Last line, always: `Run-spec verdict: DEPLOYED (pre-production) \| READY TO DEPLOY \| BLOCKED (<reason>) \| NO PROGRESS` |
 
 When it deploys, the deploy is **delegated** to the consuming project's `/deploy` command with its own safeguards (backup, dry run, verification from outside). A project without a deploy command ends at `READY TO DEPLOY (no deploy command)`, and a failed deploy is reverted and ends at `BLOCKED (deploy failed, reverted)` — the loop never improvises an FTP sync, an SSH release or a CI dispatch. See `.cursor/commands/run-spec.md` (Cursor) / `.claude/commands/run-spec.md` (Claude Code).

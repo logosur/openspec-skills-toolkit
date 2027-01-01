@@ -123,7 +123,7 @@ def _he_is_there(path, now):
     him: the alarm is raised."""
     window = settings._load_raw('supervision', {}).get('presence_min', 20) * 60
     try:
-        return human_turns.last_human_input(path, now - window) is not None
+        return human_turns.last_proven_human_input(path, now - window) is not None
     except (OSError, TimeoutError):
         return False
 

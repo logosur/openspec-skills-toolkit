@@ -262,6 +262,12 @@ class Session:
         return not known[key]
 
 
+def repository_key(lock):
+    """`lock.base_key_of`, without loading that module and the thirty it brings: a hook asks this before every tool."""
+    key, end = lock.get('key'), f'--{lock["subproject"]}' if lock.get('subproject') else None
+    return key[:-len(end)] if end and isinstance(key, str) and key.endswith(end) else key
+
+
 # ------------------------------------------------------------------------------------------------ product and signals
 
 def is_product(place, known=False):

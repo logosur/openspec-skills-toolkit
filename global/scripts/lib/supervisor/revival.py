@@ -837,12 +837,31 @@ def drop_asleep(targets, data, before, lines):
         if not asleep.holds(target['session_id']):
             kept.append(target)
             continue
-        if target['key'] in before:
-            data[target['key']] = copy.deepcopy(before[target['key']])
-        else:
-            data.pop(target['key'], None)
+        _put_back(target, data, before)
         lines.append(f'ASLEEP {target["session_id"]} {target["key"]}: asleep by his order; not named')
     return kept
+
+
+def drop_ended(targets, data, before, lines, cwds):
+    """The targets without whoever ended its mission (H17). `cwds`: session id -> folder, for those that hold no lock. What he
+    approved is not asked here: his yes is owed (H27)."""
+    from . import mission_watch     # lazily: it imports the readers of the census
+    owners, kept = lock_owners_by_session(), []
+    for target in targets:
+        sid = target['session_id']
+        if target['reason'] == 'report' or not mission_watch.at_rest(sid, cwds.get(sid), owners.get(sid, (None, None))[1]):
+            kept.append(target)
+            continue
+        _put_back(target, data, before)
+        lines.append(f'ENDED {sid} {target["key"]}: its mission is over; not named')
+    return kept
+
+
+def _put_back(target, data, before):
+    if target['key'] in before:
+        data[target['key']] = copy.deepcopy(before[target['key']])
+    else:
+        data.pop(target['key'], None)
 
 
 def approval_gate(targets, data, before, lines):
@@ -1364,6 +1383,7 @@ def _revive(args):
             plan_report(data, now, live, set(api_handled), lines, targets)
             # whatever reason named it, what he ordered to leave asleep is put back and asks nothing
             targets = drop_asleep(targets, data, before, lines)
+            targets = drop_ended(targets, data, before, lines, {c['sid']: c['cwd'] for c in api_cands})
             # resume-approval (change resume-cost-approval, D7): what was planned asks first, before the caps, so that every
             # expensive wake reaches his batch in one pass; then the wakes he already approved are added (D6)
             targets = approval_gate(targets, data, before, lines)

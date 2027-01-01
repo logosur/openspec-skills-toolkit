@@ -18,7 +18,7 @@ Resolve the project's E2E suite paths and run commands from the project's toolki
    - **application regression**
    - **legitimate behavior change already reflected in OpenSpec**
    - **outdated or incomplete test**
-   - **ambiguous case requiring user confirmation**
+   - **ambiguous case** (OpenSpec does not say, or contradicts itself)
 
 ## Strict rules
 
@@ -27,8 +27,8 @@ Resolve the project's E2E suite paths and run commands from the project's toolki
 3. Never change OpenSpec silently to match a broken implementation.
 4. If code behavior differs from OpenSpec, **assume regression** unless there is explicit evidence of an intended change.
 5. If behavior is intentionally changed: update OpenSpec **first**, then the E2E tests.
-6. If the expected behavior is unclear, **stop and ask** the user.
-7. If there is doubt, do not guess — ask.
+6. If the expected behavior is unclear, settle it with written sources in this order: OpenSpec, the project's rules and documented decisions, the behavior before the change. Record the decision in the change (`design.md`).
+7. If they do not settle it, take the reversible option: keep the assertion and the previous behavior, and record the doubt. Never resolve a doubt by weakening a test.
 8. Do not remove E2E coverage unless equivalent or stronger coverage is added.
 9. Prefer stable selectors: `data-testid`, accessible roles, labels, ARIA — framework-specific stable hooks when documented.
 10. Avoid fragile selectors: CSS classes alone, DOM tree depth/nth, generated ids, purely visual text as the sole anchor.
@@ -40,11 +40,11 @@ Resolve the project's E2E suite paths and run commands from the project's toolki
 
 ## Required report after changes
 
-Always report: affected OpenSpec specs, affected E2E tests, behavior added/removed, assertions added/removed, possible regressions, and questions requiring user confirmation.
+Always report: affected OpenSpec specs, affected E2E tests, behavior added/removed, assertions added/removed, possible regressions, and the doubts settled: what was decided, with which source and how it is undone.
 
 ## Golden rule
 
-Implementation must conform to OpenSpec. Tests must verify OpenSpec. If implementation, tests and OpenSpec disagree, **do not silently resolve the conflict** — identify the disagreement and ask the user unless the fix is obvious.
+Implementation must conform to OpenSpec. Tests must verify OpenSpec. If implementation, tests and OpenSpec disagree, **do not silently resolve the conflict** — name the disagreement, apply the strict rules above and report what was decided.
 
 ## Related
 

@@ -1,7 +1,7 @@
 # Toolkit override — <project name>
 
 > Copy this file into **your own repository** as `.claude/toolkit-override/openspec.md` (Claude Code) and/or `.cursor/toolkit-override/openspec.md` (Cursor), then fill only the headings your project needs. Delete the rest.
-> The toolkit never writes project values into itself and `/exporta-spec` never writes, overwrites or deletes this file. How skills resolve values (override first, then the project docs, else BLOCKED or ask once) is defined in `00-openspec-stack-agnostic`.
+> The toolkit never writes project values into itself and `/exporta-spec` never writes, overwrites or deletes this file. How skills resolve values (override first, then the project docs, else BLOCKED) is defined in `00-openspec-stack-agnostic`.
 > Replace every `<…>` placeholder with the project's own value. Leave a heading out when the project has nothing to say there; a skill then falls back to the project docs.
 
 ## Environment

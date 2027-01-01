@@ -1325,10 +1325,11 @@ def cold_recipient(to: str, tool: str, own_sid: str, warm_too: bool = False):
 
 
 def developer_drives(payload: dict, sid: str) -> bool:
-    """Whether the developer is driving this session in person under the ask gate's own rule."""
+    """Whether the developer is driving this session for certain: the ask gate's rule, on proof, because it opens a send."""
     try:
         from supervisor import ask_gate
-        return bool(ask_gate.present_verdict(payload, sid, time.time(), ask_gate.ask_gate_presence_minutes()))
+        return bool(ask_gate.present_verdict(payload, sid, time.time(), ask_gate.ask_gate_presence_minutes(),
+                                             proven=True))
     except Exception:
         return False
 

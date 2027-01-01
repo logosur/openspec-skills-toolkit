@@ -31,16 +31,52 @@ Each item records its origin: `session` (the CLI session id, from --session or C
                                                   session, like a radical one, and outside the final batch, the
                                                   partial batch and its window: it is never blocking-due and never
                                                   counts as «a batch was asked»
+                [--reason authorization|datum|asked|radical|undetermined|cost] [--tried T] and the proof of that reason
+                                                  admits the item: without it the item is stored but no dialog may
+                                                  show it and it is never due. Exit 2 names what is missing (the item
+                                                  stays stored: add the same question again with that field) or why it
+                                                  is not for him (nothing is stored). Proofs, in «Reasons» below
   ask-queue list [--project DIR] [--open] [--unasked] [--radical] [--resume] [--due] [--json]   --open = open + asked;
                                                   --unasked = open, or asked more than ASK_QUEUE_REASK_H hours ago
                                                   (default 12); --radical = only radical items; --resume = only
                                                   resume-approval items; --due = blocking-due
                                                   items (below), with age_h and due_reason, and one line per project
                                                   saying whether a partial batch may be sent now
-  ask-queue asked ID... [--to SESSION]            marks open items as asked (a dialog is about to be shown)
+  ask-queue asked ID... [--to SESSION]            marks open items as asked (a dialog is about to be shown), in this
+                                                  session or in the one of --to
+  ask-queue recheck ID --tried T                  the proof of an admitted item was checked again just now and still holds
+                                                  (T: what was looked at). A proof older than a day, or from before
+                                                  this month, closes its dialog and refuses `asked` until then. Exit 2
+                                                  when it no longer holds: the item is not admitted any more
   ask-queue pending ID...                         prints "<id> <status>" (open|asked|answered|closed|missing) per id
   ask-queue answer ID --text T                    marks the item answered (from open or asked)
   ask-queue close ID [--note N]                   marks the item closed (no longer relevant / done)
+  ask-queue decide --project DIR --decision D --reason R --undo HOW --undo-cost none|low|high [--where URL] [--by WHO]
+                [--replaces ID]                   records what was decided on the developer's behalf; prints its id.
+                                                  --replaces: he, or a later choice, changed that one; the register
+                                                  keeps both
+  ask-queue page --project DIR [--out FILE]       writes the page with the decisions he has not seen, dear to undo
+                                                  first, and the admitted questions that are not due; prints its path,
+                                                  or that there is nothing new (and writes nothing)
+  ask-queue page --project DIR --shown            the last page was put in front of him: its decisions are not in the
+                                                  next one
+  ask-queue page --project DIR --json             the whole register, with the number each one had on its page
+
+Reasons. A question is for the developer only when he is needed and neither the session nor its subagents can tell whether
+the work can go on safely. `--tried` says what they tried; then
+  authorization   --rule FILE --says SENTENCE (the rule that reserves it, quoted from it), or --denied WORDS (of the control
+                  that denied it in this session)
+  datum           --tried says where it was looked for
+  asked           --words: his, quoted from a message of this session, asking to be asked or to choose
+  radical         --vote radical, one for each of the three members of the panel, and --cost
+  undetermined    --sources, and --vote for each member of a panel that could not determine it (`undetermined`)
+  cost            --batch ID of `resume-approval` (--resume implies this reason, with its own batch); --target SESSION for
+                  each session to wake: an open item that already has one is printed and nothing is stored
+`--blocks nada` is refused (exit 2) while a mission or an open task of the project says that it waits for this question: it
+holds `ask:<id>`, `ask:<key>` or the text of the question.
+--as-of WHEN is the date of a proof found before now (ISO 8601); without it the proof is of this moment.
+--option TEXT names an option; one marked (Recomendado) or (Recommended) refuses an `undetermined` item: whoever can
+recommend, decides. The judgement is in lib/supervisor/interruptions.py.
 
 Subprojects. Where subprojects are declared for the repository (by the repository itself, key `subprojects` of its
 `.claude/toolkit-override/supervision.json`, or by the machine's `supervision` config piece), `add` records the scope of
@@ -53,6 +89,12 @@ declares subprojects exits 2 with `UNKNOWN SUBPROJECT <id>; valid scopes: ...`, 
 Without the flag a read returns every item with its field.
 The same question text in two scopes is two items.
 
+A question whose session is gone. An `asked` item whose session (`asked_to`) was archived, no longer exists or was replaced as
+questions session is `open` again in every read, with its reason, its order and where it was asked; `asked_lost_ts` is when.
+That showing was lost: it does not close the window of the partial batch. Whether a session is gone is said by
+lib/supervisor/kinds.py (`gone`); when that cannot be read, or the library is not there, the item stays `asked`. It is a view:
+the file changes with the next change of that item. An answer from the former session is still accepted.
+
 The project key is the MAIN checkout root (git common dir), so a worktree shares its checkout's queue; a directory
 outside git uses its realpath. If a supervision lock (SUPERVISOR_LOCK_HOME or ~/.claude/supervisor, locks/*.json) names
 a checkout that contains the directory, that checkout is the project (a repo nested in a supervised workspace shares the
@@ -60,13 +102,14 @@ workspace's queue). Storage: <ASK_QUEUE_DIR or ~/.claude/state/ask-queue>/<basen
 one json object per line, an item appended on add and rewritten (under flock) on answer/close.
 
 Blocking-due items and the partial batch. The supervision presents the queue in one final batch, when no work is left;
-a project that always has work would never get there. An item is blocking-due when it is `open` (never presented),
+a project that always has work would never get there. An item is blocking-due when it is admitted, `open` (never presented),
 not radical, and either carries an `order` (due at once) or its `blocks` names real work (not empty, and its first word
 is not nada/nothing/none/ninguno/ninguna/ningun) and it is at least `ask_due_after_h` hours old (default 24). The
 project's partial batch is allowed when it has due items and one of them carries an order, or no non-radical item of
 the project was ever asked, or the newest such `asked_ts` is at least `ask_partial_batch_window_h` hours old (default
 12). Both thresholds come from the `supervision` config piece; a value that is not a finite number >= 0 keeps the
-default. `supervisor-lock` reads `partial_batch_state` to tell the supervisor (ASKDUE); the batch itself goes through
+default. An open item without an admitted reason is never due: `list --due` counts it apart, to be decided again or
+completed. `supervisor-lock` reads `partial_batch_state` to tell the supervisor (ASKDUE); the batch itself goes through
 the questions session, like a radical question.
 """
 import argparse
@@ -178,32 +221,173 @@ def queue_path(root):
 
 
 def read_items(path):
-    items = []
+    """The items of a queue file as they stand now: what was asked in a session that is gone is open again. Raises OSError when
+    the file is there and cannot be read: that is not an empty queue."""
+    return [reopened(item) for item in stored_items(path)]
+
+
+def stored_items(path):
+    """The items of a queue file as they are written. Raises OSError when it is there and cannot be read."""
     try:
-        with open(path) as fh:
-            for line in fh:
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict) and item.get('id'):
-                    items.append(item)
-    except OSError:
-        pass
+        items, broken = parse_items(path)
+    except FileNotFoundError:
+        return []
+    if broken:
+        tell_damage(path, f'{broken} of its lines cannot be read and are kept as they are')
     return items
 
 
-class Locked:
-    """flock on <file>.lock around a read-modify-write of a queue file."""
+_damaged = None     # while a command runs: {queue file: what is wrong with it}, told once each
 
-    def __init__(self, path):
-        self.path = path
+
+def tell_damage(path, what):
+    """Say on stderr, in a command, that a queue file is not whole. Who uses this file as a library asks `damage`."""
+    if _damaged is not None and path not in _damaged:
+        _damaged[path] = what
+        print(f'ask-queue: {path}: {what}. There may be questions that are not listed', file=sys.stderr)
+
+
+def damage(path):
+    """What is wrong with a queue file, '' when it is whole or there is none."""
+    try:
+        broken = parse_items(path)[1]
+    except FileNotFoundError:
+        return ''
+    except OSError as err:
+        return f'it cannot be read ({err.strerror or err})'
+    return f'{broken} of its lines cannot be read' if broken else ''
+
+
+def readable_items(read, path):
+    """What `read` finds in one file, for the commands that look in several: one that cannot be read is told, and the command
+    ends with an error, but the others are still listed."""
+    try:
+        return read(path)
+    except OSError as err:
+        tell_damage(path, f'it cannot be read ({err.strerror or err})')
+        return []
+
+
+SESSION_ID = re.compile(r'local_|[0-9a-f]{8}-[0-9a-f]{4}-')
+GONE_FOR_S = 60         # a watcher reads the queue every few seconds, and looking a session up opens files
+_gone = {}
+
+
+def session_gone(session, project):
+    """True when that session can answer no more; False when it can; None when it cannot be told."""
+    if not SESSION_ID.match(str(session or '')):
+        return None
+    known = _gone.get((session, project))
+    if known and time.monotonic() - known[0] < GONE_FOR_S:
+        return known[1]
+    try:
+        from supervisor import kinds, projects
+        answer = kinds.gone(session, projects.resolve(project)['key'])
+    except (Exception, SystemExit):     # no library, no project there, or a state that cannot be read: not known
+        answer = None
+    _gone[session, project] = time.monotonic(), answer
+    return answer
+
+
+def reopened(item):
+    """`item`, or a copy that is open again when it was asked in a session that is gone, or its dialog never opened."""
+    if item.get('status') == 'asked' and item.get(NOT_OPENED) is not None \
+            and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h')):
+        return not_asked(item)
+    if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
+        return item
+    item = dict(item, status='open', asked_lost_ts=item.get('asked_ts') or '')
+    item.pop('asked_ts', None)
+    return item
+
+
+# what an item was before `asked`, kept until its dialog opens: the mark counts from then on
+NOT_OPENED = 'asked_not_opened'
+ASKED_FIELDS = ('status', 'asked_ts', 'asked_to', 'asked_n', 'asked_lost_ts')
+
+
+def not_asked(item):
+    """A copy of an item whose dialog did not open, as it was before `asked`."""
+    former = item.get(NOT_OPENED) or {}
+    return {**{k: v for k, v in item.items() if k not in ASKED_FIELDS and k != NOT_OPENED}, 'status': 'open', **former}
+
+
+def dialog_result(ids, opened):
+    """The gate tells what became of a dialog about these items: with `opened` their mark as asked counts; without it he has
+    seen nothing, and they are as they were. Never holds a question up: what it cannot write in a moment is left, and a mark
+    that nobody confirmed ends by itself (see `reopened`)."""
+    for path in all_queue_files():
+        if not any(i['id'] in ids and i.get('status') == 'asked' and i.get(NOT_OPENED) is not None for i in parse_items(path)[0]):
+            continue
+        with Locked(path, 0.5):
+            items = parse_items(path)[0]
+            for n, item in enumerate(items):
+                if item['id'] in ids and item.get('status') == 'asked' and item.get(NOT_OPENED) is not None:
+                    items[n] = {k: v for k, v in item.items() if k != NOT_OPENED} if opened else not_asked(item)
+            write_items(path, items)
+
+
+def unreadable_lines(path):
+    """The lines of a queue file that hold no item, as they are: a rewrite keeps them, for somebody to repair."""
+    kept = []
+    try:
+        with open(path, encoding='utf-8', errors='surrogateescape') as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return kept
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            item = None
+        if line.strip() and not (isinstance(item, dict) and item.get('id')):
+            kept.append(line)
+    return kept
+
+
+def parse_items(path):
+    """(the items of a queue file, how many of its lines cannot be read). Raises OSError."""
+    items, broken = [], 0
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        for line in fh:
+            try:
+                item = json.loads(line)
+            except ValueError:
+                broken += bool(line.strip())
+                continue
+            if isinstance(item, dict) and item.get('id'):
+                items.append(item)
+    return items, broken
+
+
+def lock_seconds():
+    try:
+        return max(0.0, float(os.environ.get('ASK_QUEUE_LOCK_S', '')))
+    except ValueError:
+        return 10.0
+
+
+class Locked:
+    """flock on <file>.lock around a read-modify-write of a queue file. Raises TimeoutError when somebody else keeps it longer
+    than `seconds`: a session never hangs on it."""
+
+    def __init__(self, path, seconds=None):
+        self.path, self.seconds = path, lock_seconds() if seconds is None else seconds
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self.fh = open(self.path + '.lock', 'w')
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
-        return self
+        deadline = time.monotonic() + self.seconds
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    self.fh.close()
+                    raise TimeoutError(f'another command has held {self.path} for {self.seconds:g} s: nothing was written, '
+                                       'repeat it') from None
+                time.sleep(0.05)
 
     def __exit__(self, *exc):
         fcntl.flock(self.fh, fcntl.LOCK_UN)
@@ -211,10 +395,13 @@ class Locked:
 
 
 def write_items(path, items):
+    """Rewrite a queue file, whose lock the caller holds. A line that could not be read stays in it."""
+    kept = unreadable_lines(path)
     tmp = f'{path}.tmp{os.getpid()}'
-    with open(tmp, 'w') as fh:
+    with open(tmp, 'w', encoding='utf-8', errors='surrogateescape') as fh:
         for item in items:
             fh.write(json.dumps(item, ensure_ascii=False) + '\n')
+        fh.writelines(line + '\n' for line in kept)
     os.replace(tmp, path)
 
 
@@ -279,10 +466,20 @@ def blocks_work(blocks):
     return bool(words) and words[0] not in NOTHING_WORDS
 
 
+def is_admitted(item):
+    """True when the reason of the item was proved when it was added: only then may a dialog show it."""
+    return bool(item.get('admitted'))
+
+
+def to_decide_again(items):
+    """The open items that nobody may show him: no reason, or one without its proof."""
+    return [i for i in items if i.get('status') == 'open' and not is_admitted(i)]
+
+
 def due_reason(item, now=None):
-    """'order' or 'blocks' when `item` is blocking-due, else ''. Due: open (never presented), not radical, not a resume
+    """'order' or 'blocks' when `item` is blocking-due, else ''. Due: admitted, open (never presented), not radical, not a resume
     approval (those are presentable at once, outside the partial batch), and with an order, or blocking real work for at least `ask_due_after_h` hours (an unreadable `ts` counts as old)."""
-    if item.get('status') != 'open' or item.get('radical') or item.get('resume'):
+    if item.get('status') != 'open' or item.get('radical') or item.get('resume') or not is_admitted(item):
         return ''
     if str(item.get('order') or '').strip():
         return 'order'
@@ -312,7 +509,7 @@ def parse_ts(stamp):
 
 def partial_batch_state(root, now=None, subproject=None):
     """The partial batch of the project at `root`: {'due': due items, 'allowed': bool, 'last_asked': iso or None,
-    'opens_at': iso or None}. `last_asked` is the newest `asked_ts` of a non-radical, non-resume item of the project (any status:
+    'opens_at': iso or None, 'again': open items without an admitted reason}. `last_asked` is the newest `asked_ts` of a non-radical, non-resume item of the project (any status:
     every batch, partial or final, marks its items asked first); `opens_at` is when the window opens again, set only
     while it is closed. A due item with an order allows the batch at once."""
     return batch_state([i for i in read_items(queue_path(root)) if in_scope(i, subproject)], now)
@@ -329,7 +526,7 @@ def batch_state(items, now=None):
     opens = last[0] + timedelta(hours=due_hours('ask_partial_batch_window_h')) if last else None
     window_open = opens is None or current >= opens
     allowed = bool(due) and (window_open or any(i['due_reason'] == 'order' for i in due))
-    return {'due': due, 'allowed': allowed, 'last_asked': last[1] if last else None,
+    return {'due': due, 'allowed': allowed, 'last_asked': last[1] if last else None, 'again': to_decide_again(items),
             'opens_at': None if window_open else opens.astimezone().isoformat(timespec='seconds')}
 
 
@@ -447,10 +644,118 @@ def origin_ids(item):
     return {v for v in (item.get('session'), item.get('host_session')) if isinstance(v, str) and v}
 
 
+LISTS = {'vote': 'votes', 'option': 'options', 'target': 'targets'}
+JUDGED = ('question', 'default', 'reason', 'tried', 'rule', 'denied', 'words', 'sources', 'cost', 'batch', *LISTS.values())
+
+
+def supervisor_part(name):
+    """A module of lib/supervisor, loaded only by the commands that need it."""
+    import importlib
+    return importlib.import_module('supervisor.' + name)
+
+
+def reason_fields(args):
+    """The fields of an item that `--reason` and its proofs give."""
+    fields = {k: getattr(args, k).strip() for k in ('tried', 'denied', 'words', 'sources', 'batch') if getattr(args, k, None)}
+    for flag, name in LISTS.items():
+        if getattr(args, flag, None):
+            fields[name] = getattr(args, flag)
+    if args.rule or args.says:
+        fields['rule'] = {'file': os.path.abspath(os.path.expanduser(args.rule)) if args.rule else '', 'says': args.says or ''}
+    reason = args.reason or ('cost' if args.resume else None)
+    if reason:
+        fields['reason'] = reason
+    return fields
+
+
+def admit(item, args):
+    """Judge an item that gives a reason and mark it admitted, or not. Returns what it lacks (see interruptions.missing)."""
+    item.pop('admitted', None)
+    interruptions = supervisor_part('interruptions')
+    when = parse_ts(args.as_of) if args.as_of else datetime.now(timezone.utc)
+    dated = when is not None and when <= datetime.now(timezone.utc) + timedelta(minutes=1)
+    item['proved_ts'] = args.as_of or now_iso()
+    if args.resume and not item.get('batch'):       # written by resume-approval, whose batch takes the id of this item and is
+        lacks = []                                  # stored after it: the gate looks at it when the dialog is opened
+    elif item.get('reason'):
+        sessions = [item.get('session'), item.get('host_session'), *origin_from_env(args.session)]
+        lacks = interruptions.missing(item, supervisor_part('evidence').Evidence(sessions, os.path.abspath(args.project)))
+        if not dated or interruptions.proof_to_check(item, time.time()):
+            lacks.append('as-of')
+    else:
+        return ['confirmation'] if interruptions.confirms_what_is_done(item.get('default')) else []
+    if not lacks:
+        item['admitted'] = item['reason']
+        if item.get('rule'):
+            item['rule_proved'] = dict(item['rule'])    # it was read now: the folder it is in may be a worktree that is retired
+    return lacks
+
+
+def tell_lacks(item, lacks, refused):
+    """Why an item is not admitted, on stderr. The exit code."""
+    explain = supervisor_part('interruptions').explain
+    if not is_admitted(item) and not lacks:
+        print(f'ask-queue: {item["id"]} is stored without a reason: no dialog may show it and it is never due. If he is needed, '
+              'add the same question again with --reason and its proof (ask-queue add --help); if not, decide it and record it '
+              'with ask-queue decide', file=sys.stderr)
+        return 0
+    for line in explain(lacks):
+        print(f'ask-queue: {line}', file=sys.stderr)
+    if lacks:
+        print('ask-queue: nothing was stored' if refused else
+              f'ask-queue: {item["id"]} is stored and not admitted. Add the same question again with that field, and its dialog '
+              'opens at once; meanwhile its default applies and the work goes on', file=sys.stderr)
+    return 2 if lacks else 0
+
+
+def resume_targets(item):
+    """The sessions that an item about an expensive resume offers to wake: its own and those of its batch."""
+    targets = set(item.get('targets') or [])
+    if item.get('resume'):
+        targets |= set((supervisor_part('evidence').live_batch(item.get('batch') or item['id']) or {}).get('targets') or [])
+    return targets
+
+
+def open_item_for(batch, targets):
+    """The open item, in any queue, of this batch or that already offers to wake one of these sessions."""
+    for path in all_queue_files():
+        for item in readable_items(stored_items, path):
+            if item.get('resume') and item.get('status') in UNANSWERED and is_admitted(item) \
+                    and (batch and batch in (item['id'], item.get('batch')) or set(targets) & resume_targets(item)):
+                return item
+    return None
+
+
 def cmd_add(args):
+    if (args.batch or args.target) and not (args.reason in (None, 'cost')):
+        print('ask-queue: --batch and --target belong to --reason cost', file=sys.stderr)
+        return 2
+    if args.reason == 'cost' or args.target:
+        with Locked(os.path.join(queue_dir(), 'resume-targets')):   # two sessions may ask for the same one at once
+            held = open_item_for(args.batch, args.target or [])
+            if held:
+                print(f'ask-queue: {held["id"]} already asks about it: nothing was stored', file=sys.stderr)
+                print(held['id'])
+                return 0
+            return store_item(args)
+    return store_item(args)
+
+
+def refuse_nothing(args, item_id=None):
+    """True, and says so, when `--blocks` names nothing and some work says that it waits for this question: it would never be
+    due, and nobody would see what it holds."""
+    waiting = [] if blocks_work(args.blocks) else supervisor_part('evidence').waiters(args.project, [item_id, args.key],
+                                                                                     args.question)
+    if waiting:
+        print(f'ask-queue: nothing was stored: --blocks says «{args.blocks}», and this waits for it: {"; ".join(waiting[:4])}. '
+              'Name that work in --blocks', file=sys.stderr)
+    return bool(waiting)
+
+
+def store_item(args):
     root = project_root(args.project)
     path = queue_path(root)
-    fields = {'question': args.question, 'default': args.default, 'why': args.why, 'blocks': args.blocks}
+    fields = {'question': args.question, 'default': args.default, 'why': args.why, 'blocks': args.blocks, **reason_fields(args)}
     if args.cost:
         fields['cost'] = args.cost
     if args.order is not None:
@@ -461,7 +766,7 @@ def cmd_add(args):
     session, host = origin_from_env(args.session)
     scope = entry_subproject(args.project, host or session)
     with Locked(path):
-        items = read_items(path)
+        items = stored_items(path)
         text = norm_text(args.question)
         for existing in items:
             if existing.get('status') not in UNANSWERED or item_subproject(existing) != scope.get('subproject'):
@@ -471,31 +776,44 @@ def cmd_add(args):
             else:
                 same = norm_text(existing.get('question')) == text
             if same:
+                if refuse_nothing(args, existing['id']):
+                    return 2
                 changes = {k: v for k, v in fields.items() if existing.get(k) != v}
                 if not origin_ids(existing):  # an item queued before origins were recorded takes this session's
                     session, host = origin_from_env(args.session)
                     changes.update({k: v for k, v in (('session', session), ('host_session', host)) if v})
-                if args.radical and not existing.get('radical'):
+                if (args.radical or args.reason == 'radical') and not existing.get('radical'):
                     changes['radical'] = True  # only ever upgraded, never downgraded by a later plain add
-                if getattr(args, 'resume', False) and not existing.get('resume'):
+                if (args.resume or args.reason == 'cost') and not existing.get('resume'):
                     changes['resume'] = True
-                if changes:
-                    existing.update(changes)
+                changed, lacks, refused = dict(reopened(existing), **changes), [], []
+                if args.reason or any(k in changes for k in JUDGED) or not is_admitted(existing):
+                    lacks = admit(changed, args)
+                    refused = supervisor_part('interruptions').refusals(lacks)
+                if changed != existing and not refused:
+                    items[items.index(existing)] = changed
                     write_items(path, items)
-                print(existing['id'])
-                return 0
+                if not lacks:
+                    print(existing['id'])
+                return tell_lacks(changed, lacks, refused)
+        if refuse_nothing(args):
+            return 2
         item = {'id': f'q{time.strftime("%Y%m%d%H%M%S")}-{uuid.uuid4().hex[:6]}', 'ts': now_iso(), 'project': root,
                 'session': session, 'host_session': host, **fields, 'status': 'open', 'answer': None, **scope}
         if args.key:
             item['key'] = args.key
-        if args.radical:
+        if args.radical or args.reason == 'radical':
             item['radical'] = True
-        if getattr(args, 'resume', False):
+        if args.resume or args.reason == 'cost':
             item['resume'] = True
-        with open(path, 'a') as fh:
-            fh.write(json.dumps(item, ensure_ascii=False) + '\n')
-    print(item['id'])
-    return 0
+        lacks = admit(item, args)
+        refused = supervisor_part('interruptions').refusals(lacks)
+        if not refused:
+            with open(path, 'a') as fh:
+                fh.write(json.dumps(item, ensure_ascii=False) + '\n')
+    if not lacks:
+        print(item['id'])
+    return tell_lacks(item, lacks, refused)
 
 
 def all_queue_files():
@@ -518,7 +836,7 @@ def cmd_list(args):
     paths = [queue_path(project_root(args.project))] if args.project else all_queue_files()
     if args.due:
         return list_due(paths, args.json, args.subproject)
-    items = [i for p in paths for i in read_items(p) if in_scope(i, args.subproject)]
+    items = [i for p in paths for i in readable_items(read_items, p) if in_scope(i, args.subproject)]
     if args.radical:
         items = [i for i in items if i.get('radical')]
     if getattr(args, 'resume', False):
@@ -534,10 +852,13 @@ def cmd_list(args):
     if not items:
         print('(no items)')
     for i in items:
-        asked = f' (to {i["asked_to"]})' if i.get('status') == 'asked' and i.get('asked_to') else ''
+        asked = f' (to {i["asked_to"]})' if i.get('status') == 'asked' and i.get('asked_to') else \
+            f' (again: it was asked in {i["asked_to"]}, which is gone)' if i.get('status') == 'open' and i.get('asked_lost_ts') else ''
         mark = '[RADICAL] ' if i.get('radical') else '[RESUME] ' if i.get('resume') else ''
         print(f'{i["id"]}  {i.get("status")}{asked}  {os.path.basename(i.get("project", ""))}  {mark}{i.get("question")}')
         print(f'    default: {i.get("default")}  |  why: {i.get("why")}  |  blocks: {i.get("blocks")}')
+        if i.get('status') in UNANSWERED:
+            print(f'    reason: {i.get("reason") or "none"}{"" if is_admitted(i) else " (not admitted: no dialog may show it)"}')
         if i.get('cost'):
             print(f'    cost: {i["cost"]}')
         if i.get('answer'):
@@ -550,9 +871,9 @@ def list_due(paths, as_json, subproject=None):
     whether its partial batch may be sent now. With a `subproject` only that scope's items count, window included."""
     states = []
     for path in paths:
-        items = [i for i in read_items(path) if in_scope(i, subproject)]
+        items = [i for i in readable_items(read_items, path) if in_scope(i, subproject)]
         state = batch_state(items)
-        if state['due']:
+        if state['due'] or state['again']:
             root = next((i.get('project') for i in items if i.get('project')), None) or path
             states.append((root, state))
     due = sorted((i for _, state in states for i in state['due']), key=lambda i: i.get('ts', ''))
@@ -568,8 +889,15 @@ def list_due(paths, as_json, subproject=None):
         print(f'    default: {i.get("default")}  |  why: {i.get("why")}  |  blocks: {i.get("blocks")}')
         if i.get('order'):
             print(f'    order: {i["order"]}')
+        if proof_to_check(i):
+            print(f'    its proof is old: check it, then ask-queue recheck {i["id"]} --tried … (without it no dialog opens)')
     for root, state in states:
         name = os.path.basename(root.rstrip('/'))
+        if state['again']:
+            print(f'to decide again or complete {name}: {len(state["again"])} without an admitted reason, never due: '
+                  + ' '.join(i['id'] for i in state['again']))
+        if not state['due']:
+            continue
         if state['allowed']:
             print(f'partial batch {name}: due now ({len(state["due"])})')
         else:
@@ -584,12 +912,13 @@ def modify_item(item_id, change):
     or None when no file holds the id.
     """
     for path in all_queue_files():
-        if not any(i.get('id') == item_id for i in read_items(path)):
+        if not any(i.get('id') == item_id for i in readable_items(stored_items, path)):
             continue
         with Locked(path):
-            items = read_items(path)
-            for item in items:
+            items = stored_items(path)
+            for n, item in enumerate(items):
                 if item.get('id') == item_id:
+                    items[n] = item = reopened(item)
                     if change(item):
                         write_items(path, items)
                     return dict(item)
@@ -599,10 +928,39 @@ def modify_item(item_id, change):
 def find_items(ids):
     found = {}
     for path in all_queue_files():
-        for item in read_items(path):
+        for item in readable_items(stored_items, path):
             if item['id'] in ids:
-                found[item['id']] = item
+                found[item['id']] = reopened(item)
     return found
+
+
+def items_for_gate(ids):
+    """{id: item} for the control of questions. An item about an expensive resume carries in `stale` what no longer holds: its
+    batch is closed, or a session sleeps by his order, is of a paused project or already has his yes. Raises when the store
+    cannot be read, or an id is not found and some line of it is broken: not knowing is not «it is not there»."""
+    found, broken = {}, 0
+    try:
+        os.listdir(queue_dir())
+    except FileNotFoundError:
+        return {}
+    for path in all_queue_files():
+        items, lines = parse_items(path)
+        broken += lines
+        found.update((i['id'], reopened(i)) for i in items if i['id'] in ids)
+    if broken and set(ids) - set(found):
+        raise ValueError(f'{broken} unreadable lines in the store of ask-queue')
+    for item in found.values():
+        if item.get('resume') and item.get('status') in UNANSWERED:
+            read = supervisor_part('evidence').Evidence([], item.get('project'))
+            item['stale'] = supervisor_part('interruptions').missing(
+                {**item, 'reason': 'cost', 'batch': item.get('batch') or item['id']}, read)
+    return found
+
+
+def admitted_open():
+    """The items of every project that wait for his answer with an admitted reason."""
+    return [item for path in all_queue_files() for item in parse_items(path)[0]
+            if item.get('status') in UNANSWERED and item.get('admitted')]
 
 
 def other_scope(item, subproject):
@@ -610,13 +968,54 @@ def other_scope(item, subproject):
     return not in_scope(item, subproject)
 
 
+def proof_to_check(item):
+    """True when an admitted item has a proof too old to show its question: a dialog of it would be denied."""
+    return is_admitted(item) and bool(supervisor_part('interruptions').proof_to_check(item, time.time()))
+
+
+def cmd_recheck(args):
+    lacks, told = [], ''
+
+    def change(item):
+        nonlocal lacks, told
+        if item.get('status') not in UNANSWERED:
+            told = f'is {item.get("status")}'
+        elif not item.get('reason'):
+            told = 'has no reason to check: add the same question again with --reason and its proof'
+        elif norm_text(args.tried) == norm_text(item.get('tried')):
+            told = 'already says that: check it now, and say in --tried what you looked at and what you found'
+        if told:
+            return False
+        item['tried'] = args.tried.strip()
+        lacks = admit(item, argparse.Namespace(resume=bool(item.get('resume')), session=args.session, as_of=args.as_of,
+                                               project=item.get('project') or os.getcwd()))
+        return True
+
+    item = modify_item(args.id, change)
+    if item is None or told:
+        print(f'ask-queue: {args.id} {told}' if told else f'ask-queue: no item {args.id}', file=sys.stderr)
+        return 2
+    if lacks:
+        for line in supervisor_part('interruptions').explain(lacks):
+            print(f'ask-queue: {line}', file=sys.stderr)
+        print(f'ask-queue: {args.id} is not admitted any more: no dialog may show it. Its default applies and the work goes on',
+              file=sys.stderr)
+        return 2
+    print(f'{args.id} checked')
+    return 0
+
+
 def cmd_asked(args):
-    code = 0
+    code, here = 0, origin_from_env()
     for item_id in args.ids:
         def change(item):
-            if other_scope(item, args.subproject) or item.get('status') not in UNANSWERED:
+            if other_scope(item, args.subproject) or item.get('status') not in UNANSWERED or not is_admitted(item) \
+                    or proof_to_check(item):
                 return False
-            item.update(status='asked', asked_ts=now_iso(), asked_to=args.to or item.get('asked_to') or '',
+            if item.get(NOT_OPENED) is None:        # it counts once the dialog opens (see dialog_result)
+                item[NOT_OPENED] = {k: item[k] for k in ASKED_FIELDS if k in item}
+            former = '' if item.pop('asked_lost_ts', None) is not None else item.get('asked_to')
+            item.update(status='asked', asked_ts=now_iso(), asked_to=args.to or former or here[1] or here[0],
                         asked_n=int(item.get('asked_n') or 0) + 1)
             return True
 
@@ -627,6 +1026,14 @@ def cmd_asked(args):
         elif other_scope(item, args.subproject):
             print(f'ask-queue: {item_id} belongs to another subproject than {args.subproject}: left unchanged',
                   file=sys.stderr)
+            code = 2
+        elif item['status'] in UNANSWERED and not is_admitted(item):
+            print(f'ask-queue: {item_id} has no admitted reason: no dialog may show it. Decide it and close it, or add the same '
+                  'question again with --reason and its proof; left unchanged', file=sys.stderr)
+            code = 2
+        elif item['status'] in UNANSWERED and proof_to_check(item):
+            print(f'ask-queue: the proof of {item_id} is too old to ask about it: check it and run ask-queue recheck {item_id} '
+                  '--tried "what you looked at"; left unchanged', file=sys.stderr)
             code = 2
         elif item['status'] == 'asked':
             print(f'{item_id} asked')
@@ -659,6 +1066,7 @@ def finish(item_id, status, subproject=None, **changes):
     def change(item):
         if other_scope(item, subproject) or item.get('status') not in UNANSWERED:
             return False
+        item.pop(NOT_OPENED, None)
         item.update(status=status, **changes)
         moved.append(item_id)
         return True
@@ -677,6 +1085,23 @@ def finish(item_id, status, subproject=None, **changes):
     return 0
 
 
+def hand_over(root, scope):
+    """The unanswered items of a scope become those of `main`, and are returned: its supervisor ended
+    (`supervisor-lock release --handover`). Those of `main` (no scope) are returned as they are."""
+    path, moved = queue_path(project_root(root)), []
+    if not os.path.exists(path):
+        return moved
+    with Locked(path):
+        items = parse_items(path)[0]        # a queue that cannot be read raises: «no questions» would lose them
+        for item in items:
+            if item.get('status') in UNANSWERED and item_subproject(item) == scope:
+                item['subproject'] = None
+                moved.append(item)
+        if moved and scope:
+            write_items(path, items)
+    return moved
+
+
 def cmd_answer(args):
     by = os.environ.get('CLAUDE_CODE_HOST_SESSION_ID') or os.environ.get('CLAUDE_CODE_SESSION_ID') or ''
     return finish(args.id, 'answered', args.subproject, answer=args.text, answered_ts=now_iso(), answered_by=by)
@@ -687,6 +1112,86 @@ def cmd_close(args):
     if args.note:
         changes['note'] = args.note
     return finish(args.id, 'closed', args.subproject, **changes)
+
+
+def decisions_path(root):
+    """The register of decisions of a project, beside its queue and out of the way of `all_queue_files`."""
+    return os.path.join(queue_dir(), 'decisions', os.path.basename(queue_path(root)))
+
+
+def cmd_decide(args):
+    fields = {k: (getattr(args, k) or '').strip() for k in ('decision', 'reason', 'undo', 'undo_cost', 'where', 'by', 'replaces')}
+    wrong = supervisor_part('decisions_page').problem(fields)
+    path = decisions_path(project_root(args.project))
+    session, host = origin_from_env(args.session)
+    with Locked(path):
+        rows = stored_items(path)
+        if fields['replaces'] and fields['replaces'] not in {r['id'] for r in rows}:
+            wrong = wrong or f'--replaces {fields["replaces"]}: no such decision in this project'
+        if wrong:
+            print(f'ask-queue: {wrong}: nothing was recorded', file=sys.stderr)
+            return 2
+        row = {'id': f'd{time.strftime("%Y%m%d%H%M%S")}-{uuid.uuid4().hex[:6]}', 'ts': now_iso(), 'session': session,
+               'host_session': host, **{k: v for k, v in fields.items() if v}, **entry_subproject(args.project, host or session)}
+        with open(path, 'a') as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + '\n')
+    print(row['id'])
+    return 0
+
+
+def cmd_page(args):
+    unknown = unknown_scope_message(args.project, args.subproject)
+    if unknown:
+        print(f'ask-queue: {unknown}', file=sys.stderr)
+        return 2
+    part, root = supervisor_part('decisions_page'), project_root(args.project)
+    path = decisions_path(root)
+    name = os.path.basename(path)[:-len('.jsonl')] + (f'--{args.subproject}' if args.subproject else '')
+    page = os.path.join(queue_dir(), 'pages', name + '.html')
+    last = page[:-len('.html')] + '.json'       # what the last page had, for --shown
+    if args.shown:
+        return page_shown(path, last)
+    rows = [d for d in stored_items(path) if in_scope(d, args.subproject)]
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    new = part.numbered(part.unseen(rows))
+    questions = part.waiting([i for i in read_items(queue_path(root)) if in_scope(i, args.subproject)], due_reason)
+    if not new and all(i.get('paged_ts') for i in questions):
+        print('nothing new to show')
+        return 0
+    page = os.path.abspath(os.path.expanduser(args.out)) if args.out else page
+    made = datetime.now()
+    for target, content in ((page, part.render(os.path.basename(root), new, questions, made.strftime('%d-%m-%Y a las %H:%M'))),
+                            (last, json.dumps({'decisions': {d['id']: d['n'] for d in new}, 'items': [i['id'] for i in questions]}))):
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        tmp = f'{target}.tmp{os.getpid()}'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            fh.write(content)
+        os.replace(tmp, target)
+    print(page)
+    print(f'ask-queue: {len(new)} decisions and {len(questions)} questions. Once it is in front of him: ask-queue page --project '
+          f'{args.project} {f"--subproject {args.subproject} " if args.subproject else ""}--shown', file=sys.stderr)
+    return 0
+
+
+def page_shown(path, last):
+    """Mark what the last page had as seen: a decision of after it is still new."""
+    try:
+        with open(last) as fh:
+            page = json.load(fh)
+    except (OSError, ValueError):
+        print('ask-queue: there is no page to mark as shown: make it first', file=sys.stderr)
+        return 2
+    with Locked(path):
+        rows = [dict(d, shown_ts=now_iso(), n=page['decisions'][d['id']]) if d['id'] in page['decisions'] and not d.get('shown_ts')
+                else d for d in stored_items(path)]
+        if rows:
+            write_items(path, rows)
+    for item_id in page['items']:
+        modify_item(item_id, lambda item: not item.update(paged_ts=now_iso()))
+    print(f'shown: {len(page["decisions"])} decisions and {len(page["items"])} questions')
+    return 0
 
 
 def build_parser():
@@ -706,7 +1211,26 @@ def build_parser():
     p.add_argument('--cost', help='quantified cost of choosing wrong, e.g. "2 specs, ~6 h de trabajo"')
     p.add_argument('--order', help="the developer's words, quoted, when the item blocks something he ordered: "
                    'blocking-due at once (partial batch)')
+    p.add_argument('--reason', choices=('authorization', 'datum', 'asked', 'radical', 'undetermined', 'cost'),
+                   help='why only he can answer; with its proof it admits the item, and only an admitted one may be shown')
+    p.add_argument('--tried', help='what this session and its subagents tried or read; for a datum, where it was looked for')
+    p.add_argument('--rule', metavar='FILE', help='authorization: the file of the rule that reserves it to him')
+    p.add_argument('--says', metavar='SENTENCE', help='authorization: the sentence of that file, quoted')
+    p.add_argument('--denied', metavar='WORDS', help='authorization: words of the control that denied it in this session')
+    p.add_argument('--words', help='asked: his words, from a message of this session, asking to be asked or to choose')
+    p.add_argument('--vote', action='append', help='radical, undetermined: what one member of the panel voted; repeat it')
+    p.add_argument('--sources', help='undetermined: the written sources that do not settle it')
+    p.add_argument('--option', action='append', help='an option of the question; repeat it')
+    p.add_argument('--batch', metavar='ID', help='cost: the open batch of resume-approval')
+    p.add_argument('--target', action='append', metavar='SESSION', help='cost: a session to wake; repeat it')
+    p.add_argument('--as-of', metavar='WHEN', help='when the proof was found, ISO 8601 (default: now)')
     p.set_defaults(func=cmd_add)
+    p = sub.add_parser('recheck', help='the proof of an item was checked again and still holds')
+    p.add_argument('id')
+    p.add_argument('--tried', required=True, help='what was looked at now')
+    p.add_argument('--as-of', metavar='WHEN', help='when, ISO 8601 (default: now)')
+    p.add_argument('--session', help='the session whose conversation proves it; default: the one that stored it, and this one')
+    p.set_defaults(func=cmd_recheck)
     p = sub.add_parser('list')
     p.add_argument('--project')
     p.add_argument('--open', action='store_true', help='unanswered items: open and asked')
@@ -738,12 +1262,39 @@ def build_parser():
     p.add_argument('--note')
     p.add_argument('--subproject', metavar='ID', help='refuse an item that belongs to another subproject')
     p.set_defaults(func=cmd_close)
+    p = sub.add_parser('decide', help='record what was decided on his behalf: it is told on a page, never confirmed')
+    p.add_argument('--project', required=True)
+    p.add_argument('--decision', required=True, help='what was decided and applied, in plain words')
+    p.add_argument('--reason', required=True, help='why, with its source')
+    p.add_argument('--undo', required=True, help='how it is undone')
+    p.add_argument('--undo-cost', required=True, choices=('none', 'low', 'high'), help='what undoing it costs')
+    p.add_argument('--where', help='where it can be seen: a link, a screen')
+    p.add_argument('--by', help='who decided, when it was not this session: the carrier of a mission, a panel')
+    p.add_argument('--replaces', metavar='ID', help='the decision that this one changes')
+    p.add_argument('--session', help='origin session; default: this one, from the env')
+    p.set_defaults(func=cmd_decide)
+    p = sub.add_parser('page', help='the page of decisions he has not seen, and of the questions that are not due')
+    p.add_argument('--project', required=True)
+    p.add_argument('--out', metavar='FILE', help='where to write it (default: beside the queue)')
+    p.add_argument('--shown', action='store_true', help='the last page was put in front of him')
+    p.add_argument('--json', action='store_true', help='the whole register')
+    p.add_argument('--subproject', metavar='ID', help='only what belongs to this declared subproject (or main)')
+    p.set_defaults(func=cmd_page)
     return parser
 
 
 def main(argv=None):
+    """Exit code: that of the command; 3 when a queue file cannot be read, or its lock is held: what was printed may not be
+    everything, or nothing was written. Lines that cannot be read are told on stderr and kept: the rest is valid."""
+    global _damaged
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    _damaged = {}
+    try:
+        code = args.func(args)
+    except OSError as err:
+        print(f'ask-queue: {err}', file=sys.stderr)
+        return 3
+    return code or (3 if any('it cannot be read' in what for what in _damaged.values()) else 0)
 
 
 if __name__ == '__main__':

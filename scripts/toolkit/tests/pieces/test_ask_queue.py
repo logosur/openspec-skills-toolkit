@@ -72,6 +72,17 @@ class Base(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
+    def admit(self):
+        """Give a reason to every item of the store: only an admitted one may be marked as asked (I2)."""
+        for name in os.listdir(self.state):
+            if name.endswith('.jsonl'):
+                path = os.path.join(self.state, name)
+                with open(path) as fh:
+                    rows = [json.loads(line) for line in fh if line.strip()]
+                now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+                with open(path, 'w') as fh:
+                    fh.writelines(json.dumps({'admitted': 'datum', 'proved_ts': now, **row}) + '\n' for row in rows)
+
     def listing(self, *args):
         return json.loads(self.run_cli('list', '--json', *args).stdout)
 
@@ -137,6 +148,7 @@ class AskQueueTest(Base):
         self.assertEqual(len(self.listing('--open')), 4)
         self.assertEqual(self.run_cli('answer', first, '--text', 'sí').returncode, 0)
         self.assertEqual(self.run_cli('close', second, '--note', 'no hace falta').returncode, 0)
+        self.admit()
         self.assertEqual(self.run_cli('asked', third, '--to', 'x').returncode, 0)
         by_id = {i['id']: i for i in self.listing()}
         self.assertEqual((by_id[first]['status'], by_id[first]['answer']), ('answered', 'sí'))
@@ -240,6 +252,7 @@ class AskQueueTest(Base):
         self.assertEqual({i['id'] for i in self.listing('--project', repo, '--radical')}, {rid, rid2})
         self.run_cli('answer', rid2, '--text', 'ok')
         self.assertEqual([i['id'] for i in self.listing('--project', repo, '--radical', '--open')], [rid])
+        self.admit()
         self.run_cli('asked', rid, '--to', 'x')
         self.assertEqual(self.listing('--project', repo, '--radical', '--unasked'), [])
         self.assertEqual([i['id'] for i in self.listing('--project', repo, '--radical', '--open')], [rid])
@@ -263,6 +276,7 @@ class AskQueueTest(Base):
         proj = self.mkdir('p')
         a, b, done = self.add(proj, 'uno'), self.add(proj, 'dos'), self.add(proj, 'tres')
         self.run_cli('answer', done, '--text', 'ok')
+        self.admit()
         r = self.run_cli('asked', a, b, done, '--to', 'local_mb')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f'{done} already answered', r.stdout)
@@ -277,6 +291,7 @@ class AskQueueTest(Base):
     def test_pending_reports_status_and_answer(self):
         proj = self.mkdir('p')
         o, a, ans, cl = (self.add(proj, t) for t in ('o', 'a', 'ans', 'cl'))
+        self.admit()
         self.run_cli('asked', a)
         self.run_cli('answer', ans, '--text', 'sí,\ngrábalas')
         self.run_cli('close', cl)
@@ -291,6 +306,7 @@ class AskQueueTest(Base):
     def test_list_open_includes_asked_and_unasked_applies_the_reask_threshold(self):
         proj = self.mkdir('p')
         fresh, asked_now, asked_old, done = (self.add(proj, t) for t in ('fresh', 'asked now', 'asked old', 'done'))
+        self.admit()
         self.run_cli('asked', asked_now, asked_old)
         self.run_cli('answer', done, '--text', 'ok')
         (name,) = [n for n in os.listdir(self.state) if n.endswith('.jsonl')]
@@ -332,6 +348,7 @@ class AskQueueTest(Base):
         with open(os.path.join(self.state, name), 'a') as fh:
             fh.write(json.dumps(old) + '\n')
         self.assertEqual(self.add(proj, 'pregunta antigua'), 'q-old')
+        self.admit()
         self.assertEqual(self.run_cli('asked', 'q-old').returncode, 0)
         self.assertEqual(self.run_cli('pending', 'q-old', qid).stdout.split(), ['q-old', 'asked', qid, 'open'])
 
@@ -383,7 +400,7 @@ class ResumeItemTest(Base):
         name = os.path.basename(proj)
         rid = self.add_resume(proj)
         self.run_cli('asked', rid)
-        old = self.add(proj, 'vieja', blocks='la tarea')
+        old = self.add(proj, 'vieja', blocks='la tarea', reason='datum', tried='mirado en las notas y el sitio')
         edit_ts = json.loads(self.run_cli('list', '--json', '--project', proj).stdout)
         path = os.path.join(self.state, [n for n in os.listdir(self.state) if n.endswith('.jsonl')][0])
         with open(path) as fh:
@@ -397,7 +414,16 @@ class ResumeItemTest(Base):
         self.assertIn(f'partial batch {name}: due now (1)', self.run_cli('list', '--due', '--project', proj).stdout)
 
 
-class AskQueuePromptHookTest(Base):
+class AdmittedBase(Base):
+    """Only an admitted item is injected, and only an admitted one can be due (I6, `developer-question-batches`)."""
+
+    DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y el sitio')
+
+    def add(self, project, question='¿Pago el plan?', **extra):
+        return super().add(project, question, **{'reason': 'datum', 'tried': self.DATUM[3], **extra})
+
+
+class AskQueuePromptHookTest(AdmittedBase):
     def setUp(self):
         super().setUp()
         self.lock_home = os.path.join(self.tmp, 'lock-home')
@@ -455,6 +481,23 @@ class AskQueuePromptHookTest(Base):
         r = self.hook(self.mkdir('p'))
         self.assertEqual((r.returncode, r.stdout), (0, ''))
         self.assertEqual([l[2] for l in self.log_lines()], ['none'])
+
+    def test_an_item_without_a_reason_is_not_asked_and_its_session_is_told_once(self):
+        repo = self.make_repo('repo')
+        old, good = Base.add(self, repo, 'de antes'), self.add(repo)
+        context = lambda **who: json.loads(self.hook(repo, self.human(repo, **who)).stdout or '{}').get(
+            'hookSpecificOutput', {}).get('additionalContext', '')
+        self.assertEqual(context(session='cli-other'), '')
+        told = context()
+        self.assertIn(good, told)
+        self.assertNotIn('de antes', told)
+        self.assertIn(f'sin un motivo admitido: {old}.', told)
+        self.assertEqual(context(), '')
+        os.utime(os.path.join(self.state, 'prompt-hook-seen', 'cli-human-again.json'), (0, 0))
+        new = self.add(repo, 'otra')
+        told = context()
+        self.assertIn(new, told)
+        self.assertNotIn(old, told)
 
     def test_open_items_are_listed(self):
         repo = self.make_repo('repo')
@@ -739,7 +782,7 @@ class AskQueuePromptHookTest(Base):
         repo = self.make_repo('repo')
         env = dict(self.env)
         env.pop('CLAUDE_CODE_SESSION_ID')
-        r = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, '--question', 'huérfana', '--default', 'd',
+        r = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, *self.DATUM, '--question', 'huérfana', '--default', 'd',
                             '--why', 'w', '--blocks', 'b'], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.hook(repo).stdout, '')
@@ -755,7 +798,7 @@ class AskQueuePromptHookTest(Base):
         qid2 = self.add(repo, 'otra', session='cli-old')
         self.app_record('local_worker', 'cli-new', repo, 'trabajo')
         self.assertEqual(self.hook(repo, self.human(repo, session='cli-new')).stdout, '')  # cli-old item: not its own
-        env_item = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, '--question', 'por env',
+        env_item = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, *self.DATUM, '--question', 'por env',
                                    '--default', 'd', '--why', 'w', '--blocks', 'b'], capture_output=True, text=True,
                                   env=dict(self.env, CLAUDE_CODE_SESSION_ID='cli-old2',
                                            CLAUDE_CODE_HOST_SESSION_ID='local_worker')).stdout.strip()
@@ -929,7 +972,7 @@ def hours_ago(hours):
     return (datetime.now(timezone.utc).astimezone() - timedelta(hours=hours)).isoformat(timespec='seconds')
 
 
-class BlockingDueTest(Base):
+class BlockingDueTest(AdmittedBase):
     """`list --due` and the partial batch window: open, not radical, with an order or blocking real work for
     ask_due_after_h hours; one batch per project per ask_partial_batch_window_h unless a due item carries an order."""
 
@@ -997,6 +1040,7 @@ class BlockingDueTest(Base):
         asked, answered, closed = (self.add(proj, t, order='ya') for t in ('a', 'b', 'c'))
         radical = self.run_cli('add', '--project', proj, '--question', 'r', '--default', 'd', '--why', 'w',
                                '--blocks', 'todo', '--radical', '--order', 'ya').stdout.strip()
+        self.admit()
         self.run_cli('asked', asked)
         self.run_cli('answer', answered, '--text', 'sí')
         self.run_cli('close', closed)
@@ -1004,7 +1048,7 @@ class BlockingDueTest(Base):
             self.edit(qid, ts=hours_ago(100))
         self.assertEqual(self.due('--project', proj), {})
 
-    def test_items_without_the_new_field_follow_the_age_rule_and_keep_working(self):
+    def test_items_stored_before_reasons_existed_are_not_due_and_keep_working(self):
         proj = self.mkdir('p')
         self.add(proj, 'nueva')
         old = {'id': 'q-old', 'ts': '2000-01-01T10:00:00+01:00', 'project': os.path.realpath(proj), 'session': '',
@@ -1012,7 +1056,8 @@ class BlockingDueTest(Base):
                'answer': None}
         with open(self.queue_file(), 'a') as fh:
             fh.write(json.dumps(old) + '\n')
-        self.assertEqual(set(self.due('--project', proj)), {'q-old'})
+        self.assertEqual(self.due('--project', proj), {})       # without a reason it is decided again (I6)
+        self.assertIn('never due: q-old', self.due_text('--project', proj))
         self.assertEqual(self.run_cli('pending', 'q-old').stdout.split(), ['q-old', 'open'])
 
     def test_a_blank_order_is_refused_and_writes_nothing(self):
@@ -1039,6 +1084,7 @@ class BlockingDueTest(Base):
         first, second, presented = (self.add(proj, t, blocks='la tarea') for t in ('uno', 'dos', 'tres'))
         for qid in (first, second, presented):
             self.edit(qid, ts=hours_ago(30))
+        self.admit()
         self.run_cli('asked', presented)
         self.edit(presented, asked_ts=hours_ago(13))
         out = self.due_text('--project', proj)
@@ -1054,6 +1100,7 @@ class BlockingDueTest(Base):
         proj = self.mkdir('p')
         name = os.path.basename(proj)
         presented = self.add(proj, 'presentada')
+        self.admit()
         self.run_cli('asked', presented)
         old = self.add(proj, 'vieja', blocks='la tarea')
         self.edit(old, ts=hours_ago(30))
@@ -1066,6 +1113,7 @@ class BlockingDueTest(Base):
         name = os.path.basename(proj)
         radical = self.run_cli('add', '--project', proj, '--question', 'r', '--default', 'd', '--why', 'w',
                                '--blocks', 'todo', '--radical').stdout.strip()
+        self.admit()
         self.run_cli('asked', radical)
         old = self.add(proj, 'vieja', blocks='la tarea')
         self.edit(old, ts=hours_ago(30))
@@ -1084,6 +1132,7 @@ class BlockingDueTest(Base):
                 self.assertEqual(self.due('--project', proj), {})
         self.config(ask_due_after_h=0, ask_partial_batch_window_h=0)
         presented = self.add(proj, 'presentada')
+        self.admit()
         self.run_cli('asked', presented)
         self.assertIn('due now', self.due_text('--project', proj))
 
@@ -1228,8 +1277,9 @@ class SubprojectQueueTest(SubprojectBase):
         return sorted(i['question'] for i in json.loads(r.stdout))
 
     def test_due_and_asked_paths_cannot_cross_scopes(self):
-        marketing = self.add(self.marketing, 'marketing order', order='hazlo')
-        web = self.add(self.web, 'web order', order='hazlo ya')
+        datum = {'reason': 'datum', 'tried': 'mirado en las notas y el sitio'}      # only an admitted item can be due (I6)
+        marketing = self.add(self.marketing, 'marketing order', order='hazlo', **datum)
+        web = self.add(self.web, 'web order', order='hazlo ya', **datum)
         self.assertEqual(self.due_ids('--subproject', 'app-web'), ['web order'])
         self.assertEqual(self.due_ids('--subproject', 'marketing'), ['marketing order'])
         self.assertEqual(self.due_ids(), ['marketing order', 'web order'])
@@ -1245,6 +1295,7 @@ class SubprojectQueueTest(SubprojectBase):
             r = self.run_cli(*command, '--subproject', 'app-web')
             self.assertEqual(r.returncode, 2, command)
         self.assertEqual(self.run_cli('pending', marketing).stdout.strip(), f'{marketing}\topen')
+        self.admit()
         ok = self.run_cli('asked', marketing, '--subproject', 'marketing', '--to', 'local_box')
         self.assertEqual((ok.returncode, ok.stdout.strip()), (0, f'{marketing} asked'))
         self.assertIn(web, [i['id'] for i in self.listing('--project', self.repo, '--subproject', 'app-web')])
@@ -1260,7 +1311,7 @@ class SubprojectQueueTest(SubprojectBase):
         os.remove(path)
         os.mkdir(path)   # a queue that cannot be opened at all
         r = self.run_cli('list', '--project', self.repo, '--subproject', 'app-web', '--json')
-        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (3, []))
         os.rmdir(path)
         with open(path, 'w') as fh:
             fh.write(lines)
@@ -1274,7 +1325,7 @@ class SubprojectQueueTest(SubprojectBase):
         self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'main'), {'plain question': 'MISSING'})
 
 
-class SubprojectPromptTest(SubprojectBase):
+class SubprojectPromptTest(AdmittedBase, SubprojectBase):
     """The prompt hook shows a session only the items of its own scope; a questions session is named for its scope."""
     app_record = AskQueuePromptHookTest.app_record
     human = AskQueuePromptHookTest.human

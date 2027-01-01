@@ -22,12 +22,12 @@ Works for **`/gaps-spec`**, **`gaps-spec`**, and **natural-language** messages (
 |-----------|------|--------|
 | Message contains a **slug** (`my-change`, `PROJ-1234`) or **path** (`openspec/changes/...`, ends in `.md`) as the change target | **A** | Derive `<slug>` from token or path |
 | Slash command alone **or** NL message with review intent but **no** slug/path — objective text in same or following line(s) | **B** | Extract **review objective** verbatim (full user intent minus command keywords) |
-| Neither slug nor objective text | — | Ask once: *"Indica change-id o escribe el objetivo de la revisión en la línea siguiente"* — stop |
+| Neither slug nor objective text | **A** | Use the change this conversation works on or, with none, the unfinished one worked on most recently (`openspec list --json`); say which and go on. With none at all, stop and say so |
 | Objective clearly present (NL or next line after `/gaps-spec`) | **B** | Do **not** ask — proceed |
 
 ### Mode A — existing change folder
 
-Verify folder exists: `openspec/changes/<slug>/`. If not, ask once and stop.
+Verify folder exists: `openspec/changes/<slug>/`. If not, stop and say so.
 
 Read before iterating (if present):
 

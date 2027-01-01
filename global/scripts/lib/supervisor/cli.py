@@ -4,7 +4,7 @@ import sys
 
 from . import (
     actions, backlog, baton, brief, census, closable, closing, cloud, coordination, fairness, helper_switch, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
+    lint, lock as lock_mod, mission_cmd, projects, rc, recycle, reports, reviews, revival, root_gate, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
 from .recovery import run as recover_run
@@ -68,6 +68,8 @@ def build_parser():
     p.add_argument('--third-party', metavar='WHAT', help='with --state paused: what is left waits on a third party: what and on whom')
     p.add_argument('--phase')
     p.add_argument('--round', type=int)
+    p.add_argument('--saw', metavar='LINE', help='of the root, with --round: what it saw that fits no list, or «nada». '
+                   'Without it the round is not counted as done')
     p.add_argument('--mailbox', metavar='LOCAL_ID', help='local id of the question mailbox session')
     p.add_argument('--skill-seen', action='store_true', help='record that the current skill file has been read; refused (exit 8) unless the session\'s own '
                    'transcript shows a load of the skill (Skill tool or slash command) after the newest update')
@@ -82,6 +84,8 @@ def build_parser():
     p.add_argument('--no-work', metavar='WHY', help="on guard: a message of the developer's neither asks for nor implies work, and why")
     p = add('release', lock_mod.cmd_release, session=True, scoped=True)
     p.add_argument('--verdict')
+    p.add_argument('--handover', action='store_true', help='its questions, parked work, holds and cloud sessions pass to '
+                   'the root (of the root: to the next one), its sessions keep working, and all of it is printed')
     p.add_argument('--force-close', metavar='REASON')
     p.add_argument('--open-ok', metavar='REASON', help='release although other sessions of the project are still open')
     p = add('assign', subprojects.cmd_assign, session=True)
@@ -170,6 +174,10 @@ def build_parser():
     p.add_argument('--session', metavar='ID', help="another session's role: only for the supervisor of its project")
     p.add_argument('--order', help="the developer's words, quoted, that name the role (apoyo, soporte or support); refused, "
                    'exit 3, unless he typed them in the calling session within `presence_min` minutes')
+    mission_cmd.register(sub)
+    p = add('root-gate', root_gate.cmd_root_gate)
+    p.add_argument('--report', action='store_true', help='by class, what the root did itself: counted, denied or about to be')
+    p.add_argument('--hours', type=float, default=24, help='the period of the report, back from now')
     p = add('steps', work_role_cmd.cmd_steps, json_out=True, directory=False)
     p.add_argument('--session', metavar='ID', help='the session to look at (default: this one). Exit 0 for support, or for '
                    'a feature with every step; 1 otherwise')
@@ -330,8 +338,7 @@ def add_inventory_command(add):
 
 
 def main():
-    args = build_parser().parse_args()
-    sys.exit(args.func(args))
+    sys.exit(mission_cmd.run(build_parser().parse_args()))      # it also says what a mission record refuses
 
 
 def run_self_test(args):

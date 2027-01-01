@@ -1969,6 +1969,34 @@ class AskTest(RoleBase):
         self.ask(fid)
         self.assertEqual(self.queue(self.finding(fid)['project_root'])[0]['order'], 'as ordered')
 
+    def test_the_question_gives_its_reason_and_the_rule_that_reserves_the_change(self):
+        """Without an admitted reason no dialog may show it, and the finding would wait for an answer nobody is asked."""
+        fid, cid = self.seed_model(), self.seed_config()
+        self.ask(fid)
+        self.ask(cid)
+        items = self.queue(self.finding(fid)['project_root']) + self.queue(self.home_repo)
+        self.assertEqual({i['key'] for i in items}, {f'usage-watch:{fid}', f'usage-watch:{cid}'})
+        for item in items:
+            self.assertEqual((item.get('reason'), item.get('admitted')), ('authorization', 'authorization'), item)
+            self.assertTrue(os.path.samefile(
+                item['rule']['file'], REPO_ROOT / 'global/skills/supervisa-sesiones/reference/subsupervision-consumo.md'))
+
+    def test_without_the_rule_the_finding_is_not_taken_for_asked(self):
+        fid = self.seed_model()
+        os.makedirs(os.path.join(self.scripts, 'lib'))
+        alone = shutil.copy(SCRIPT, os.path.join(self.scripts, 'usage-watch'))
+        shutil.copytree(os.path.join(LIB, 'usage_watch'), os.path.join(self.scripts, 'lib', 'usage_watch'),
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copy(os.path.join(LIB, 'toolkit_config.py'), os.path.join(self.scripts, 'lib'))
+        r = subprocess.run([sys.executable, alone, 'ask', fid, '--question', 'Should it change?'], capture_output=True,
+                           text=True, env=dict(self.home.env(now=NOW), **ROLE_ENV), timeout=120)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn('that sentence is not in the file --rule names', r.stderr)
+        self.assertEqual(self.finding(fid)['state'], 'new')
+        self.ask(fid)   # with the rule in place the same finding is asked, in the same item
+        items = self.queue(self.finding(fid)['project_root'])
+        self.assertEqual([i.get('admitted') for i in items], ['authorization'])
+
     def test_unknown_id(self):
         self.assertEqual(self.role('ask', 'loop-0000000000').returncode, 2)
 

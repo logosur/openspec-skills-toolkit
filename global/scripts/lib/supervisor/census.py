@@ -8,6 +8,19 @@ from . import appindex, projects, settings, subprojects, transcripts, usage_role
 from helper_policy import CLOSER, REPORTS, active_of, retired_of   # scripts/lib: settings puts it on the path
 
 
+class ProjectRows(list):
+    """The census of every scope of a repository that declares them, as the root sees it: each of its lines names its
+    scope."""
+
+
+def of_own_scope(project, rows):
+    """The rows of the view's own scope: what stays per lock (held sessions, a release) reads the root's census through
+    this."""
+    if not isinstance(rows, ProjectRows):
+        return rows
+    return [r for r in rows if r.get('subproject') == project['subproject']]
+
+
 def is_app_session(row):
     """True when the census row is a session of the desktop app, the only kind there is to close and archive: it has an
     app record, or its CLI record names a `local_…` host session. A CLI record with neither (a Remote Control
@@ -28,11 +41,11 @@ def open_sessions(project, owner, rows=None):
     # the reports session and its previous ones are helpers, not project work
     mine |= set(util.reports_ids(owner)) - {retired_of(owner, REPORTS)}
     mine |= usage_role.ids()
-    return [r for r in rows if is_app_session(r) and r['id'] not in mine and r.get('cli') not in mine]
+    return type(rows)(r for r in rows if is_app_session(r) and r['id'] not in mine and r.get('cli') not in mine)
 
 
 def open_lines(rows):
-    return [f'OPEN {session_line(r)}' for r in rows]
+    return [f'OPEN {session_line(r, with_scope=isinstance(rows, ProjectRows))}' for r in rows]
 
 
 def children_map():
@@ -190,9 +203,9 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
     `activity` adds `last_activity` (epoch s of the newest write, a key that does not move with the clock) for the
     watcher; the printed census keeps its shape without it.
 
-    A project resolved with declared subprojects (it carries a `subproject` key) keeps only the sessions of its own
-    scope, and every row names that scope in `subproject` (null for main). `all_scopes` disables only that filter:
-    the rows of every scope of the repository, each naming its own."""
+    A project resolved with declared subprojects (it carries a `subproject` key) names the scope of every row in
+    `subproject` (null for main). The view of `main` is the root's: every scope of the repository, as `ProjectRows`
+    (H5). The view of another scope keeps only its own sessions; `all_scopes` disables that filter."""
 
     root = project['checkout']
 
@@ -257,13 +270,14 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
     rows = []
     scoped = 'subproject' in project
     scope_of = subprojects.scope_resolver(project) if scoped else None
+    whole = subprojects.whole_project(project)
     for entry in found.values():
         if not include_all and not entry['app'] and not entry['live']:
             continue  # stale pid file of a dead process with no app record
         if scoped:
             origin = gone.get(entry['id'])
             entry['subproject'] = scope_of(dict(entry, cwd=origin) if origin else entry)
-            if not all_scopes and entry['subproject'] != project['subproject']:
+            if not (all_scopes or whole) and entry['subproject'] != project['subproject']:
                 continue
         newest = entry.pop('stamp') / 1000
         entry.pop('mode_stamp', None)
@@ -285,7 +299,8 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
             deferred = rc.deferred_of(known, entry['live'])
             if deferred:
                 entry['rc_deferred'] = deferred
-    return sorted(rows, key=lambda r: (not r['live'], r['id']))
+    rows.sort(key=lambda r: (not r['live'], r['id']))
+    return ProjectRows(rows) if whole else rows
 
 
 def rc_deferred_word(kind):
@@ -293,14 +308,35 @@ def rc_deferred_word(kind):
     return rc.DEFERRED_KINDS.get(kind, kind)
 
 
-def session_line(r, with_scope=False):
+def session_line(r, with_scope=False, in_project=None):
     return ' | '.join(([r['id'], f'subproject={r.get("subproject") or "main"}'] if with_scope else [r['id']]) + [
         f'live={"yes" if r["live"] else "no"}', f'status={r["status"] or "-"}',
         f'model={r.get("model") or "-"}', f'effort={r.get("effort") or "-"}', f'mode={r.get("mode") or "-"}',
         f'idle_s={"-" if r["idle_s"] is None else r["idle_s"]}', f'awaiting={"yes" if r["awaiting"] else "no"}',
         f'crashes={r["crashes"]}', f'turns={"-" if r["turns"] is None else r["turns"]}']
         + ([f'rc={r["rc"]}' + (f'({rc_deferred_word(r["rc_deferred"])})' if r.get('rc_deferred') else '')]
-           if r.get('rc') else []) + [r['cwd'], r['title'] or '-'])
+           if r.get('rc') else []) + ([in_project] if in_project else []) + [r['cwd'], r['title'] or '-'])
+
+
+def model_findings(project, rows):
+    """{row id: (role, accepted models)} of the sessions on a model that is not the one configured for their role
+    (`role_models` of the supervision config: a role of `role` to one model id or a list). Empty when nothing is
+    configured; a session whose model is not known is not one."""
+    wanted = settings._RAW_CONFIG.get('role_models')   # pylint: disable=protected-access
+    if not isinstance(wanted, dict) or not wanted:
+        return {}
+    from . import kinds   # lazily: kinds imports this module
+    found = {}
+    for r in rows:
+        model = str(r.get('model') or '').split('[')[0]
+        if not model:
+            continue
+        role = kinds.role(r, project.get('base_key', project['key'])).name
+        accepted = wanted.get(role)
+        accepted = [accepted] if isinstance(accepted, str) else accepted
+        if isinstance(accepted, list) and accepted and model not in [str(one).split('[')[0] for one in accepted]:
+            found[r['id']] = (role, [str(one) for one in accepted])
+    return found
 
 
 def cmd_sessions(args):
@@ -309,17 +345,25 @@ def cmd_sessions(args):
         util.die('--all-subprojects lists every scope: do not combine it with --subproject', 2)
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
     rows = collect_sessions(project, args.all, {}, all_scopes=everything, removed_folders=True)
+    named = everything or isinstance(rows, ProjectRows)
     if everything:
         rows = one_row_per_session(rows)
-    if args.json:
-        print(json.dumps(rows, indent=2))
-        return 0
     from . import child_skills, work_role_cmd   # lazily: only this listing needs them
+    found = work_role_cmd.in_project(rows, project.get('base_key', project['key']))
+    off = model_findings(project, rows)
+    if args.json:
+        print(json.dumps([{**row, **found[row['id']], **({'model_off': off[row['id']][1]} if row['id'] in off else {})}
+                          for row in rows], indent=2))
+        return 0
     unloaded, roles = child_skills.unloaded(project, rows), work_role_cmd.columns(rows)
     for r in rows:
-        print(session_line(r, with_scope=everything and 'subproject' in r)
+        print(session_line(r, named and 'subproject' in r, work_role_cmd.in_project_text(found[r['id']]))
               + (f' | {roles[r["id"]]}' if r['id'] in roles else '')
               + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
+    for r in rows:
+        if r['id'] in off:
+            role, accepted = off[r['id']]
+            print(f'MODEL {r["id"]} {role}: on {r["model"]}, its role says {" or ".join(accepted)}')
     child_skills.warn_unloadable(project)
     return 0
 

@@ -31,10 +31,10 @@ class RoleTextTest(unittest.TestCase):
             self.assertIn(phrase, body)
 
     def test_the_supervised_session_knows_both_roles_and_the_steps(self):
-        body = reference('sesion-supervisada.md')
+        body = reference('cometido.md')
         self.has(body, MARKER, 'supervisor-lock role feature', 'supervisor-lock role support --why', 'supervisor-lock steps',
                  'VERIFY.md', 'GAPS.md', 'READY-TO-APPLY.md', 'RUN-LOOP.md', 'Tus subagentes heredan tu papel')
-        self.assertEqual(re.findall(r'[123]\. `([a-z-]+)', body), list(STEPS))
+        self.assertEqual(re.findall(r'[123]\. `([a-z-]+)(?: <cambio>)?`:', body), list(STEPS))
 
     def test_the_brief_template_carries_the_marker_the_code_reads(self):
         sys.path.insert(0, os.path.join(ROOT, 'global', 'scripts', 'lib'))
@@ -42,27 +42,29 @@ class RoleTextTest(unittest.TestCase):
         spec = importlib.util.find_spec('supervisor.work_role')
         self.assertIsNotNone(spec)
         from supervisor import work_role
-        lines = [line for line in text(REFERENCE, 'f6-f9.md').split('\n') if line.startswith(MARKER)]
+        lines = [line for line in text(REFERENCE, 'raiz.md').split('\n') if line.startswith(MARKER)]
         found = [work_role.marker_in(line.replace('<cambio o nueva>', 'nueva')) for line in lines]
         self.assertEqual([one and one[0] for one in found], [work_role.FEATURE, work_role.SUPPORT])
 
     def test_integrating_and_archiving_ask_for_the_steps(self):
-        integration = reference('f6-f9.md')
-        self.has(integration[integration.index('## F7'):], '$L steps --session <id>')
+        carrier = reference('cometido.md')
+        integration = carrier[carrier.index('## Integrar'):carrier.index('## Desplegar y comprobar')]
+        self.assertLess(integration.index('supervisor-lock steps'), integration.index('supervisor-lock integrate'))
         closing = reference('f4b-cierre-de-sesiones.md')
         self.has(closing, 'supervisor-lock steps --session <su id>', '$L steps --session <id>', 'faltan=')
 
     def test_the_supervisor_knows_what_each_value_of_the_column_asks(self):
         self.has(reference('vigilancia.md'), 'rol=sin declarar', 'sin-cambio', 'faltan=', 'rol=apoyo', 'por-confirmar',
                  '$L role --session <id>')
-        self.has(reference('f1-f4.md'), 'rol=…', MARKER)
+        self.has(reference('raiz.md'), 'rol=…', MARKER)
         self.has(reference('arranque.md'), MARKER)
         self.has(reference('piezas-opcionales.md'), 'session_roles', 'feature_branch_globs', 'session_role_free_paths')
 
-    def test_a_supervisor_that_reloads_gives_each_session_its_role(self):
+    def test_a_supervisor_that_reloads_gives_each_session_its_mission(self):
         body = reference('cambios.md')
-        entry = body[body.index('## 2026-12-30: cada sesión de trabajo'):body.index('## 2026-12-26')]
-        self.has(entry, MARKER, '$L sessions', '$L steps --session <id>', 'sesion-supervisada.md', 'proyecto en pausa')
+        entry = body[body.index('## 2027-01-01: la raíz ya no ejecuta'):].split(' ## ', 1)[0]
+        self.has(entry, '$L mission audit', '$L mission open', '$L release --session <id> --handover', '--reason',
+                 'Proyecto en pausa')
 
     def test_multiagente_and_the_propose_skills_send_a_feature_to_the_flow(self):
         for tree in TREES:

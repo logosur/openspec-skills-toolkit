@@ -1,10 +1,11 @@
-"""Stop checks of a supervised session."""
+"""Stop checks of a session that supervises nothing: a question at the end of its turn, and a turn that ends in English."""
 import json
 import os
 import re
+import time
 import traceback
 
-from . import ask_gate, deny, language, session_roles, transcripts, util
+from . import ask_gate, deny, human_turns, interruptions, language, providers, session_roles, transcripts, util
 
 
 _CLOSERS = '*_`»"\')\u201d\u2019 \t'
@@ -50,41 +51,61 @@ def ends_with_question(text):
     return cut != -1 and len(joined[cut + 1:].strip()) <= ASK_TAIL_CHARS
 
 
-def stop_supervised_question(payload):
-    """The Stop block json when a supervised session (not owner, not mailbox) ends its turn on a question, else ''."""
+def final_questions(text):
+    """The questions of the last lines of a message, each with what it says before the mark."""
+    found = re.findall(r'[^.?!\n]*\?', '\n'.join(question_lines(text)[-ASK_TAIL_LINES:]))
+    return [one.strip() for one in found if one.strip(' ¿?')]
+
+
+def his_to_answer(text, payload, session):
+    """True when the questions at the end of a message may be his: each one is that of an admitted item that is open, or his
+    last words in this session ask to be asked."""
+    asked = final_questions(text)
+    items = providers.ask_queue_module().admitted_open()
+    if asked and all(any(interruptions.stands_for(item, one) for item in items) for one in asked):
+        return True
+    path = ask_gate.session_transcript(payload, session)
+    try:
+        last = (human_turns.last_proven_human_input(path, time.time() - ask_gate.ask_gate_presence_minutes() * 60, True)
+                if path else None)
+    except TimeoutError:
+        return False
+    return bool(last and interruptions.asks_to_be_asked(last[1]))
+
+
+def stop_question(payload):
+    """The Stop block json when a session that owns no lock and is not the questions one ends its turn on a question that is
+    not his to answer, else ''. With a supervisor no question ends a turn."""
     session = str(payload.get('session_id') or '')
     try:
-        role, lock = session_roles.session_role(session, payload.get('cwd'))
-        if role != 'supervised':
-            return ''
         text = payload.get('last_assistant_message')
-        if not (isinstance(text, str) and text.strip()):
+        given = isinstance(text, str) and text.strip()
+        if given and not ends_with_question(text):
+            return ''               # most turns: nothing else is read
+        role, lock = session_roles.session_role(session, payload.get('cwd'))
+        if role not in ('supervised', 'free') or role == 'free' and ask_gate.ask_gate_disabled():
+            return ''
+        if not given:
             path = payload.get('transcript_path')
             if not (isinstance(path, str) and os.path.isfile(path)):
                 path = transcripts.session_files(session, payload.get('cwd'))[0]
             text = transcripts.last_assistant_text(path) if path else ''
-        if not ends_with_question(text):
-            return ''
-        if ask_gate.developer_present(payload, session) is not None:
-            # the developer is driving this session in person, so a question to them waits on nobody
-            util.hook_log('hook.log', f'{session[:8]} stop-supervised-question allow-present')
-            return ''
+            if not ends_with_question(text):
+                return ''
+        if role == 'free':
+            if his_to_answer(text, payload, session):
+                return ''
+            ask_gate.ask_gate_log(session, 'hold-prose', 'Stop', interruptions.quoted(final_questions(text)))
+            return json.dumps({'decision': 'block', 'reason': deny.prose_reason()})
         lock = lock or {}
-        who = lock.get('title') or lock.get('session_id') or 'la supervisora'
-        project = lock.get('project') or 'este proyecto'
         util.hook_log('hook.log', f'{session[:8]} stop-supervised-question block')
-        reason = (f'Tu mensaje final termina en una pregunta, y esta sesión la supervisa «{who}» ({project}): el '
-                  f'desarrollador no contesta preguntas hasta la tanda final y nadie debe quedarse esperándole. Si es '
-                  f'una duda para decidir, decídela con lo documentado o con el panel ({deny.PANEL_SKILL}), o pásala a '
-                  f'decisiones_abiertas de tu informe para la supervisora, y sigue con lo que no dependa de ella. Si no '
-                  f'es una pregunta para el desarrollador (una pregunta retórica, una cita), termina igual.')
-        return json.dumps({'decision': 'block', 'reason': reason})
+        return json.dumps({'decision': 'block', 'reason': deny.supervised_prose_reason(lock)})
     except Exception:
         try:
-            util.hook_log('hook-errors.log', f'stop-supervised-question {session[:8]}\n' + traceback.format_exc().rstrip())
+            util.hook_log('hook-errors.log', f'stop-question {session[:8]}\n' + traceback.format_exc().rstrip())
         except Exception:
             pass
-        return ''  # fail open
+        return ''  # the turn ends: holding it would repeat the error for ever
 
 
 def stop_supervised_english(payload):

@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -72,7 +73,6 @@ class FreshTests(BatchHarness):
         self.assertNotIn('despertador', handoff.state().read_text())
 
     def test_his_typed_order_in_another_session_opens_the_relay_from_there(self):
-        import time
         from datetime import datetime, timezone
         self.waiting('proj-a', 'original', ctx=200000)
         batches.sync(now=NOW)
@@ -113,6 +113,26 @@ class FreshTests(BatchHarness):
         self.assertEqual(('local_box', 4), (owner['mailbox'], owner['round']))
         with self.assertRaises(handoff.Refused):
             handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+
+    def test_each_refusal_says_what_it_found_and_what_it_expected(self):
+        nonce = self.ticket()
+        ticket = handoff.read()[nonce]
+        when = lambda at: time.strftime('%H:%M:%S', time.localtime(at))
+        for change, found, expected in (
+                (dict(sid=self.old), self.old, 'otra'), (dict(cli='original'), 'original', 'otra'),
+                (dict(parent='local_other'), 'local_other', self.old), (dict(parent=None), 'nadie', self.old),
+                (dict(createdAt=(NOW - 60) * 1000), when(NOW - 60), when(ticket['created'])),
+                (dict(forkedFrom='cli-before'), 'cli-before', 'nueva'), (dict(isFork=True), 'bifurcación', 'nueva')):
+            self.app(**change)
+            with self.assertRaises(handoff.Refused, msg=change) as caught:
+                handoff.accept(nonce, change.get('sid', 'local_child'), NOW + 2, self.cwd)
+            self.assertIn(found, str(caught.exception))
+            self.assertIn(expected, str(caught.exception))
+        self.app(self.old, 'original')
+        self.app()
+        handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        owner = handoff.lock.read_locks()['local_child']
+        self.assertEqual(owner['reclaimed_from']['session_id'], self.old)
 
     def test_pause_fallback_and_concurrent_owner_change(self):
         nonce = self.ticket()

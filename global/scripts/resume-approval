@@ -257,7 +257,11 @@ def cmd_approve(args):
     for target in quiet:
         print(f'ASLEEP {target}: dormida por orden suya (`asleep` en el `supervision.json` de su proyecto). No se ha autorizado. '
               'Despierta si él escribe en ella o si se quita esa entrada.', file=sys.stderr)
-    args.target = [t for t in args.target if t not in quiet]
+    stopped, providers = cost.supervisor_module('stopped'), cost.supervisor_module('providers')
+    paused = [t for t in args.target if t not in quiet and providers.pause_of(stopped.stopped_info(t, now=now).get('cwd'))]
+    for target in paused:
+        print(f'PAUSED {target}: su proyecto está en pausa. No se ha autorizado: antes, `project-pause resume`.', file=sys.stderr)
+    args.target = [t for t in args.target if t not in quiet + paused]
     if not args.target:
         return 3
     estimator = cost.Estimator(now=now, cfg=cfg)

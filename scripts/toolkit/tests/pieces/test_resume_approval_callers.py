@@ -130,7 +130,7 @@ class ApproveCommandTests(Harness):
         path = os.path.join(self.tmp, 'fake-lock.py')
         with open(path, 'w') as fh:
             fh.write("def session_files(sid, cwd):\n    return ['transcript']\n"
-                     f"def last_human_input(path, cutoff):\n    return {time.time() - 60 if typed else None!r}\n")
+                     f"def last_proven_human_input(path, cutoff):\n    return {time.time() - 60 if typed else None!r}\n")
         return path
 
     def approve(self, typed, *extra, session='local_me'):
@@ -157,6 +157,17 @@ class ApproveCommandTests(Harness):
     def test_an_order_is_required(self):
         big = self.seed_stopped('big', 400000)
         self.assertNotEqual(0, self.approve(True, big).returncode)
+        self.assertEqual([], ledger.approved_unspent(now=NOW))
+
+    def test_a_paused_project_is_not_approved(self):
+        big = self.seed_stopped('big', 400000)
+        pause = os.path.join(self.tmp, 'project-pause')
+        with open(pause, 'w') as fh:
+            fh.write('def paused_marker(path):\n    return {"checkout": path}\n')
+        with unittest.mock.patch.dict(os.environ, PROJECT_PAUSE_BIN=pause):
+            done = self.approve(True, big, '--order', 'reanuda todo')
+        self.assertEqual(3, done.returncode, done.stdout)
+        self.assertIn(f'PAUSED {big}', done.stderr)
         self.assertEqual([], ledger.approved_unspent(now=NOW))
 
     def test_the_piece_off_records_nothing(self):
@@ -230,6 +241,32 @@ class UnusedYesTests(Harness):
         target = self.yes()
         self.assertEqual('approval', ledger.admit('gate', [target], now=NOW + 60)['results'][0]['reason'])
         self.assertEqual([], self.owed(NOW + 25 * HOUR))
+
+    def undelivered(self, at):
+        return [row['target'] for row in ledger.undelivered(now=at, after_s=30 * self.MIN)]
+
+    def test_a_yes_is_owed_until_the_session_has_a_turn(self):
+        """Sent or not, expired or not, and whatever became of the session that asked him (H27)."""
+        target = self.yes()
+        self.assertEqual([], self.undelivered(NOW + 29 * self.MIN))
+        self.assertEqual([target], self.undelivered(NOW + 31 * self.MIN))
+        self.assertEqual('approval', ledger.admit('gate', [target], now=NOW + 32 * self.MIN)['results'][0]['reason'])
+        for hours in (1, 25, 200):
+            self.assertEqual([target], self.undelivered(NOW + hours * HOUR), hours)
+        self.calls_file([self.call('big', NOW + 201 * HOUR, ctx=400000)])
+        self.assertEqual([], self.undelivered(NOW + 202 * HOUR))
+
+    def test_nothing_is_owed_after_his_no_nor_to_what_he_left_quiet(self):
+        target = self.yes()
+        later, part = NOW + HOUR, ledger.cost.supervisor_module
+        for name, value in (('asleep', {'holds': True}), ('providers', {'pause_of': {'checkout': 'x'}}), ('kinds', {'gone': True}),
+                            ('handoff', {'redirected': True})):
+            (reader, said), = value.items()
+            with unittest.mock.patch.object(part(name), reader, return_value=said):
+                self.assertEqual([], self.undelivered(later), name)
+        self.assertEqual([target], self.undelivered(later))
+        ledger.record_decision(target, 'deny', at=NOW + 60, text='no')
+        self.assertEqual([], self.undelivered(later))
 
 
 class NudgeApprovalTests(NudgeTestCase):

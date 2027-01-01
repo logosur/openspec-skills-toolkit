@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, transcripts, unshown, util, verdicts
+from . import askdue, census, closing, human_turns, interrupted, kinds, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unshown, usage_role, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -59,7 +59,129 @@ def read_holds(key, now=None, expired=False):
 HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding it again counts as a renewal
 
 
-def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
+def holds_for(project, now):
+    """The holds that park a session in this view (`subprojects.scope_keys`)."""
+    found = {}
+    for key in subprojects.scope_keys(project):
+        found.update(read_holds(key, now))
+    return found
+
+
+# ---------------------------------------------------------------- what a session's work says about closing it (H14)
+KEEP, ENDED = 'keep', 'ended'     # never a candidate for now; a candidate without waiting CLOSE_IDLE_S
+UNREADABLE = 'unreadable'
+
+
+def queue_items(project):
+    """The items of the project's question queue, None on a machine without ask-queue, UNREADABLE when it cannot be
+    told."""
+    try:
+        queue = providers.ask_queue_module()
+    except FileNotFoundError:
+        return None
+    except Exception:  # pylint: disable=broad-except
+        return UNREADABLE
+    try:
+        return queue.read_items(queue.queue_path(queue.project_root(project['checkout'])))
+    except Exception:  # pylint: disable=broad-except
+        return UNREADABLE
+
+
+def asked_in(items, ids):
+    """The ids of the questions shown to him in that session and not answered."""
+    return [str(i.get('id')) for i in items or () if i.get('status') == 'asked'
+            and (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)]
+
+
+def driven(r, now):
+    """Why it is his for now: he typed in it less than presence_min ago, or that cannot be told. '' otherwise."""
+    path = transcripts.session_files(r.get('cli'), r.get('cwd'))[0] if r.get('cli') else None
+    if not path:
+        return ''
+    try:
+        seen = human_turns.human_seen_since(path, now - settings.PRESENCE_MIN * 60)
+    except TimeoutError:
+        return 'not known: its conversation could not be read in time'
+    return f'he typed in it less than {settings.PRESENCE_MIN} min ago' if seen else ''
+
+
+def mission_standing(r, key, idle):
+    """(state, words) of the mission the session carries: (None, None) without one."""
+    from . import mission_progress, missions
+    try:
+        found = [missions.for_session(key, one) for one in (r.get('id'), r.get('cli'))]
+    except missions.MissionError:
+        return KEEP, 'not known: a mission record cannot be read'
+    rec = next((one for one in found if one), None)
+    if not rec:
+        return None, None
+    name, state = rec.get('id'), rec.get('state')
+    if state == 'done':
+        return KEEP, f'its mission {name} is done: close it first (mission close)'
+    if state == 'closed':
+        tree = rec.get('worktree')
+        if tree and tree != rec.get('repo') and os.path.isdir(tree):
+            shown = projects.git(['status', '--porcelain'], tree)
+            if shown is None:
+                return KEEP, f'not known: the worktree of mission {name} cannot be read'
+            if shown.strip():
+                names = ', '.join(os.path.basename(line.split()[-1]) for line in shown.splitlines()[:3])
+                return KEEP, f'unsaved work in the worktree of mission {name} ({names})'
+        return ENDED, 'misión cerrada'
+    if state == 'open' and rec.get('kind') == missions.ANSWER:
+        if r['live'] and (idle is None or idle < settings.PRESENCE_MIN * 60):
+            return KEEP, None
+        wrong = mission_progress.missing(rec)
+        if not wrong:
+            return ENDED, 'pregunta contestada'
+        return KEEP, f'its question {name} still lacks: {"; ".join(wrong)}'
+    return KEEP, None
+
+
+def standing(r, project, items, idle):
+    """(state, words): what closing must know of a session beyond how quiet it is."""
+    ids = {one for one in (r.get('id'), r.get('cli')) if one}
+    if items == UNREADABLE:
+        return KEEP, 'not known: the question queue cannot be read'
+    asked = asked_in(items, ids)
+    if asked:
+        return KEEP, f'question {", ".join(asked)} was asked in it and has no answer'
+    return mission_standing(r, project.get('base_key', project['key']), idle)
+
+
+def former_carriers(key):
+    """The sessions that a mission had and has no longer."""
+    from . import missions
+    records = missions.all(key)
+    former = {one.get('id') for rec in records for one in rec.get('past_carriers') or ()}
+    return former - {(missions.carrier_of(rec) or {}).get('id') for rec in records}
+
+
+def replaced(r, key, former):
+    """True when another session does its work now (H18): the carrier of a mission, a supervisor or a helper."""
+    return bool(kinds.ids_of(r) & former) or kinds.role(r, key).name == kinds.REPLACED
+
+
+def only_watchers(pid, kids):
+    """True when all that runs under the session's process is the wait of its watcher."""
+    stack, seen, found = list(kids.get(pid, [])), set(), []
+    while stack:
+        child = stack.pop()
+        if child in seen:
+            continue
+        seen.add(child)
+        stack.extend(kids.get(child, []))
+        try:
+            with open(f'/proc/{child}/cmdline', 'rb') as fh:
+                argv = fh.read()
+        except OSError:
+            continue
+        if b'shell-snapshots' in argv or b'heavy-job' in argv:
+            found.append(b'supervisor-lock' in argv and b'wait' in argv and b'heavy-job' not in argv)
+    return bool(found) and all(found)
+
+
+def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None, kept=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
     A candidate is any non-archived app session (census.is_app_session) except the lock owner and its questions
@@ -82,11 +204,17 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if isinstance(rec.get('sessionId'), str) and census.pid_alive(rec.get('pid')):
             pids[rec['sessionId']] = rec['pid']
-    holds = read_holds(project['key'], now)
+    holds = holds_for(project, now)
     mine = {i for i in ((owner or {}).get('session_id'),) if i}
     candidates, held, working, cut = [], [], [], []
     scan = {}
     other = closing.other_supervision(project)
+    items = queue_items(project)
+    root = subprojects.whole_project(project)
+    base = project.get('base_key', project['key'])
+    former = former_carriers(base)
+    supervising = [l for l in lock_mod.all_lock_files() if lock_mod.base_key_of(l) == base and l.get('subproject')
+                   and lock_mod.lock_still_supervises(l)] if root else []
 
     def stuck_on(cli_pid):
         """The dead waits when every command alive under the CLI process is one (design D10), else None. One /proc pass
@@ -98,21 +226,52 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
     for r in rows:
-        if (not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
-                or closing.is_other_supervision_row(r, other)):
+        if not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or usage_role.is_usage_row(r):
             continue
         if r['live'] and (r.get('status') not in (None, 'idle') or r.get('awaiting')):
             continue
+        foreign = closing.is_other_supervision_row(r, other)
+        gone = (root or not foreign) and replaced(r, base, former)
+        first, ended = None, None
+        if gone:
+            if r['live'] and (r.get('idle_s') is None or r.get('idle_s') < settings.PRESENCE_MIN * 60):
+                continue
+            ended = 'reemplazada'
+        else:
+            box = next((l for l in (owner, *other[2]) if l and closing.is_mailbox_row(r, l)), None)
+            if box:
+                # the questions session is archived like any other once its queue has nothing to ask (H19)
+                if not isinstance(items, list) or any(askdue.still_to_ask(i) and (
+                        not box.get('subproject') or i.get('subproject') == box['subproject']) for i in items):
+                    continue
+            elif closing.is_helper_row(r, owner):
+                continue
+            elif foreign:
+                if not root:
+                    continue
+                # a scope's supervisor is nobody's while it holds the lock of an open mission; otherwise the root's
+                lock = next((l for l in supervising if l.get('session_id') in kinds.ids_of(r)), None)
+                if lock:
+                    if mission_standing(r, base, r.get('idle_s'))[0] != ENDED:
+                        continue
+                    first = 'end its lock first: release --handover'
+                elif any(closing.is_helper_row(r, l) for l in supervising):
+                    continue
         idle = r.get('idle_s')
         retired = closing.retired_role(r, owner)   # a helper whose role is off here: close it, never resume it
         stop = None if retired else interrupted.cut_info(r)
         verdict = None if stop else verdicts.close_verdict(r)
-        if not stop and not verdict and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
+        state, words = (None, None) if stop else (ENDED, ended) if ended else standing(r, project, items, idle)
+        if not stop and not verdict and not words and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
             continue
         entry = {'id': r['id'], 'title': r.get('title') or '-', 'idle_s': idle,
                  'reason': 'dijo «Sí, puedes cerrar»' if verdict else ('ociosa' if r['live'] else 'sin proceso')}
         if retired:
             entry['reason'] = closing.RETIRED_WORDS[retired]
+        if state == ENDED:
+            entry['reason'] = words
+        if first:
+            entry['first'] = first
         if verdict:
             entry['verdict'] = verdict['since']
         pid = pids.get(r.get('cli'))
@@ -127,6 +286,8 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             working.append(dict(entry, pid=dead[0]['pid'], stuck={'class': dead[0]['class'], 'pid': dead[0]['pid'],
                                                                    'proof': dead[0]['proof']}))
             continue
+        if bg and state == ENDED and not busy_subagent and only_watchers(pid, kids):
+            entry['first'], bg = 'end its watcher first', None
         if bg or busy_subagent:
             working.append(dict(entry, pid=bg))
             continue
@@ -138,6 +299,11 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             continue
         if stop:
             cut.append({'id': r['id'], 'title': entry['title'], 'idle_s': idle, **stop})
+            continue
+        why = words if state == KEEP else driven(r, now)
+        if state == KEEP or why:
+            if why and kept is not None:
+                kept.append(dict(entry, why=why))
             continue
         candidates.append(entry)
     key = lambda e: -(e['idle_s'] or 0)
@@ -151,11 +317,12 @@ def cmd_closable(args):
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
     with lock_mod.Store() as store:
         owner = store.read(project['key'])
-    candidates, held, working, cut = closable_report(project, owner)
+    kept = []
+    candidates, held, working, cut = closable_report(project, owner, kept=kept)
     pending = unshown.blocking(project)
     if args.json:
         print(json.dumps({'key': project['key'], 'closable': candidates, 'held': held, 'working': working, 'cut': cut,
-                          'unshown': pending}, indent=2))
+                          'unshown': pending, **({'kept': kept} if kept else {})}, indent=2))
         return 0
     for e in pending:
         print(unshown.hold_line(e))
@@ -165,7 +332,8 @@ def cmd_closable(args):
     from . import work_role_cmd   # lazily: only this listing needs it
     for e in candidates:
         owed = work_role_cmd.owed(e['id'], project['checkout'])
-        print(f'CLOSABLE {e["id"]} {e["reason"]} {util.hours(e["idle_s"])} | {e["title"]}' + (f' | {owed}' if owed else ''))
+        notes = ''.join(f' | {note}' for note in (owed, e.get('first')) if note)
+        print(f'CLOSABLE {e["id"]} {e["reason"]} {util.hours(e["idle_s"])} | {e["title"]}{notes}')
     for e in held:
         hold = e['hold']
         since = util.num(hold.get('first_epoch'))
@@ -179,10 +347,20 @@ def cmd_closable(args):
             continue
         print(f'WORKING {e["id"]} quieta {util.hours(e["idle_s"])} pero con trabajo propio en marcha'
               f'{" (pid " + str(e["pid"]) + ")" if e.get("pid") else " (subagente)"} | {e["title"]}')
+    for e in kept:
+        print(f'KEPT {e["id"]} {e["why"]} | {e["title"]}')
     stuck = sum(1 for e in working if e.get('stuck'))
     print(f'closable: {len(candidates)} to close now (F4b), {len(held)} on hold, {len(working) - stuck} quiet but working, '
           f'{stuck} stuck on dead waits, {len(cut)} cut (resume, never close)')
     return 0
+
+
+def disk_print(cwd):
+    """What is on disk in the checkout of a session, to tell whether anything new came of a hold. None: not known."""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    head, status = projects.git(['rev-parse', 'HEAD'], cwd), projects.git(['status', '--porcelain'], cwd)
+    return None if head is None or status is None else f'{head}\n{status}'
 
 
 def cmd_hold(args):
@@ -195,6 +373,7 @@ def cmd_hold(args):
                  'desarrollador lo pida, y no impide cerrarla.'
                  + (' Archívala con archive_session.' if settings.ARCHIVE_PREAUTHORISED else
                     ' Si archivarla espera autorización, regístralo en ask-queue y aparca con ese motivo.'), 2)
+    row = None
     if not args.clear:
         row = next((r for r in census.collect_sessions(project, False, {}) if args.target in (r['id'], r.get('cli'))), None)
         if row and verdicts.close_verdict(row) and settings.ARCHIVE_PREAUTHORISED:
@@ -221,11 +400,18 @@ def cmd_hold(args):
             # a hold renewed every 12 h would keep a session open for ever; keep when it started and how often it was
             # renewed, so `closable` and the round report show it
             prev = data.get(args.target) or {}
+            seen, reason = disk_print((row or {}).get('cwd')), args.reason.strip()
+            same = (int(util.num(prev.get('same')) or 0) + 1
+                    if seen is not None and (prev.get('print'), prev.get('reason')) == (seen, reason) else 1)
+            if same > 2 and settings.QUEUED_MARK not in reason:
+                util.die(f'held twice already for this reason and there is nothing new on disk: {args.target} is not '
+                         f'parked a third time. Close it, or say what changed.', 3)
             until = now + hours_ * 3600
             data[args.target] = {'reason': args.reason.strip(), 'by': args.session, 'until_epoch': until,
                                  'until': datetime.fromtimestamp(until).astimezone().isoformat(timespec='minutes'),
                                  'first_epoch': util.num(prev.get('first_epoch')) or now,
-                                 'renewals': int(util.num(prev.get('renewals')) or 0) + 1 if prev else 0}
+                                 'renewals': int(util.num(prev.get('renewals')) or 0) + 1 if prev else 0,
+                                 'print': seen, 'same': same}
             word = 'HELD'
         tmp = path + '.tmp'
         with open(tmp, 'w') as fh:

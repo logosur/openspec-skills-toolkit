@@ -605,7 +605,7 @@ class SharedPresenceTest(unittest.TestCase):
         def session_files(self, sid, cwd):
             return self.path, []
 
-        def last_human_input(self, path, cutoff):
+        def last_proven_human_input(self, path, cutoff):
             self.cutoffs.append(cutoff)
             if self.error:
                 raise self.error

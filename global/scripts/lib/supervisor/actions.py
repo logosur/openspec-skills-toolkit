@@ -44,6 +44,11 @@ REMEDY = (
     '`ask-queue` para su tanda final, con «No aprobarla» por defecto, y tú no la vuelves a registrar. Mientras tanto el '
     'workflow se queda manual (pasos 1 a 4) y el resto sigue. Criterio en `reference/vigilancia.md`.')
 
+# why only he can answer it (interruption-control, I3): the rule that reserves each exception to him
+ASK_RULE = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..', 'rules',
+                                         'override-de-proyecto.md'))
+ASK_RULE_SAYS = 'Las concesiones requieren aprobación del dueño para el fichero exacto'
+ASK_TRIED = 'read the workflow and the exception that the project declares: it has no approval of his'
 ASK_DEFAULT = 'No aprobarla'
 ASK_TIMEOUT_S = 20
 
@@ -160,7 +165,8 @@ def register_pending(project, pending):
             done = subprocess.run(
                 [sys.executable, _ask_queue_bin(), 'add', '--project', project.get('checkout') or '', '--question',
                  question, '--default', ASK_DEFAULT, '--why', why, '--blocks',
-                 'nada: el workflow se queda manual mientras tanto', '--key', f'actions-exception:{row["workflow"]}:{mark}'],
+                 'nada: el workflow se queda manual mientras tanto', '--key', f'actions-exception:{row["workflow"]}:{mark}',
+                 '--reason', 'authorization', '--tried', ASK_TRIED, '--rule', ASK_RULE, '--says', ASK_RULE_SAYS],
                 capture_output=True, text=True, timeout=ASK_TIMEOUT_S)
             if done.returncode != 0:
                 util.hook_log('wait-errors.log', f'actions.register_pending: ask-queue exited {done.returncode}: '

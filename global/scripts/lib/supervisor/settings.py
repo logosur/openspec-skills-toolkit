@@ -153,6 +153,17 @@ DEFAULTS = {
     'feature_branch_globs': ['feature/*', 'feat/*'],
     'session_role_free_paths': [],
     'session_role_marker': '[rol de la sesión]',
+    # the hierarchy (change supervision-hierarchy): the switch, whether what the root may not execute is counted or
+    # denied, what it may write and what deploys here besides the built-in lists, and the minutes of a mission's ladder
+    'hierarchy': 'on',
+    'root_executes': 'count',
+    'root_write_dirs': [],
+    'deploy_commands': [],
+    'progress_min': {'feature': 60, 'support': 30},
+    'order_max_min': 60,
+    'round_min': 30,
+    'order_idle_min': 120,
+    'wait_share_max_pct': 50,
 }
 # The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
 # value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
@@ -267,6 +278,73 @@ def session_role_free_paths(cwd=None):
 
 
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
+def hierarchy_on(cwd=None):
+    """False only for the exact word `off`: the machine's, or the project's own when its owner approved the file."""
+    return project_get('supervision', 'hierarchy', cwd, CONFIG['hierarchy']) != 'off'
+
+
+def root_executes(cwd=None):
+    """`count` or `deny`. A project may ask for `deny` as it writes it (it restricts); its `count` counts only once
+    the owner approved the file (H38)."""
+    if project_get('supervision', 'root_executes', cwd) == 'deny':
+        return 'deny'
+    if project_get('supervision', 'root_executes', cwd, approved_only=True) == 'count':
+        return 'count'
+    own = CONFIG['root_executes']
+    return own if own in ('count', 'deny') else DEFAULTS['root_executes']
+
+
+def _listed(key, cwd):
+    """The machine's strings of a list key, then the ones the project adds."""
+    own = project_get('supervision', key, cwd, [])
+    return [v.strip() for v in [*CONFIG[key], *own] if isinstance(v, str) and v.strip()]
+
+
+def root_write_dirs(cwd=None):
+    """The folders the root may write besides the ones of the supervision, with `~` expanded."""
+    return [os.path.expanduser(d) for d in _listed('root_write_dirs', cwd)]
+
+
+def deploy_commands(cwd=None):
+    """The commands that deploy under a name the built-in list of the root gate does not know."""
+    return _listed('deploy_commands', cwd)
+
+
+def _minutes_of(*values):
+    """The first of `values` that is a positive, finite number of minutes."""
+    return next(v for v in values if _is_number(v) and math.isfinite(v) and v > 0)
+
+
+def progress_min(kind='feature', cwd=None):
+    """The minutes a mission of `kind` may go without progress; any kind but `feature` takes the support's."""
+    key = 'feature' if kind == 'feature' else 'support'
+    own = project_get('supervision', 'progress_min', cwd, {})
+    return _minutes_of(own.get(key), CONFIG['progress_min'].get(key), DEFAULTS['progress_min'][key])
+
+
+def order_max_min(cwd=None):
+    """The longest an order of the root may give a mission."""
+    return _minutes_of(project_get('supervision', 'order_max_min', cwd), CONFIG['order_max_min'],
+                       DEFAULTS['order_max_min'])
+
+
+def round_min(cwd=None):
+    """The minutes of one round of the root."""
+    return _minutes_of(project_get('supervision', 'round_min', cwd), CONFIG['round_min'], DEFAULTS['round_min'])
+
+
+def order_idle_min(cwd=None):
+    """The minutes an order of the developer may go without moving on disk before it is a finding (H46)."""
+    return _minutes_of(project_get('supervision', 'order_idle_min', cwd), CONFIG['order_idle_min'],
+                       DEFAULTS['order_idle_min'])
+
+
+def wait_share_max_pct(cwd=None):
+    """The share of its time, in percent, that an open mission may spend not working before it is a finding (H45)."""
+    return _minutes_of(project_get('supervision', 'wait_share_max_pct', cwd), CONFIG['wait_share_max_pct'],
+                       DEFAULTS['wait_share_max_pct'])
+
+
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']
 # the start of every notice that carries no new work for the session that receives it

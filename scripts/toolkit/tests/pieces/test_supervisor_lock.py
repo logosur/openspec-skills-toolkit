@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -148,11 +149,11 @@ roles.mailbox_alive = lambda mailbox: True
 alive = json.loads(deny.deny_question(owner, 'local_me'))['hookSpecificOutput']['permissionDecisionReason']
 roles.mailbox_alive = lambda mailbox: False
 dead = json.loads(deny.deny_question(owner, 'local_me'))['hookSpecificOutput']['permissionDecisionReason']
-turns.last_human_input = lambda path, since, with_text=False: 4242.0
-seen = gate.developer_present({'transcript_path': sys.argv[1]}, 'cli-x')
-print(json.dumps([('local_box (SendMessage)' in alive), ('ya no existe' in dead), seen]))
+turns.last_human_input = lambda path, since, with_text=False: (4242.0, 'sigue')
+seen = gate.presence({'transcript_path': sys.argv[1]}, 'cli-x', 4300.0, 20)
+print(json.dumps([('local_box (SendMessage)' in alive), ('ya no existe' in dead), seen[0]]))
 ''')
-        self.assertEqual(json.loads(out), [True, True, 4242.0])
+        self.assertEqual(json.loads(out), [True, True, 'present'])
 
     def test_runtime_entry_is_the_realpath_of_the_entry_point(self):
         link = os.path.join(self.tmp, 'linked-lock')
@@ -420,6 +421,19 @@ print(json.dumps([[roles.hangs_from(c) for c in cases],
         self.assertEqual((bad, none, empty, nothing), (None, None, None, None))
 
 
+def admitted_question(test, question, reason='datum', **more):
+    """The id of an item of the queue of `test` as `ask-queue add` leaves it once its reason is admitted (change
+    supervision-hierarchy, I2: no session opens a dialog about anything else)."""
+    test.env.setdefault('ASK_QUEUE_DIR', os.path.join(test.tmp, 'ask-queue'))
+    test.env['ASK_QUEUE_BIN'] = ASK_QUEUE
+    os.makedirs(test.env['ASK_QUEUE_DIR'], exist_ok=True)
+    item = {'id': f'q20270101000000-{uuid.uuid4().hex[:6]}', 'ts': datetime.now(timezone.utc).isoformat(), 'project': '/p',
+            'question': question, 'default': 'd', 'blocks': 'b', 'status': 'open', 'admitted': reason, **more}
+    with open(os.path.join(test.env['ASK_QUEUE_DIR'], 'p-x.jsonl'), 'a') as fh:
+        fh.write(json.dumps(item) + '\n')
+    return item['id']
+
+
 class TitlesBase(Base):
     """A project with a lock, app records in a folder of their own and the real cloud-tests script on a fake API."""
 
@@ -457,6 +471,9 @@ class TitlesBase(Base):
     def api_state(self):
         with open(self.api_file) as fh:
             return json.load(fh)
+
+    def admitted_question(self, question, reason='datum', **more):
+        return admitted_question(self, question, reason, **more)
 
     def take_lock(self, *extra):
         r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup', *extra)
@@ -802,7 +819,9 @@ class AskGateDetachOnceTest(TitlesBase):
 
     def ask(self, session='cli-box', question='¿Qué opción prefieres?'):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': session,
-                   'cwd': self.repo_dir, 'tool_input': {'questions': [{'question': question, 'options': []}]}}
+                   'cwd': self.repo_dir, 'tool_input': {
+                       'questions': [{'question': question, 'options': []}],
+                       'metadata': {'source': 'ask-queue:' + self.admitted_question(question)}}}
         r = self.run_cli('hook', stdin=json.dumps(payload))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('Traceback', r.stderr)
@@ -2775,6 +2794,7 @@ print(json.dumps(res))
 
 
 ASK_QUEUE = str(REPO_ROOT / 'global/scripts/ask-queue')
+DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y en el sitio')     # only an admitted item can be due
 
 
 class AskDueTest(Base):
@@ -2800,7 +2820,7 @@ class AskDueTest(Base):
 
     def add(self, question, *extra, blocks='la tarea ordenada'):
         return self.queue('add', '--project', self.repo_dir, '--question', question, '--default', 'Esperar',
-                          '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *extra)
+                          '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *DATUM, *extra)
 
     def test_beat_tells_the_owner_on_stderr_when_an_ordered_item_is_due(self):
         self.assertNotIn('ASKDUE', self.beat().stderr)
@@ -3477,6 +3497,21 @@ print(json.dumps({k: v[0] for k, _, v in revival.stalled_supervisors(revival.STA
 class SubprojectBase(Base):
     """Synthetic repositories and isolated config for the subproject unit tests."""
 
+    def scope_mission(self, scope, key=None):
+        """An open mission that names the scope: nobody takes its lock without one (change supervision-hierarchy, H15)."""
+        key = key or self.base['key']
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'missions', key)
+        os.makedirs(folder, exist_ok=True)
+        made, stamp = 'm-' + hashlib.sha1(scope.encode()).hexdigest()[:8], '2020-01-01T00:00:00+00:00'
+        with open(os.path.join(folder, made + '.json'), 'w') as fh:
+            json.dump({'version': 1, 'id': made, 'key': key, 'goal': scope, 'source': {'kind': 'order', 'ref': 'm'},
+                       'kind': 'support', 'slug': None, 'scope': scope, 'owner': 'root', 'finish': ['file:README.md'],
+                       'repo': None, 'worktree': None, 'branch': None, 'brief': None, 'carrier': None, 'pending': None,
+                       'past_carriers': [], 'progress': {'print': '', 'at': stamp}, 'wait': None,
+                       'order': {'at': None, 'until': None, 'message': None}, 'remaining': None, 'state': 'open',
+                       'opened': stamp, 'history': [{'at': stamp, 'what': 'open'}]}, fh)
+        return made
+
     def configure(self, subprojects):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
             json.dump({'subprojects': subprojects}, fh)
@@ -3842,6 +3877,7 @@ class SubprojectLockKeyTest(SubprojectBase):
         self.configure_two()
         legacy = self.base_project(repo)
         key = legacy['key']
+        self.scope_mission('app-web', key)
         for scope in ('main', 'app-web'):
             r = self.run_cli('acquire', '--dir', repo, '--session', 'local_' + scope, '--subproject', scope)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -3878,6 +3914,7 @@ print(json.dumps([lock._module('lock').subproject_of({}), lock._module('lock').s
         repo = self.repo('demo-repo')
         key = self.base_project(repo)['key']
         self.configure_two()
+        self.scope_mission('app-web', key)
         for scope in ('main', 'app-web'):
             r = self.run_cli('acquire', '--dir', repo, '--session', 'local_' + scope, '--subproject', scope)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -3915,6 +3952,8 @@ class SubprojectAcquireBase(SubprojectBase):
         }})
 
     def acquire(self, scope, session, directory=None):
+        if scope != 'main':
+            self.scope_mission(scope)
         return self.run_cli('acquire', '--dir', directory or self.repo_path, '--session', session,
                             '--subproject', scope)
 
@@ -4101,6 +4140,7 @@ class SubprojectRegistryTest(SubprojectAcquireBase):
 
     def test_custom_registry_stays_explicit_and_size_warning_uses_its_scope(self):
         custom = self.mkdir('custom-registry')
+        self.scope_mission('app-web')
         acquired = self.run_cli('acquire', '--dir', self.repo_path, '--session', 'local_app-web', '--subproject', 'app-web',
                                 '--registry', custom)
         self.assertEqual(acquired.returncode, 0, acquired.stderr)
@@ -4190,6 +4230,10 @@ class SubprojectSessionsBase(SubprojectAcquireBase):
         rows = data if command == 'sessions' else data['open']
         return sorted(r['id'] for r in rows)
 
+    def of_main(self):
+        """The sessions of `main` itself in the root's census, which covers every scope."""
+        return sorted(r['id'] for r in self.census('sessions', '--subproject', 'main') if r['subproject'] is None)
+
     def populate(self):
         """app-web by path, app-web by branch, marketing by explicit assignment at the root, main by default."""
         self.session('local_app', os.path.join(self.repo_path, 'app'))
@@ -4209,12 +4253,12 @@ class SubprojectAssignTest(SubprojectSessionsBase):
     def test_a_root_worker_is_assigned_by_either_id_form(self):
         self.session('local_root')
         self.session('local_other')
-        self.assertEqual(self.ids('main'), ['local_other', 'local_root'])
+        self.assertEqual(self.of_main(), ['local_other', 'local_root'])
         r = self.run_cli('assign', '--dir', self.repo_path, '--session', 'local_root', '--subproject', 'app-web')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith('ASSIGNED local_root -> app-web'), r.stdout)
         self.assertEqual(self.ids('app-web'), ['local_root'])
-        self.assertEqual(self.ids('main'), ['local_other'])
+        self.assertEqual(self.of_main(), ['local_other'])
         by_cli = self.run_cli('assign', '--dir', self.repo_path, '--session', 'cli_local_other', '--subproject',
                               'marketing')
         self.assertEqual(by_cli.returncode, 0, by_cli.stderr)
@@ -4278,7 +4322,7 @@ print(json.dumps([sub.read_assignment(projects.resolve({self.repo_path!r}), 'loc
             r = self.run_cli('beat', '--dir', self.repo_path, '--session', session, flag, helper)
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.ids('marketing'), ['local_box', 'local_closer'])
-        self.assertEqual(self.ids('main'), ['local_mainbox'])
+        self.assertEqual(self.of_main(), ['local_mainbox'])
         self.assertEqual(self.stored()['local_mainbox'], 'main')
 
     def test_no_declarations_write_nothing_on_helper_registration(self):
@@ -4294,13 +4338,16 @@ class SubprojectCensusTest(SubprojectSessionsBase):
         self.populate()
         self.assertEqual(self.ids('marketing'), ['local_mkt'])
         self.assertEqual(self.ids('app-web'), ['local_app', 'local_branch'])
-        self.assertEqual(self.ids('main'), ['local_main'])
+        everything = ['local_app', 'local_branch', 'local_main', 'local_mkt']
+        self.assertEqual(self.ids('main'), everything)
         for scope, expected in (('marketing', ['local_mkt']), ('app-web', ['local_app', 'local_branch']),
-                                ('main', ['local_main'])):
+                                ('main', everything)):
             self.assertEqual(self.ids(scope, 'open'), expected)
         rows = self.census('sessions', '--subproject', 'app-web')
         self.assertEqual({r['subproject'] for r in rows}, {'app-web'})
-        self.assertEqual({r['subproject'] for r in self.census('sessions', '--subproject', 'main')}, {None})
+        self.assertEqual({r['id']: r['subproject'] for r in self.census('sessions', '--subproject', 'main')},
+                         {'local_app': 'app-web', 'local_branch': 'app-web', 'local_mkt': 'marketing',
+                          'local_main': None})
 
     def test_the_scope_defaults_to_the_directory(self):
         self.populate()
@@ -4373,14 +4420,14 @@ class SubprojectClosingTest(SubprojectSessionsBase):
         base = self.base['key']
         self.assertEqual(self.closable('app-web'), (base + '--app-web', ['local_app']))
         self.assertEqual(self.closable('marketing'), (base + '--marketing', ['local_mkt']))
-        self.assertEqual(self.closable('main'), (base, ['local_main_worker']))
+        self.assertEqual(self.closable('main'), (base, ['local_app', 'local_main_worker', 'local_mkt']))
 
     def test_a_root_opened_supervisor_is_never_listed_by_a_sibling_scope(self):
         # the owner of `app-web` was opened at the repository root and never assigned: its directory says main
         self.session('local_app-web')
         for scope in ('main', 'marketing', 'app-web'):
             self.assertNotIn('local_app-web', self.closable(scope)[1], scope)
-        self.assertNotIn('local_app-web', self.ids('main'))
+        self.assertIn('local_app-web', self.ids('main'))
         self.assertNotIn('local_app-web', self.ids('marketing'))
         self.assertIn('local_app-web', self.ids('app-web'))
         listed = {r['id']: r['subproject'] for r in self.census('sessions', '--all-subprojects')}
@@ -4395,10 +4442,10 @@ class SubprojectClosingTest(SubprojectSessionsBase):
                                  'time': '2020-01-01T00:00:00+00:00', 'verdict': 'x'}) + '\n')
         self.session('local_old_marketing')
         self.session('local_old_marketing_box')
-        for scope in ('main', 'app-web'):
-            found = self.closable(scope)[1]
-            self.assertNotIn('local_old_marketing', found, scope)
-            self.assertNotIn('local_old_marketing_box', found, scope)
+        # the root closes what no live lock owns; a sibling never does
+        for found, check in ((self.closable('app-web')[1], self.assertNotIn), (self.closable('main')[1], self.assertIn)):
+            check('local_old_marketing', found)
+            check('local_old_marketing_box', found)
         self.assertIn('local_main_worker', self.closable('main')[1])
 
     def test_a_session_that_owns_a_live_lock_of_another_scope_is_never_closable_by_the_assigned_scope(self):
@@ -4415,9 +4462,9 @@ class SubprojectClosingTest(SubprojectSessionsBase):
         # titled as a supervisor of `marketing`, but registered in no lock and assigned to nothing: a superseded
         # supervisor of that scope. Its own scope may close it (or `release` would count it open for ever); no other can.
         self.session('local_ghost', title='Supervisora de demo-repo \u00b7 marketing', cwd=os.path.join(self.repo_path, 'marketing'))
-        self.assertIn('local_ghost', self.closable('marketing')[1])
-        for scope in ('main', 'app-web'):
-            self.assertNotIn('local_ghost', self.closable(scope)[1], scope)
+        for scope in ('marketing', 'main'):     # its own scope, and the root, which closes what no live lock owns
+            self.assertIn('local_ghost', self.closable(scope)[1], scope)
+        self.assertNotIn('local_ghost', self.closable('app-web')[1])
         # the root title belongs to main
         self.session('local_root_ghost', title='Supervisora de demo-repo')
         self.assertIn('local_root_ghost', self.closable('main')[1])
@@ -4450,7 +4497,7 @@ print(lock._module('subprojects').registered_scopes(p)['local_shared'])
         path = os.path.join(self.home, '.claude', 'supervisor', 'closable', self.base['key'] + '.json')
         with open(path) as fh:
             cache = json.load(fh)
-        self.assertEqual([e['id'] for e in cache['closable']], ['local_main_worker'])
+        self.assertEqual(sorted(e['id'] for e in cache['closable']), ['local_app', 'local_main_worker', 'local_mkt'])
 
     def test_a_root_closer_finds_its_registered_lock_in_wait_closer(self):
         for scope, closer in (('app-web', 'local_app_closer'), ('marketing', 'local_mkt_closer')):
@@ -4546,17 +4593,17 @@ class SubprojectWatchTest(SubprojectSessionsBase):
         own = self.watch('marketing', lambda: self.session('local_new_mkt', os.path.join(self.repo_path, 'marketing')))
         self.assertIn('NEW local_new_mkt', own)
         main_leak = self.watch('main', lambda: self.session('local_new_mkt2', os.path.join(self.repo_path, 'marketing')))
-        self.assertNotIn('NEW local_new_mkt2', main_leak)
+        self.assertIn('NEW local_new_mkt2', main_leak)   # the census of main is the whole project
 
     def test_allidle_is_independent_per_lock(self):
         self.acquire_all()
         self.session('local_busy_app', os.path.join(self.repo_path, 'app'), status='busy', updated=2 ** 42)
         main = self.watch('main', timeout='6', extra=('--all-idle-after', '1'))
         app = self.watch('app-web', timeout='4', extra=('--all-idle-after', '1'))
-        self.assertTrue(any(line.startswith('ALLIDLE') for line in main), main)
+        self.assertEqual([line.split()[0] for line in main], ['TIMEOUT'], main)   # the root counts app-web's as its own
         self.assertEqual([line.split()[0] for line in app], ['TIMEOUT'], app)
         announced = os.path.join(self.home, '.claude', 'supervisor', 'announced')
-        self.assertTrue(os.path.isfile(os.path.join(announced, self.base['key'] + '.allidle.json')))
+        self.assertFalse(os.path.exists(os.path.join(announced, self.base['key'] + '.allidle.json')))
         self.assertFalse(os.path.exists(os.path.join(announced, self.base['key'] + '--app-web.allidle.json')))
 
     def test_queued_job_events_filter_by_the_recorded_cwd(self):
@@ -4993,7 +5040,8 @@ print(json.dumps([key_of(lk.lock_containing(cwd, locks, session)) for session, c
 
     def ask(self, cli, cwd):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': cli, 'cwd': cwd,
-                   'tool_input': {'questions': []}}
+                   'tool_input': {'questions': [],
+                                  'metadata': {'source': 'ask-queue:' + admitted_question(self, 'Which one?')}}}
         out = self.python(LOADER + f"""
 lock = load('supervisor_lock')
 print(lock._module('hook').hook_decide({json.dumps(payload)!r}))
@@ -5076,7 +5124,7 @@ class SubprojectQuestionsWakeTest(SubprojectTitleBase):
 
     def add(self, scope, question, *extra):
         return self.queue('add', '--project', self.dirs[scope], '--question', question, '--default', 'Esperar',
-                          '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *extra)
+                          '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *DATUM, *extra)
 
     def call(self, body):
         return json.loads(self.python(LOADER + """
@@ -5086,6 +5134,46 @@ mod = lock._module
 askdue, qw, projects = mod('askdue'), mod('questions_wake'), mod('projects')
 view = lambda scope: projects.resolve_supervision(%r, scope)
 """ % self.repo_path + body))
+
+    def test_no_reminder_asks_for_a_questions_session_with_nothing_to_ask(self):
+        body = """
+owner = dict(view('app-web'), state='running')
+print(json.dumps(mod('lock').lacks_mailbox(owner)))
+"""
+        self.assertFalse(self.call(body))
+        self.queue('add', '--project', self.dirs['app-web'], '--question', 'no reason', '--default', 'a', '--why', 'b', '--blocks', 'c')
+        self.add('marketing', 'of another scope')
+        self.assertFalse(self.call(body))
+        asked = self.add('app-web', 'admitted')
+        self.assertTrue(self.call(body))
+        self.queue('asked', asked, '--to', 'local_q')
+        self.assertTrue(self.call(body))
+        self.queue('answer', asked, '--text', 'Sí')
+        self.assertFalse(self.call(body))
+
+    def test_a_due_question_brings_back_the_archived_session_and_opens_no_other(self):
+        self.add('app-web', 'web order', '--order', 'ya')
+        app = os.path.join(self.tmp, 'app', 'a', 'b')
+        os.makedirs(app, exist_ok=True)
+
+        def record(name, scope, archived, at):
+            with open(os.path.join(app, f'{name}.json'), 'w') as fh:
+                json.dump({'sessionId': name, 'cwd': self.repo_path, 'isArchived': archived, 'lastActivityAt': at,
+                           'title': f'Sesión de preguntas de demo-repo · {scope}'}, fh)
+        body = """
+import os
+os.environ['SUPERVISOR_APP_SESSIONS_GLOB'] = %r
+owner = dict(view('app-web'), state='running', session_id='local_sup', mailbox=%r, project='demo-repo')
+print(json.dumps(askdue.askdue_line(view('app-web'), owner=owner)))
+"""
+        line = lambda box: self.call(body % (os.path.join(self.tmp, 'app', '*', '*', 'local_*.json'), box))
+        record('local_old', 'App and web', True, 1)
+        record('local_last', 'App and web', True, 2)
+        record('local_mkt', 'marketing', True, 3)
+        self.assertIn('`unarchive_session` de local_last', line(None))
+        self.assertIn('beat --session local_sup --mailbox local_old', line('local_old'))
+        record('local_old', 'App and web', False, 1)
+        self.assertNotIn('unarchive_session', line('local_old'))
 
     def test_a_due_entry_of_another_scope_is_not_an_askdue_for_this_lock(self):
         web = self.add('app-web', 'web order', '--order', 'ya')

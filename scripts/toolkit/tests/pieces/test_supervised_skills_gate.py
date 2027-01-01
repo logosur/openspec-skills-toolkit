@@ -162,7 +162,7 @@ class WorkSessionTest(SkillsBase):
     def test_a_session_of_the_project_is_held_until_both_skills_are_loaded(self):
         reason = self.tool()
         for part in ('Supervisora de demo', 'local_sup', '`supervisa-sesiones` y `multiagente`',
-                     'reference/sesion-supervisada.md', 'No tomes el cerrojo'):
+                     'reference/cometido.md', 'No tomes el cerrojo'):
             self.assertIn(part, reason)
         self.load('supervisa-sesiones')
         reason = self.tool()
@@ -326,7 +326,7 @@ class HelperSessionTest(SkillsBase):
                              'No tomes el cerrojo'):
                     self.assertIn(part, text, local)
                 self.assertNotIn('multiagente', text)
-                self.assertNotIn('sesion-supervisada.md', text)
+                self.assertNotIn('cometido.md', text)
             self.load('supervisa-sesiones', session=cli)
             self.assertIsNone(self.tool(session=cli), local)
             self.assertIsNone(self.prompt('hola', session=cli), local)
@@ -445,7 +445,7 @@ class EvidenceTest(SkillsBase):
     def test_a_load_older_than_the_supervised_role_does_not_count(self):
         """It loaded the skill when the skill had no such role, so it never got it. Only that skill, and only what the
         transcript says: a load the gate saw stays."""
-        role = os.path.join(self.home, '.claude/skills/supervisa-sesiones/reference/sesion-supervisada.md')
+        role = os.path.join(self.home, '.claude/skills/supervisa-sesiones/reference/cometido.md')
         self.write(role, 'x')
         half_hour_ago = time.time() - 1800
         os.utime(role, (half_hour_ago, half_hour_ago))
@@ -460,7 +460,7 @@ class EvidenceTest(SkillsBase):
         self.assertIsNone(self.tool(transcript_path=self.transcript(*BOTH, ago_s=3600)))
 
     def test_the_census_marks_a_load_older_than_the_supervised_role(self):
-        self.write(os.path.join(self.home, '.claude/skills/supervisa-sesiones/reference/sesion-supervisada.md'), 'x')
+        self.write(os.path.join(self.home, '.claude/skills/supervisa-sesiones/reference/cometido.md'), 'x')
         slug = re.sub(r'[^A-Za-z0-9-]', '-', self.repo)
         shutil.move(self.transcript(*BOTH), os.path.join(self.mkdir(f'projects/{slug}'), 'cli-a.jsonl'))
         row, = [line for line in self.lock_cli('sessions', '--dir', self.repo).stdout.splitlines() if 'local_a' in line]

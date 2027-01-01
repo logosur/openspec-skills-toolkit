@@ -166,6 +166,23 @@ def declarations(project):
         return {}
 
 
+def whole_project(project):
+    """True for the `main` view of a repository with declared subprojects: the root's, which covers every scope (H5)."""
+    return 'subproject' in project and project['subproject'] is None
+
+
+def scope_keys(project):
+    """The lock keys whose holds and parks count in this view: for the root those of every declared scope, then its own;
+    for a scope the root's, then its own. Its own comes last, so that it wins."""
+    own = project['key']
+    if 'subproject' not in project:
+        return [own]
+    base = project.get('base_key') or own
+    if whole_project(project):
+        return [f'{base}--{sid}' for sid in declarations(project)] + [own]
+    return [base, own]
+
+
 def queue_scope(project):
     """The `ask-queue --subproject` value of a scoped view: `main` or the id; None for an unscoped project, whose
     queue is read whole, exactly as before."""
@@ -465,7 +482,7 @@ def held_scope_fn(project):
     from . import census  # local: census imports this module
 
     own = set()
-    for row in census.collect_sessions(project, True, {}):
+    for row in census.of_own_scope(project, census.collect_sessions(project, True, {})):
         own.update(i for i in (row.get('id'), row.get('cli')) if i)
     return lambda session: session in own
 

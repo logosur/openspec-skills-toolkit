@@ -72,6 +72,24 @@ class SubprojectRevivalTest(RevivalBase):
             self.assertIn(f'`supervisor-lock wait --subproject {scope}`', target['message'])
             self.assertEqual(target['message'].count('--subproject'), 1)
 
+    def test_whoever_ended_its_mission_is_not_woken_nor_told_dead(self):
+        self.acquire_all()
+        made = self.scope_mission('app-web')
+        path = os.path.join(self.home, '.claude', 'supervisor', 'missions', self.base['key'], made + '.json')
+        with open(path) as fh:
+            mission = json.load(fh)
+        mission.update(state='done', carrier={'kind': 'session', 'id': 'local_app-web'})
+        with open(path, 'w') as fh:
+            json.dump(mission, fh)
+        self.age(1200)
+        plan = self.revive()
+        self.assertEqual(sorted(t['key'] for t in plan['targets']), sorted(self.key(s) for s in ('main', 'marketing')))
+        self.assertIn(f'ENDED local_app-web {self.key("app-web")}', '\n'.join(plan['notes']))
+        self.assertNotIn(self.key('app-web'), self.revive_state())
+        out = self.run_cli('watchdog', env={'SUPERVISOR_WATCHDOG_CLOUD': '0'})
+        self.assertIn(f'DEAD {self.key("marketing")} ', out.stdout)
+        self.assertNotIn(self.key('app-web'), out.stdout)
+
     def test_attempts_and_waits_are_kept_per_scoped_key(self):
         self.acquire_all()
         self.age(1200)

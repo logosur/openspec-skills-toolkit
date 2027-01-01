@@ -24,7 +24,7 @@ Loads on `/repasa-spec [<slug>]` or trigger phrases below.
 
 - First kebab-case token after `repasa-spec` (optional `/`, whitespace only).
 - Folder: `openspec/changes/<slug>/`.
-- Missing slug → ask once — stop.
+- Missing slug → use the change this conversation works on or, with none, the unfinished one worked on most recently (`openspec list --json`); say which and go on. With none at all, stop and say so.
 - **Mode A only** — ad-hoc gap Mode B is **not** valid for this pipeline (slug must be known upfront).
 
 ## Sequential pipeline (strict order — no parallelism)
@@ -107,7 +107,7 @@ Combine with **`hazlo-en-modo-multiagente.mdc`**.
 
 | Blocker | Pipeline action |
 |---------|-----------------|
-| No slug | Ask once — stop |
+| No slug and no change to resume | Stop and say so |
 | Phase 1: change folder missing | Stop before Phase 2 |
 | Phase 2: validation fails, readiness is unproven or tasks are missing | Stop before Phase 3 |
 | Phase 3: mid-apply blocker | Run Phase 4 anyway — report partial |

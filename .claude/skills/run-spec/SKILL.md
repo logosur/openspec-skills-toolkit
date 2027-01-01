@@ -11,7 +11,7 @@ disable-model-invocation: true
 > **Delegates to:** `prepara-tarea` · `repasa-spec` (gaps → mejora → aplica → gaps) · `ejecuta-tests-reporte` · the project's deploy command (override `## Deploy`)
 > **Stack:** resolve every runtime command from the target project — `.claude/skills/00-openspec-stack-agnostic/SKILL.md`
 
-You are running **run-spec**: drive one OpenSpec change from a plain description to a feature deployed to pre-production **unattended**, stopping only on a real blocker, and closing with a machine-readable verdict.
+You are running **run-spec**: drive one OpenSpec change from a plain description to a feature deployed to pre-production **unattended**, stopping only on a blocker of §10, and closing with a machine-readable verdict.
 
 This skill **orchestrates**. It does not re-implement gap analysis, hydration, apply, testing or deploy — each phase is delegated to the canonical skill/command that already owns it.
 
@@ -66,12 +66,13 @@ Phases run **one after another**. A phase starts only when the previous one reac
 | `--max-iter N` | Optional. `1 ≤ N ≤ 5`; `N > 5` clamps to 5 and is logged. Default **3**. |
 | `description` | Everything after line 1, verbatim, newlines preserved. Flags are **never** part of the description. |
 
-**Clarification rules (ask once, then stop):**
+**When something is missing, derive it; do not ask:**
 
 | Condition | Action |
 |-----------|--------|
-| Slug missing or not kebab-case | Ask once for a kebab-case slug — stop, create nothing |
-| Description empty **and** `openspec/changes/<slug>/` does **not** exist | Ask once for the description — stop |
+| Slug missing or not kebab-case, with a description | Derive a kebab-case slug from the description, say which, go on |
+| Nothing on the line | Resume the unfinished change this conversation or `openspec list --json` shows as worked on most recently, say which, go on. With no unfinished change, stop with `BLOCKED (nothing to build)` and create nothing |
+| Description empty **and** `openspec/changes/<slug>/` does **not** exist | Use what the conversation or the brief says about it. If neither says anything, `BLOCKED (no description for <slug>)`, and create nothing |
 | Description empty **and** the folder exists | **Resume mode** — do not ask |
 
 ### Open or create the state file
@@ -256,17 +257,19 @@ Run-spec verdict: <VERDICT>
 
 | Condition | Action |
 |-----------|--------|
-| Missing/invalid slug, or missing description on a new change | Ask once — stop |
-| Missing credentials or human-only access | `BLOCKED (<reason>)` |
+| Nothing to build: no slug, no description and no unfinished change | `BLOCKED (nothing to build)` (P0) |
+| Missing credentials or human-only access | Finish every task that does not need it, record it (below), then `BLOCKED (<reason>)` |
 | OpenSpec CLI unavailable in the target project | `BLOCKED (openspec CLI unavailable)` — name the missing binary |
-| Ambiguous product decision that cannot be inferred safely | `BLOCKED (ambiguous …)` |
-| Ambiguous test failure (spec/code/test disagree) | `BLOCKED (ambiguous test failure)` |
-| Destructive or high-risk operation needing confirmation | `BLOCKED` — ask, never assume |
+| Ambiguous product decision | **Not a stop.** Decide from the written sources; if they do not settle it, take the option you would recommend; if you cannot tell, use `panel-de-decision`. Apply it and record it. Only when the panel cannot determine it either and going on could do harm: leave out that piece, record it, finish the rest |
+| Ambiguous test failure (spec/code/test disagree) | The specification decides. Only if it says nothing and neither the sources nor a panel settle it: `BLOCKED (ambiguous test failure)` |
+| Destructive or hard-to-recover operation without a written authorization | Do **not** do it. Record it, finish everything that does not depend on it; `BLOCKED (<operation> not authorized)` only if the change cannot be completed without it |
 | No deploy command in the project | `READY TO DEPLOY (no deploy command)` |
 | Deploy fails | Follow the release procedure and report the verified rollback status |
 | Explicit user interrupt | Stop, persist state, report progress |
 
 Ordinary fixable failures (a red test, a lint error, a missing import, an unchecked task) are **not** stop conditions — fix forward within the budget.
+
+**To record** is to note it where the developer will see it, without stopping for an answer: a decision with `ask-queue decide`, and something only he can authorize or provide with `ask-queue add` and the default «No hacerlo». Where that tool is not installed, in `RUN-LOOP.md` and the final report.
 
 Every blocker appears in **both** `RUN-LOOP.md` and the final report. Partial state is never hidden.
 
