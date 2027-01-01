@@ -637,6 +637,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_what_was_written_before_the_switch_is_no_proof_that_it_works
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_one_that_works_was_told_or_is_asleep_gets_nothing
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_one_that_cannot_be_read_for_a_moment_is_not_lost
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_turn_that_ended_by_itself_was_not_cut
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_row_that_left_for_a_reason_that_is_over_comes_back_at_the_next_claim
 - id: AS-HIS-NO
   statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.
