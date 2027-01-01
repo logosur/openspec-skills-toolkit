@@ -24,6 +24,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
@@ -979,8 +980,8 @@ class ReportStampHookTest(TitlesBase):
         script = os.path.join(self.mkdir('fake-watcher'), 'supervisor-lock')
         with open(script, 'w') as fh:
             fh.write('#!/bin/sh\nsleep 60\ntrue\n')
-        proc = subprocess.Popen(['/bin/sh', script, 'wait', '--owner', 'local_sup', '--timeout', '600'], env=env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        proc = tied_popen(['/bin/sh', script, 'wait', '--owner', 'local_sup', '--timeout', '600'], env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(proc.wait)
         self.addCleanup(os.killpg, proc.pid, 9)   # the shell and its `sleep`, both started by this test
         time.sleep(0.3)

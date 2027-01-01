@@ -216,3 +216,53 @@ The clock belongs to the waiting loop, as the one of an unmet memory need. It ad
 let it in, so the time in which another rule says no is not in it, save the pause after another start: it ends by itself, and a stream
 of short jobs would begin another for ever. For the same reason no short job enters while a reserved first one waits for it. Two looks in a row without a free slot start it again; one does not,
 because whoever reads the slots takes the lock of a free one for an instant. The simulator of the policy has it too.
+
+## D16 — A waiter goes on with what is installed (LR26)
+
+The first version of this change was installed with three jobs in the queue, and none of them knew: a job decides its own turn, with the
+code it loaded when it arrived. Reading one more value on every poll (LR1) only moves the problem to the next one, so the process loads the
+whole program again. `exec` keeps the pid and the open lock of the ticket, which is what the other waiters look at, so for them nothing
+happens. What is not on disk travels in one variable of the environment that the new program takes out at once: the clocks, and which ticket
+is its own.
+
+The danger is to lose a job that has waited for an hour. So the waiter first asks the installed program, in another process, whether it takes
+this handover: one that is half installed, broken, or older than this rule (a rollback) gives no such answer, and the waiter goes on as it
+was. The trial reads the command line of the job too, because an option may be gone, and the files are looked at once more after it. It asks
+again after five minutes, or when the files change. A job of before this rule cannot learn it: it ends its wait as it began.
+
+Three things of the same process change with `exec` and had to be put back. `/proc` shows the environment of the last start, and the end of a
+job stops what carries its mark there, so a detached job goes on without the mark of the job that asked for it, as it began. The handlers
+of the signals are gone until the new program sets its own, so the signals wait meanwhile. And for a millisecond the process has no command
+line, so who asks whether a detached job is alive looks twice before it says no.
+
+Discarded: a process of the machine that decides all the turns. It would know every change at once, but it is one more thing that can stop,
+and today a queue has no owner that can die.
+
+## D17 — The slots that others wait for (LR27)
+
+With two slots, a job of weight 2 filled the pool, and that was the condition to give one back after half an hour. With a third slot the
+condition never holds: the job keeps two of three for hours while others wait. What matters is that somebody waits for a slot, and the
+ticket of a waiter already says it (`reason`). A waiter that lacks memory or finds the processor full would not enter with one more, and
+the job would only look smaller than it is, so it keeps them. The ticket is not enough to know it: with no slot free, a waiter never gets as
+far as asking for memory. So the long job asks the same rules that admit everybody, with its own slots taken as free, and gives them back
+only when somebody starts with them.
+
+## D18 — The machine of a result (LR28)
+
+The same suite took from 31 to 37 minutes, and nothing in the result said why. Two figures tell the cases apart: a processor that is idle
+half of the time (the tests wait for something, so more of them fit at a time) and one that the host shares (nothing to correct here). They
+come from `/proc/stat` before and after the command, for the whole machine, which in the cloud is only for the run.
+
+## D19 — What a job writes (LR29)
+
+`stalled` came from two signs, processor and output, and a job that saves pictures gives neither: it waits for a browser and prints at the
+end. The kernel already counts what each process sends to disk and adds the finished children to who waited for them, so it costs one small
+file per process and nobody walks folders. `write_bytes` and not `wchar`: the second also counts pipes and terminals, where a job that only
+talks to itself would look alive. Less than 1 MiB is not proof of work (a browser left open touches its profile), and that is why it says
+`unknown` and not `progressing`. The figure is a running total, so unlike the processor sample it does not age: a job that wrote once and
+hung is `stalled` also for who looks every quarter of an hour.
+
+## D20 — The list of tests, not only their number
+
+The guard of the full suite compared two numbers, so a lost test and a new one that ran twice would cancel out. It compares names now, and
+says which ones are missing. The mark it prints lets two runs be compared without carrying seven thousand names.

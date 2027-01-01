@@ -60,6 +60,7 @@
     "full_suite": "full",
     "base": "origin/main",
     "setup": "bash scripts/cloud/setup.sh",
+    "here": true,
     "tests": [
       "scripts/toolkit/tests/**/test_*.py"
     ],
@@ -74,7 +75,8 @@
     ],
     "full_on": [
       "install.sh",
-      "scripts/toolkit/**",
+      "scripts/toolkit/*.py",
+      "scripts/toolkit/tests/**",
       "global/modules/**",
       "global/settings/**",
       "global/systemd/**",
@@ -291,7 +293,9 @@
       "scripts/*.py",
       "scripts/*.yaml",
       "scripts/stress-selftest.sh",
-      "scripts/cloud/README.md"
+      "scripts/cloud/README.md",
+      "scripts/cloud/suite-seconds.json",
+      "scripts/toolkit/behaviors/**"
     ],
     "max_tests": 60,
     "timeout_min": 30

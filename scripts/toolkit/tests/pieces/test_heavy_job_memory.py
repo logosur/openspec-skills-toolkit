@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 SANDBOX = tempfile.mkdtemp(prefix='heavy-job-memory-home-')
@@ -388,8 +389,8 @@ class NeedMemoryTest(MemoryCase):
                               timeout=timeout)
 
     def spawn(self, *argv):
-        proc = subprocess.Popen([sys.executable, SCRIPT, *argv], env=self.run_env, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = tied_popen([sys.executable, SCRIPT, *argv], env=self.run_env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 

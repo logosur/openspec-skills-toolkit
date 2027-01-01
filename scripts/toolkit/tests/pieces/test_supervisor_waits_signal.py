@@ -11,6 +11,7 @@ import time
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_supervisor_waits import LOOP, WaitsBase
+from scripts.toolkit.tests.pieces._tied import tied_popen
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 
@@ -28,8 +29,7 @@ def stop(proc):
 
 def spawn(argv):
     """A process of the test, in its own session and without the runner's stdin, stdout or stderr."""
-    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+    return tied_popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 class SignalBase(WaitsBase):
