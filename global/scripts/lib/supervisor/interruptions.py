@@ -7,6 +7,8 @@ the conversation, see `missing`) and `queue(ids)`, which answers {id: item} or r
 What no code here can tell: whether the rule quoted is the one that applies, whether the datum could still be found, or
 whether the same matter was settled before. Those pass."""
 import re
+import time
+from datetime import datetime, timezone
 
 from . import answered, util
 
@@ -14,6 +16,7 @@ REASONS = ('authorization', 'datum', 'asked', 'radical', 'undetermined', 'cost')
 UNANSWERED = ('open', 'asked')
 MIN_WORDS = 3                   # shorter than this says nothing: «looked», «a rule»
 PANEL_MIN = 2                   # members of the smallest panel
+PROOF_H = 24                    # a proof older than this is checked again before he is asked
 NOTHING = ('nada', 'nothing', 'none', 'ninguno', 'ninguna', 'ningun', 'no', 'n', 'na')
 RECOMMENDED = re.compile(r'\((?:recomendad[oa]|recommended)\)', re.I)
 UNDETERMINED_VOTE = re.compile(r'^(?:undetermined|indeterminad[oa]|no se puede (?:saber|determinar)|cannot (?:tell|determine))\b')
@@ -46,6 +49,24 @@ def said_something(text):
 
 def confirms_what_is_done(default):
     return bool(CONFIRMS.match(' '.join(words(default))))
+
+
+def out_of_date(stamp, now):
+    """Why a proof of that date has to be checked again: 'day' when it is older than PROOF_H or has no date that can be read,
+    'period' when a month began since (limits and budgets start again at 00:00 UTC of day 1), else ''."""
+    try:
+        proved = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return 'day'
+    current = datetime.fromtimestamp(now, timezone.utc)
+    if (current - proved).total_seconds() > PROOF_H * 3600:
+        return 'day'
+    return 'period' if (proved.year, proved.month) < (current.year, current.month) else ''
+
+
+def proof_to_check(item, now):
+    """Like `out_of_date` for an admitted item. The batch of an expensive resume is read again each time: never old."""
+    return '' if item.get('resume') else out_of_date(item.get('proved_ts') or item.get('ts'), now)
 
 
 def _authorization(item, read):
@@ -126,6 +147,8 @@ EXPLAIN = {
     'reason': ('--reason', 'one of ' + ', '.join(REASONS)),
     'tried': ('--tried', 'what this session and its subagents already tried or read, in a sentence (for `datum`, where it was '
                          'looked for)'),
+    'as-of': ('--as-of', 'the proof is older than a day, from before this month, or has no date that can be read: check it again '
+                         'now and say what you found'),
     'rule': ('--rule and --says', 'the file of the rule that reserves it to him and its sentence, or --denied with the words '
                                   'of the control that denied it here'),
     'rule-unsaid': ('--says', 'that sentence is not in the file --rule names'),
@@ -227,13 +250,13 @@ def _marked(event):
             for o in q.get('options') or [] if isinstance(o, dict) and RECOMMENDED.search(str(o.get('label') or ''))]
 
 
-def judge(event, queue):
+def judge(event, queue, now=None):
     """(code, what is wrong in Spanish) of a question that may not be opened, or None. Raises what `queue` raises."""
     ids, questions = named_ids(event), asked_texts(event)
     card = event.get('tool_name') != 'AskUserQuestion'
     if not ids:
         return 'unnamed', 'no nombra ninguna pregunta de la cola: ' + quoted(questions)
-    found = queue(ids)
+    found, now = queue(ids), time.time() if now is None else now
     items, wrong = [], []
     for one in ids:
         item = found.get(one)
@@ -245,6 +268,10 @@ def judge(event, queue):
             wrong.append(f'{one} no tiene un motivo admitido')
         elif item.get('stale'):
             wrong.append(f'{one}: ' + '; '.join(explain(item['stale'])))
+        elif proof_to_check(item, now):
+            since = 'de antes de este mes' if proof_to_check(item, now) == 'period' else f'de hace más de {PROOF_H} horas'
+            wrong.append(f'la prueba de {one} es {since}: compruébala otra vez y, si sigue valiendo, '
+                         f'`~/.claude/scripts/ask-queue recheck {one} --tried …`')
         elif card and item.get('card_shown'):
             return 'card-repeated', f'{one} ya se le enseñó así al final de un turno y no la ha contestado; sigue abierta en la cola'
         else:

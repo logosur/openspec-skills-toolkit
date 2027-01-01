@@ -6,6 +6,7 @@ hook. The five cases that only the second delivery can stop are expected to pass
 import json
 import sys
 import unittest
+from datetime import datetime, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -23,6 +24,7 @@ RESERVED = 'money outside a budget and changes of the whole server are his'
 TYPED = ['Haz la biblioteca. Quiero elegir yo cada regla, en diálogos.', 'Debatamos lo que no esté claro.']
 DENIED = ['cross-project-message-gate: «x» is of another project; he confirms it in a dialog']
 TRIED = 'read the rules of the project and the notes'
+NOW = datetime.now(timezone.utc).isoformat()
 
 
 def proof(case, lacking=None):
@@ -87,7 +89,7 @@ def verdict(case):
     lacks = interruptions.missing(proof(case), read)
     if lacks:
         return 'deny', '; '.join(interruptions.explain(lacks))
-    item = dict(proof(case), id=ID, question=case['text'], status='open', admitted=case['reason'],
+    item = dict(proof(case), id=ID, question=case['text'], status='open', admitted=case['reason'], proved_ts=NOW,
                 card_shown=bool(case.get('shown_before')))
 
     def queue(ids):
@@ -155,7 +157,7 @@ class MissingTest(unittest.TestCase):
 
 class JudgeTest(unittest.TestCase):
     def item(self, reason='datum', **more):
-        return {'question': 'Which phone goes on the page?', 'status': 'open', 'admitted': reason, **more}
+        return {'question': 'Which phone goes on the page?', 'status': 'open', 'admitted': reason, 'proved_ts': NOW, **more}
 
     def ask(self, *texts, ids='q20270101-aaaaaa'):
         args = {'questions': [{'question': t, 'options': []} for t in texts], 'metadata': {'source': f'ask-queue:{ids}'}}

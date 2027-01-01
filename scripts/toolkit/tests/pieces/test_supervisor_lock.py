@@ -427,7 +427,7 @@ def admitted_question(test, question, reason='datum', **more):
     test.env.setdefault('ASK_QUEUE_DIR', os.path.join(test.tmp, 'ask-queue'))
     test.env['ASK_QUEUE_BIN'] = ASK_QUEUE
     os.makedirs(test.env['ASK_QUEUE_DIR'], exist_ok=True)
-    item = {'id': f'q20270101000000-{uuid.uuid4().hex[:6]}', 'ts': '2027-01-01T00:00:00+00:00', 'project': '/p',
+    item = {'id': f'q20270101000000-{uuid.uuid4().hex[:6]}', 'ts': datetime.now(timezone.utc).isoformat(), 'project': '/p',
             'question': question, 'default': 'd', 'blocks': 'b', 'status': 'open', 'admitted': reason, **more}
     with open(os.path.join(test.env['ASK_QUEUE_DIR'], 'p-x.jsonl'), 'a') as fh:
         fh.write(json.dumps(item) + '\n')

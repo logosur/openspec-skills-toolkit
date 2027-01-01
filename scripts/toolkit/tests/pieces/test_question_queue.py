@@ -195,9 +195,12 @@ class ReasonTest(QuestionBase):
         flags = ('--reason', 'authorization', '--tried', 'read the rules twice', '--rule', self.rule, '--says', RESERVED,
                  '--key', 'k')
         self.assertEqual(self.put(*flags).returncode, 0)
+        self.assertEqual(self.put(*flags).returncode, 0)        # the same item and its proof still holds
+        self.assertEqual(len(self.items()), 1)
         with open(self.rule, 'w') as fh:
             fh.write('nothing is reserved')
-        self.assertEqual(self.put(*flags).returncode, 0)        # the same item: nothing to judge
+        self.assertEqual(self.put('--key', 'k').returncode, 0)  # without a reason there is no proof to look at
+        self.assertEqual(self.items()[0]['admitted'], 'authorization')
         self.assertEqual(self.put('--key', 'k', question='Something else?').returncode, 2)
         self.assertNotIn('admitted', self.items()[0])
 
