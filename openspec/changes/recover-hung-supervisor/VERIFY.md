@@ -79,6 +79,10 @@ row of this table has been seen. Both keys are in `supervision.json`.
 
 `off` in `recovery.mode` stops new attempts at any time; a message already owed still goes.
 
+**The probe cannot pass yet.** `recover --probe` holds the gate and records each way from what the hook `recovery-hold`
+writes; the hook (task 3.4b) is not written, and with it the daily check of the records against its list and the notice of
+a held session that answers by itself (rest of task 3.4c). So with both keys on, today's machine still only tells.
+
 ## Not verifiable here
 
 - What makes the application freeze: it was seen once, without a cause (A6).

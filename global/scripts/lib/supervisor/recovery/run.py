@@ -5,7 +5,7 @@ import hashlib
 import os
 import time
 
-from . import facts, record, rules, texts
+from . import facts, probe, record, rules, texts
 from .. import human_turns, lock, revival, settings, transcripts, util
 
 SLEEP_S = 5
@@ -474,6 +474,14 @@ def _listing(machine):
 
 
 def cmd_recover(args):
+    if getattr(args, 'probe', False):
+        if args.way or args.of:
+            if not (args.way and args.of):
+                util.die('recover --probe: give both --way and --of, or neither', 2)
+            print(probe.observe(args.way, args.of))
+            return
+        probe.report()
+        return
     machine = facts.Machine()
     if args.list:
         print('\n'.join(_listing(machine)))

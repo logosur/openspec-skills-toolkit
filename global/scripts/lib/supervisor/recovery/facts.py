@@ -92,7 +92,8 @@ class Machine:
             from . import probe
         except ImportError:
             return 'the probe of design D22 is not there yet'
-        return probe.not_passed(project)
+        why = probe.not_passed(project)
+        return why and f'the probe of design D22 has not passed: {why}'
 
     # ------------------------------------------------------------------------------------------------- the session
 

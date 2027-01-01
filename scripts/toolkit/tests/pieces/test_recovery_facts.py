@@ -88,7 +88,9 @@ class InventoryTest(Base):
                 self.assertIsNone(self.answer(text, code))
 
     def test_without_the_reader_of_steps_there_is_no_turn(self):
-        self.assertIsNone(self.facts.Machine().turn(self.write(self.path('t.jsonl'), '')))
+        inventory = self.facts.__name__.rsplit('.', 2)[0] + '.inventory'
+        with mock.patch.dict(sys.modules, {inventory: None}):     # importing it fails
+            self.assertIsNone(self.facts.Machine().turn(self.write(self.path('t.jsonl'), '')))
 
 
 class SupervisorTest(Base):

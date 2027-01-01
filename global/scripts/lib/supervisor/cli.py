@@ -271,6 +271,9 @@ def build_parser():
     p.add_argument('--ack', metavar='PROJECT', help='the developer has seen the notice; with --order')
     p.add_argument('--rearm', metavar='PROJECT', help='open the budget of the day again; with --order')
     p.add_argument('--order', metavar='WORDS', help='the words the developer has just written')
+    p.add_argument('--probe', action='store_true', help='which ways of opening a turn the hold has been proven to stop')
+    p.add_argument('--way', help='with --probe and --of: record what that session just showed for this way')
+    p.add_argument('--of', metavar='CLI_ID', help='with --probe --way: the throwaway session')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.set_defaults(recovery=recover_run)
     p.add_argument('--plan', action='store_true',
