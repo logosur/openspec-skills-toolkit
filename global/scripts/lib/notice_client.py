@@ -7,7 +7,8 @@
 
 A key names a situation: posting it again updates the same notice, and `resolve` takes it away. `needs` makes it a
 decision (`notice --help` says what it takes). With the module `notices` the matter goes to its store, and its service
-decides if and when it comes out; without that module it is an ordinary notice, which nobody takes away.
+decides if and when it comes out; without that module, or while it fails, it is an ordinary notice, which nobody takes away:
+the next one of its key takes its place.
 
 `$NOTICE_BIN` names another program in place of `scripts/notice` (tests).
 
@@ -16,6 +17,7 @@ Nothing here raises, and a notice takes LIMIT_S at most, whatever fails. `post` 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pwd
@@ -53,12 +55,19 @@ def desktop_env(env=None) -> dict:
     return {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **env}
 
 
-def _run(argv, limit=None) -> bool:
+def _output(argv, limit=None):
+    """What it printed, or None if it did not work."""
     env = desktop_env()
     try:
-        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env).returncode == 0
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env,
+                              text=True, errors='replace')
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _run(argv, limit=None) -> bool:
+    return _output(argv, limit) is not None
 
 
 def _command(argv) -> str:
@@ -77,7 +86,7 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
             return False
         return bool(argv) and _run([*argv, title, text])
     started = time.monotonic()
-    plain = (title, text, app, needs and severity == 'high', action)
+    plain = (key, title, text, app, needs and severity == 'high', action)
     if not os.access(NOTICE, os.X_OK):
         return _plain(*plain)
     argv = [NOTICE, 'post', '--severity', severity]
@@ -124,10 +133,41 @@ def _notify_send():
     return next((p for p in places if os.access(p, os.X_OK) and os.path.basename(os.path.realpath(p)) != STAND_IN), None)
 
 
-def _plain(title, text, app, urgent, action, limit=None) -> bool:
+def _place(key) -> str:
+    """The file with the identifier that the notice of this key has on the desktop. It lasts what those identifiers last: the
+    folder of the session of the user, which goes with it."""
+    folder = os.path.expanduser(os.environ.get('NOTICES_HOME') or '~/.claude/state/notices') if rehearsal() else \
+        os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    return os.path.join(folder, 'claude-plain-notices', hashlib.sha256(str(key).encode(errors='replace')).hexdigest()[:24])
+
+
+def _shown(place) -> str:
+    try:
+        with open(place, encoding='ascii') as fh:
+            found = fh.read(20).strip()
+        return found if found.isdecimal() else ''
+    except (OSError, ValueError):
+        return ''
+
+
+def _plain(key, title, text, app, urgent, action, limit=None) -> bool:
+    """An ordinary notice, in the place of the one of this key: one that repeats never piles up."""
     sender = _notify_send()
     if not sender:
         return False
     if action:
         text = f"{text}\n{action['label']}: {_command(action['argv'])}"
-    return _run([sender, '-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text], limit)
+    end, place = time.monotonic() + (limit or LIMIT_S), _place(key)
+    last, notice = _shown(place), ['-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text]
+    out = _output([sender, '-p', *(['-r', last] if last else []), *notice], limit)
+    if out is None:     # an old one cannot do it, and a repeated notice is better than none
+        left = end - time.monotonic()
+        return left > 0 and _run([sender, *notice], left)
+    if out.strip().isdecimal() and out.strip() != last:
+        try:
+            os.makedirs(os.path.dirname(place), mode=0o700, exist_ok=True)
+            with open(place, 'w', encoding='ascii') as fh:
+                fh.write(out.strip())
+        except OSError:
+            pass
+    return True

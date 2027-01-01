@@ -268,6 +268,10 @@ The client uses the real `notify-send` by absolute path, always replacing its ow
 an informative one stays in the list. The same key and state is not repeated within `repeat_s`. Pressing it opens nothing,
 because nobody is listening: the text ends with the command that does (`notice open`).
 
+Without the module, or when its program fails, the client uses `notify-send` by itself. Each key keeps its own place there:
+the identifier that the desktop gave is kept in the folder of the session of the user, which ends with those identifiers, and
+the next notice of the key takes its place. A `notify-send` that cannot do it sends it as any other.
+
 A sender waits 5 s at most, all attempts included, and the way round the center never goes through the stand-in, which would
 ask the center again.
 
@@ -305,14 +309,14 @@ goes to the real program too.
 | account switch, no usage | `account:usage` | informative until that time: nothing can be decided about it | time, usage back, another switch |
 | account switch, summary | `account:switch`, state = event | informative | life |
 | account switch that needs a person (sign in, last resort) | `account:incomplete`, state = cause (`login`, `stopped`) | `hand` | a session claims the switch, the switch ends, another one starts, or the sign-in works; `--until` the switch expires. A supervisor that only this notice told of and is still stopped then is told by name in the next row: at once if the switch expired, after the time of any stop if a session took it |
-| account switch, differences | `account:differences`, state = the last time there was something new; it has all that still holds, and is rewritten quietly when a part of it is over | `hand`, `high` while a supervisor is in it | nothing is left of what it said, or another switch; `--until` the switch expires, except with a supervisor still stopped, which is audited until it is back |
+| account switch, differences | `account:differences`, state = the last time there was something new; it has all that still holds, and is rewritten quietly when a part of it is over | `hand`, `high` while a supervisor is in it, or while nobody put the sidebar back, and it says the step; the rest is informative: no step of the developer changes it | every audit, and the watchdog at each tick, rewrites it with what still holds, also when it was not asked to tell. Nothing is left of what it said, or another switch; `--until` the switch expires, except with a supervisor still stopped, which is audited until it is back |
 | account switch, its own file damaged | `account:damaged`, state = file | informative; `hand` when no good copy is left, `--until` the switch expires | life |
-| routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
+| routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine; the text has the command that disables it. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
 | routines paused by usage | `routines:paused` | informative until the usage is back | that time, or the pause is cleared |
 | routines sign-in | `routines:auth:<kind>` | `hand`, with action | the alert is cleared |
 | `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`); with `--needs`, no end unless it is given | life, or another one with the same `--key K` (`routines:<K>`), which takes its place: "it works again" after "it is down"; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
 | app relaunch | `app:<kind>` | `hand` when the app does not come back; informative otherwise | the app is back, or the state is readable |
-| session copies between accounts | `sessions:new`, `sessions:failing` | informative; the second until resolved | life; the next good pass |
+| session copies between accounts | `sessions:new`, `sessions:failing` | informative: the first `low`, only in the list, since the app reads them when it starts; the second until resolved | life; the next good pass |
 | fallback mode | `fallback:mode` | informative | life |
 | fallback provider | `fallback:down`, `fallback:credit`, `fallback:credential` | informative; `hand` for a refused credential or no credit left in any provider. The text names no provider: several with one cause are one matter | the opposite event, in the three places that today only log it (`cli.py`, `runner.py`), not only in `notify.py`; the return to the plan ends the first two |
 

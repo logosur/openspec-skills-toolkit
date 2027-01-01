@@ -298,7 +298,12 @@ A command SHALL be stored only if script, subcommand and options are in the conf
 
 #### Scenario: Module not installed
 - **WHEN** a piece notifies in an installation without the module
-- **THEN** it does so as before this change
+- **THEN** it does so as before this change, with an ordinary notice
+
+#### Scenario: The same thing told three times without the service
+- **GIVEN** an installation without the module, or one whose program fails
+- **WHEN** a piece posts the same key three times
+- **THEN** the desktop has one notice, with what the last one said
 
 #### Scenario: Damaged store
 - **WHEN** a matter file cannot be read
@@ -359,6 +364,15 @@ Every piece of the toolkit that notifies SHALL do it through the client with a s
 - **GIVEN** a batch of resumes waiting for a yes
 - **WHEN** its only session is archived in the app
 - **THEN** the batch closes at the next pass and its notice leaves the screen, and it is not asked again while the session stays archived
+
+#### Scenario: Two supervisions stopped by an account change, and one comes back
+- **GIVEN** the matter of the differences of an account change, with two stopped supervisions
+- **WHEN** one of them works again, and the other gets more time for it
+- **THEN** the next look of the watchdog, or any audit, leaves only the other in the text, without a banner; with none left the matter is resolved
+
+#### Scenario: What an account change left and nobody has to do anything about
+- **WHEN** the differences have neither a stopped supervision nor a sidebar that nobody put back
+- **THEN** they are told once as news, and wait for nobody
 
 #### Scenario: A batch of resumes is answered
 - **WHEN** the batch closes, wherever it was answered

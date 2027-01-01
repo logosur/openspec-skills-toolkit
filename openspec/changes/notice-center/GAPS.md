@@ -117,6 +117,10 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-98 | medium | A draft stayed a day while any decision was open, also of another project | `listing` | HYDRATED | D8; `test_notice_explain.Session`, `test_notice_cli.Sessions` |
 | G-99 | low | A session deleted in the app was offered to archive for ever, and what was left as it is was counted in every later notice | `listing`, `policy` | HYDRATED | D8; `test_notice_explain.Session` |
 | G-100 | high | The yes to an expensive resume went on being asked for sessions that were already archived: three of the three open ones, seen in use | `resume_batch.sync` | HYDRATED | D12; `test_resume_approval_batch.BatchTests` |
+| G-101 | high | The matter of an account change went on naming a supervision that was working again: a look that found nobody late was taken for a look that could not see, and an audit that was not asked to tell did not touch it | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-102 | high | It asked for the developer also when none of it had a step for them | `audit_notify` | HYDRATED | D12; `test_notice_senders.Accounts` |
+| G-103 | high | Without the center, each repetition of a notice was another one on the desktop | `notice_client._plain` | HYDRATED | D10; `test_notice_client.WithoutTheModule` |
+| G-104 | medium | The commonest notice of the old pile asked for nothing: sessions copied from another account | `claude-sessions-sync` | HYDRATED | D12, `low`; its self-test |
 
 ## Confirmation
 
@@ -130,14 +134,15 @@ G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the superv
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
 to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-99 from
-comparing what is installed with the order of the developer. G-100 came from the first hour in use.
+comparing what is installed with the order of the developer. G-100 to G-104 came from the first hour in use and from
+the pile of notices that was on the desktop.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 100 |
+| HYDRATED | 104 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

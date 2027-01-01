@@ -85,7 +85,7 @@ class WithTheModule(Base):
                 mock.patch.dict(os.environ, {'PATH': self.tmp + ':' + os.environ['PATH']}):
             self.assertTrue(notice_client.post('k', 'T', 'x'))
         with open(f'{self.tmp}/plain', encoding='utf-8') as got:
-            self.assertEqual(got.read().strip(), '-a Claude -u normal -- T x')
+            self.assertEqual(got.read().strip(), '-p -a Claude -u normal -- T x')
 
     def test_a_notifier_of_the_caller_gets_it_instead(self):
         own = self.program('own', f'echo "$#:$1:$2:$3" > {self.tmp}/own-got')
@@ -109,8 +109,30 @@ class WithoutTheModule(Base):
     def test_an_ordinary_notice(self):
         self.assertTrue(notice_client.post('k', 'T', 'x', app='App'))
         self.assertTrue(notice_client.post('k', 'T', 'x', needs='hand:x', severity='high', action={'label': 'Go', 'argv': ['a', 'b c']}))
-        self.assertEqual(self.lines(), ['-a|App|-u|normal|--|T|x|', '-a|Claude|-u|critical|--|T|x', "Go: a 'b c'|"])
+        self.assertEqual(self.lines(), ['-p|-a|App|-u|normal|--|T|x|', '-p|-r|7|-a|Claude|-u|critical|--|T|x', "Go: a 'b c'|"])
         self.assertTrue(notice_client.resolve('k'))
+
+    def test_one_that_repeats_takes_its_own_place(self):
+        """A desktop that gives each notice a number, and keeps the ones that nobody replaces."""
+        self.program('notify-send', f"""[ "$1" = -p ] || exit 1
+if [ "$2" = -r ]; then id=$3; else id=$(($(ls {self.tmp}/tray | wc -l) + 7)); fi
+mkdir -p {self.tmp}/tray; echo "$*" > {self.tmp}/tray/$id; echo $id""")
+        os.makedirs(f'{self.tmp}/tray')
+        for broken in ('/nonexistent/notice', self.program('broken', 'exit 1')):
+            with mock.patch.object(notice_client, 'NOTICE', broken), \
+                    mock.patch.dict(os.environ, {'PATH': self.tmp + ':' + os.environ['PATH']}):
+                for n in range(3):
+                    self.assertTrue(notice_client.post('k', f'T{n}', 'x'))
+                    self.assertTrue(notice_client.post('other', 'O', 'y'))
+            tray = {name: open(f'{self.tmp}/tray/{name}').read().split(' -- ')[1].strip() for name in os.listdir(f'{self.tmp}/tray')}
+            self.assertEqual(tray, {'7': 'T2 x', '8': 'O y'})
+
+    def test_an_old_notify_send_still_tells(self):
+        self.program('notify-send', f'[ "$1" = -p ] && exit 1; echo "$*" >> {self.tmp}/plain')
+        with mock.patch.dict(os.environ, {'PATH': self.tmp + ':' + os.environ['PATH']}):
+            self.assertTrue(notice_client.post('k', 'T', 'x'))
+        with open(f'{self.tmp}/plain', encoding='utf-8') as got:
+            self.assertEqual(got.read().strip(), '-a Claude -u normal -- T x')
 
     def test_nobody_to_send_it(self):
         with mock.patch.dict(os.environ, {'PATH': '/nonexistent'}):
