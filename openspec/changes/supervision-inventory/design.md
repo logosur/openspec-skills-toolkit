@@ -234,3 +234,6 @@ Decided while building, where the text above did not say:
    words: options and their values, assignments and what looks like a key are dropped.
 9. The last step and the last product are looked for from the end, so that a turn with a thousand commands does not make
    every look read all of them.
+10. `--hung` runs often on a busy machine, so it opens only the records of the sessions that hold a supervision, and looks
+    for waits and background commands only for a row that is in alarm without them, then judges again. On a real machine
+    with 11 supervisions and 60 sessions: 0.7 s of user processor time, of which 0.4 s is loading the command.

@@ -12,7 +12,7 @@
 - [ ] 2.2 Failing tests of the rules (`test_inventory_rules`)
 - [ ] 2.3 Failing tests of the pass and the memory (`test_inventory_pass`)
 - [ ] 2.4 Failing tests of the wiring and the command (`test_inventory_wiring`)
-- [ ] 3.1 `sources/__init__.py`, `rules.py`
+- [x] 3.1 `sources/__init__.py`, `rules.py`
 - [ ] 3.2 `sources/sessions.py`, `sources/helpers.py`, `sources/processes.py`, one at a time
 - [ ] 3.3 `memory.py`, `run.py`: isolation, limits of time, lock, `together`, coming back
 - [ ] 3.4 `output.py` and `supervisor-lock inventory`
