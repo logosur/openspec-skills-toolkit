@@ -160,8 +160,10 @@ wait; or, for a helper, its title, or an order alike to that of one the same ses
 
 ### Requirement: R1c What did not end
 
-A try SHALL count as cut, whatever its exit code, when its end left no notice and no record; when it ended while its review was owed without
-news since then; or when, without a test in it, it failed with the same error as the try before.
+A try SHALL count as cut, whatever its exit code, when its end left no notice and no record; or when, without a test in it, it failed
+with the same error as the try before. It SHALL count as cut too when it ended while its review was owed without news since then,
+except a command seen to end with exit code 0 that has no pipe: that one is an end, recorded as the record mode does. A command
+with a pipe stays cut, whatever it printed, because the exit code of a pipe hides what died inside it.
 
 An end that was written SHALL be read wherever the CLI writes it: the notice, by the name of the task or of its call; the result of the call, in the
 thread of whoever launched it, also when the call was written after the command began or waited for its turn; and the answer to the order of stopping
@@ -218,6 +220,19 @@ and that SHALL never be a good end; while one of those calls is in the backgroun
 - **WHEN** one of them ends well and the other dies unseen
 - **THEN** the one that died is an end nobody saw, and so when its process number is used again, when its turn goes on with other calls, and when it had
   become a wait for a job
+
+#### Scenario: R1.18 It ends well past its review
+
+- **GIVEN** a command with no pipe, as `x; echo done`, past its review without news, that ends with exit code 0
+- **WHEN** the watchers look
+- **THEN** it is not announced again and it is no open case
+
+#### Scenario: R1.19 Killed inside a pipe that prints part
+
+- **GIVEN** a command `echo start; x | tail` past its review whose inner process is killed, so that it prints only that first
+  line, which is no news, and ends with 0
+- **WHEN** the watchers look
+- **THEN** it is an open case
 
 ### Requirement: R1d It ended and said nothing
 
@@ -898,7 +913,8 @@ The tasks of one session that are due in one poll SHALL be told in one line, and
 ### Requirement: R9b What the line says
 
 The line SHALL name each task with its age, tries, state, last progress and count of notices; for queued work, who holds the slot, since
-when, and whether what launched it is gone.
+when, and whether what launched it is gone. For a task that no longer lives, the line and what holds the end of the turn SHALL give
+`--exit not-needed --reason` and `--exit replaced --by`, never `--decide`, which is refused for it.
 
 #### Scenario: R9.4 Behind another project
 

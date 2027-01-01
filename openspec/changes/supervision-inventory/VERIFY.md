@@ -86,6 +86,7 @@ Beyond the scenarios:
 | V-71 | a hung session, helper, command and supervisor planted, one project `on` / nobody helps / told at the times of D6; then seven days of normal work with a restart | live, by somebody else | open: live, after installation, judged by another |
 | V-72 | `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | passed on 2027-01-01: `skill-lint` ok (3 deadlines without detector, as before), `validate-toolkit` 0/0, `privacy-check` 0 findings over the range, `behavior_check` GREEN (13 contracts, 210 behaviours) |
 | V-73 | full suite in the cloud | the supervisor | open: cloud |
+| V-74 | a watcher at rest: N passes over an unchanged state (`test_watcher_rest`) / no record read again, one listing per folder and pass; measured before and after (design D16) | test, live, read only | passed on 2027-01-01; 51.3 % of one core before and 17.1 % after; the target of 5 % is not reached |
 
 ## Not proven
 

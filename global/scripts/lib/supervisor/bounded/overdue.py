@@ -23,7 +23,9 @@ CUT = f'La que ha gastado todo el tiempo que se le puede dar se corta ahora: nad
 LOOK = ('La que pasó de su total y menciona un despliegue, un merge o un rebase: mira ahora si hay uno en curso. Si lo hay, déjalo acabar y '
         f'decide después; si no lo hay, se corta ahora. {HOW}')
 UNDER_WAY = 'La que está en medio de un merge, un rebase o un despliegue no se corta, sea la hora que sea: espera a que acabe y entonces decide.'
-ENDS = re.compile('|'.join(re.escape(text.split('{')[0][:30]) for text in (CHANGE, DECIDE, CUT, LOOK, UNDER_WAY)))
+GONE = ('La que ya no vive no admite `--decide`: ciérrala con `~/.claude/scripts/supervisor-lock review --session {session} '
+        '--task <id> --exit not-needed --reason "<por qué nadie la necesita>"` o `--exit replaced --by <id>`.')
+ENDS = re.compile('|'.join(re.escape(text.split('{')[0][:30]) for text in (CHANGE, DECIDE, CUT, LOOK, UNDER_WAY, GONE)))
 
 
 def ends(items, session):
@@ -31,7 +33,8 @@ def ends(items, session):
     free = [i for i in items if not i.get('over') and not i.get('under_way')]
     spent = [i for i in items if i.get('over') and not i.get('under_way')]
     return ' '.join(text for text, wanted in (
-        (CHANGE, any(not i.get('account') for i in free)), (DECIDE, any(i.get('live') for i in free)),
+        (CHANGE, any(not i.get('account') and not i.get('gone') for i in free)), (DECIDE, any(i.get('live') for i in free)),
+        (GONE, any(i.get('gone') for i in items)),
         (CUT, any(not i.get('mentions') for i in spent)), (LOOK, any(i.get('mentions') for i in spent)),
         (UNDER_WAY, any(i.get('under_way') for i in items))) if wanted
     ).replace('{session}', session)
@@ -97,15 +100,18 @@ def open_line(found):
 
 def hold(table):
     """The lines that hold the end of the supervisor's turn, `waits_stop_blocks_max` times for each notice."""
-    lines, cut = [], {}
+    lines, cut, gone = [], {}, []
     for found in table.values():
         clock = found['clock']
         if open_line(found) and clock.get('held', 0) < settings.WAITS_STOP_BLOCKS_MAX:
             clock['held'] = clock.get('held', 0) + 1
             lines.append(clock['line'])
-            if clock.get('cut'):
+            if found.get('case'):                   # it no longer lives: what was said to do about it does not work
+                gone.append(clock['session'])
+            elif clock.get('cut'):
                 cut.setdefault(clock['cut'], clock['session'])
-    return ' '.join(lines + [text.replace('{session}', cut[how]) for how, text in (('now', CUT), ('look', LOOK)) if how in cut])
+    return ' '.join(lines + [text.replace('{session}', cut[how]) for how, text in (('now', CUT), ('look', LOOK)) if how in cut]
+                    + [GONE.replace('{session}', session) for session in gone[:1]])
 
 
 def failed(seen, row, error, now):

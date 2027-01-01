@@ -711,6 +711,12 @@ def cmd_sign(args):
             carries = bool(agent) and (agent == one.get('id') or bool(found) and found[0] == agent)
         if carries:
             _fail(missions.EXIT_REFUSED, 'whoever carries a mission does not sign it: another one checks it')
+    pending = missions.pending_of(rec)
+    if pending and not missions.carrier_of(rec) and pending.get('host') not in own \
+            and not carriers.owns(work_role.Session(session, os.getcwd()), key):
+        why = carriers.unlinked(rec['id'], session)
+        if why:
+            _fail(missions.EXIT_REFUSED, why)
 
     def change(one):
         signed = dict(one.get('signed') or {})
@@ -891,7 +897,7 @@ def cmd_park(args):
 def _replaced(locks):
     out = set()
     for owner in locks:
-        former = (owner.get('reclaimed_from') or {}).get('session_id')
+        former = util.reclaimed_id(owner)
         out.update([former] if former else [])
         out.update(one for one in owner.get('reports_previous') or [] if isinstance(one, str))
     return out

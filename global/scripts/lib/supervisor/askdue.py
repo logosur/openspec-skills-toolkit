@@ -90,7 +90,13 @@ def archived_box(owner):
     if box and not kinds.gone(box, key):
         return ''
     root, found, open_ones = os.path.realpath(owner.get('checkout') or ''), [], set()
-    for rec in census.read_json_files(census.app_glob()):
+
+    def may_be_box(path, sig):
+        # by its head alone: tens of thousands of records are not parsed to find the few of a questions session
+        title = census.title_in_head(path, sig)
+        return title is census.NOT_IN_HEAD or os.path.basename(path) == f'{box}.json' \
+            or isinstance(title, str) and _is_box_title(title)
+    for rec in census.read_json_files(census.app_glob(), wanted=may_be_box):
         sid, title, cwd = rec.get('sessionId'), rec.get('title'), rec.get('cwd')
         if not (isinstance(sid, str) and isinstance(title, str) and isinstance(cwd, str)):
             continue

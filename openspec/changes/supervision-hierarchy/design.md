@@ -244,7 +244,8 @@ its status would be a push to the main branch. That is not a certain case.
 
 | Caller | Judged by |
 |---|---|
-| The root, or a subagent with `Mission: none` | The table above |
+| The root | The table above |
+| A subagent with `Mission: none` (a panel or an auditor) | Nothing is denied: it passes and is counted as `unknown`, because only the root itself is stopped |
 | The carrier of a mission, or a subagent below it | Only its direct writes to a product file of another worktree or of the main checkout. Not what `integrate` runs, an installation, the temporary folder nor `root_write_dirs`: a literal «only in its worktree» would stop the merge it was told to do |
 | Either, on `integrate` and the commands of `mission` | H39 |
 | Unknown: its metadata cannot be read | Counted and logged, and a finding of the round. Nothing is denied: an update of the app that renames a field must not leave everybody without hands |
