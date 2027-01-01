@@ -120,6 +120,19 @@ def _log_decision(row):
         fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
 
 
+def _last_word(approvals, ids):
+    """The newest thing he decided about a session, which answers to `ids`, or None. A pass of the account switch is not a decision of his."""
+    his = [a for a in approvals if a.get('target') in ids and a.get('decision') in DECISIONS]
+    return max(his, key=lambda a: a.get('at') or 0, default=None)
+
+
+def _refused(approvals, target, info):
+    """His no still stands: it is his last word about this session, and the session has run nothing after it. What stopped it
+    meanwhile (idle, another account, a pause) is not a new fact to decide on; only his answer or a turn there is."""
+    word = _last_word(approvals, {target, *(info.get('ids') or [])})
+    return word is not None and word['decision'] == 'deny' and not switch_pass.delivered(info, word)
+
+
 def _newest_entry(approvals, target, decision):
     """The newest entry of `target` with this decision, or None."""
     found = None
@@ -141,7 +154,8 @@ def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=No
         approvals.append({'target': target, 'batch': batch, 'decision': decision, 'at': now,
                          'expires': now + float(cfg['approval_valid_min']) * 60, 'spent_at': None,
                          'estimate': estimate, 'text': text, 'order': order})
-        approvals = [a for a in approvals if (a.get('at') or 0) >= now - KEEP_DAYS * 86400]
+        approvals = [a for a in approvals if (a.get('at') or 0) >= now - KEEP_DAYS * 86400
+                     or a.get('decision') == 'deny' and a is _last_word(approvals, {a.get('target')})]
         _write_json('approvals.json', approvals)
 
 
@@ -271,10 +285,9 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
             if handoff.redirected(transfers, info.get('ids') or [target]):
                 verdict, reason = DENIED, 'replaced by fresh session'
             elif info['stopped']:
-                denial = _newest_entry(approvals, target, 'deny')
                 lost = _newest_entry(approvals, None, LOST)
                 unknown = lost is not None and lost['at'] > (info.get('event') or 0)
-                if denial is not None and (denial.get('at') or 0) > (info.get('event') or 0):
+                if _refused(approvals, target, info):
                     verdict, reason = DENIED, 'denied'
                 elif spent:
                     verdict, reason, rule = WAIT, switch_pass.SPENT, 'spent'

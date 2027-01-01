@@ -445,6 +445,68 @@ class StaleAccountTests(AccountWorld):
         self.assertFalse(self.mod.destination_quota(self.event()).low_cap, 'the waves are for a 5-hour window')
 
 
+class RefusalTests(AccountWorld):
+    """His no for a session stands until he says otherwise, whatever the switch or the clock add afterwards."""
+
+    def setUp(self):
+        super().setUp()
+        self.login('new')
+
+    def refuse(self, sid, at=None):
+        ledger.record_decision(sid, 'deny', at=at or self.now)
+
+    def verdict(self, sid, now):
+        return ledger.admit('account-switch', [sid], text='t', now=now, peek=True, switch='sw1')['results'][0]['verdict']
+
+    def test_a_refusal_outlives_the_idle_mark_and_a_switch(self):
+        for when, refused in (('before the switch', NOW - 300), ('after it', NOW + 60)):
+            with self.subTest(refused=when):
+                self.rows = []
+                self.clock(NOW)
+                self.start(supervisors=2)
+                self.refuse('local_sup0', refused)
+                for minutes in (2, 20, 31, 35, 120, 24 * 60):
+                    self.assertEqual(ledger.DENIED, self.verdict('local_sup0', NOW + minutes * 60), minutes)
+                self.clock(NOW + 120)
+                self.assertEqual(['local_sup1'], self.claim())
+                self.clock(NOW + 40 * 60)
+                self.assertNotIn('local_sup0', self.claim('scheduled-task:rescue'))
+                rows = {r['sessionId']: r for r in self.mod.supervisors_stopped(self.event())}
+                self.assertTrue(rows['local_sup0']['denied'])
+                self.assertIn('la rechazó él', rows['local_sup0']['why'])
+
+    def test_a_spent_account_does_not_hide_that_he_refused_it(self):
+        self.accounts['new'] = (self.LARGE[0], {'five_hour': None, 'seven_day': {'utilization': 100}})
+        self.start(supervisors=2)
+        self.refuse('local_sup0')
+        self.claim()
+        self.accounts['new'] = self.LARGE
+        os.remove(self.mod.USAGE_CACHE)
+        self.mine()
+        self.accounts['new'] = (self.LARGE[0], {'five_hour': None, 'seven_day': {'utilization': 100}})
+        os.remove(self.mod.USAGE_CACHE)
+        self.mine()
+        self.assertIn('la rechazó él', next(r['why'] for r in self.mod.supervisors_stopped(self.event()) if r['sessionId'] == 'local_sup0'))
+
+    def test_only_he_ends_it_by_answering_again_or_by_working_there(self):
+        self.start(supervisors=2)
+        self.refuse('local_sup0', NOW)
+        ledger.record_decision('local_sup0', 'approve', at=NOW + 10, estimate={'tokens': BIG})
+        self.assertNotEqual(ledger.DENIED, self.verdict('local_sup0', NOW + 20))
+        self.refuse('local_sup1', NOW)
+        self.say('sup1', NOW + 100)                      # he wrote there: it ran a turn after his no
+        self.say('sup1', NOW + 200, limit=True)
+        self.assertNotEqual(ledger.DENIED, self.verdict('local_sup1', NOW + 300))
+
+    def test_a_refusal_is_never_pruned_while_it_is_his_last_word(self):
+        self.refuse('local_old', NOW - 90 * 86400)
+        self.refuse('local_changed', NOW - 90 * 86400)
+        ledger.record_decision('local_changed', 'approve', at=NOW - 80 * 86400)
+        ledger.record_decision('local_other', 'deny', at=NOW)
+        left = {(a['target'], a['decision']) for a in ledger._read_approvals()}
+        self.assertEqual({('local_old', 'deny'), ('local_other', 'deny')}, left)
+
+
 class SpentAccountTests(AccountWorld):
     """An account at 100 % answers nobody: a wake sent then is lost. His 60 % is the stop of the 5-hour window alone."""
 

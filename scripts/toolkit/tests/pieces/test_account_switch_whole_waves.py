@@ -119,7 +119,8 @@ class WholeWavesTests(Followed):
         self.start(supervisors=4)
         self.mod.claim('scheduled-task:task', 'bypassPermissions', force=True)
         self.send_all('task')
-        self.say('task', self.now + 2)
+        self.clock(NOW + 5)
+        self.assertEqual('wait', self.next_remote('task')['status'])
         self.clock(NOW + 11 * MIN)
         for alive, rescued in ((True, False), (False, True)):
             with mock.patch.object(self.mod, 'dead_process', lambda sid: not alive):

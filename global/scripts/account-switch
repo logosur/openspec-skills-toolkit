@@ -3736,7 +3736,7 @@ def supervisors_stopped(event):
                  if adm.get("pct_blocked") and adm.get("five_hour_pct") is None else
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
-        if spent_words(event):
+        if spent_words(event) and why != "denegada":
             words = spent_words(event)
         elif not words and cut_again_at(s.get("cliSessionId") or "", event["at"]):
             words = "la cortó otra vez el límite de uso"
