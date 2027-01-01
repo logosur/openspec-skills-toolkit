@@ -140,15 +140,16 @@ into a plain close.
 
 - Present means less than `presence_idle_s` (180) since the last input.
 - Absent: nothing appears (no banner); what is already there is rewritten quietly or withdrawn.
-- On return, after `return_wait_s` (3): expired matters are dropped, every check runs (at most 4 at a time), and what is
-  left not seen appears.
+- On return, after `return_wait_s` (3): expired matters are dropped, every check runs (at most 4 at a time), and what has
+  not appeared yet does. A decision that had already appeared and was not seen appears again only after an absence of
+  `reappear_after_s` (1,800) or more: three minutes without input are not a reason to insist.
 - Present: a new or changed matter waits `group_wait_s` (30; 5 if `high`) and then joins the notice. It appears if the last
   appearance of its slot was at least `group_interval_s` (300) ago, or if it is `high`; otherwise it joins quietly and the
   appearance comes when the interval ends, once for all.
 - While a decision with a check is on screen it is checked again every `recheck_s` (300), only while present.
 
-`inhibit`: list of `{"while": PATTERN, "hold": [PATTERN...]}`. While an open matter matches `while`, those that match `hold`
-are listed and not shown. Shipped: an account without usage holds stopped supervisions and resumes, which cannot be dealt
+`inhibit`: lines `WHILE => HOLD HOLD...`, each one a key pattern. While an open matter matches `WHILE`, those that match a
+`HOLD` are listed and not shown. Shipped: an account without usage holds stopped supervisions and resumes, which cannot be dealt
 with until it returns. `mute`: patterns that are listed and never shown.
 
 ### D6. Closing is not answering

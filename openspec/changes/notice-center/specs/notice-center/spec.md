@@ -61,6 +61,11 @@ While the developer is absent the service SHALL make nothing appear: it only wit
 - **WHEN** there is input again
 - **THEN** one decision notice appears with 3 matters, and none was sent before
 
+#### Scenario: A short and a long absence
+- **GIVEN** a decision that appeared and was not closed
+- **WHEN** the developer returns after 10 minutes, and another day after 2 hours
+- **THEN** nothing appears the first time, and it appears once the second time
+
 #### Scenario: All solved
 - **WHEN** every matter was resolved or expired before the return
 - **THEN** nothing is sent

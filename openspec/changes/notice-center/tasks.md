@@ -11,11 +11,11 @@ state, a fake desktop and a fake clock; none reaches the real desktop, app or mo
 
 ## 2. Matters and policy
 
-- [ ] 2.1 `lib/notices/store.py`: fields, limits, lock, atomic write, 0700 and 0600, damaged file set aside, cap of 200. Check: `python3 -m unittest $T.test_notice_store`.
-- [ ] 2.2 `store.py`: merge of repetitions (D3), resolve by key and pattern, recent ended ones. Check: `$T.test_notice_store.Merge`.
-- [ ] 2.3 `lib/notices/policy.py`: content of both slots, order, lines, operation (D4). Check: `$T.test_notice_policy.Content`.
-- [ ] 2.4 `policy.py`: presence, waits, intervals, life, next deadline (D5). Check: `$T.test_notice_policy.Timing`.
-- [ ] 2.5 `policy.py`: inhibition, silence, reason of each matter (D5); what may be a decision (D2). Check: `$T.test_notice_policy.Held`.
+- [x] 2.1 `lib/notices/store.py`: fields, limits, lock, atomic write, 0700 and 0600, damaged file set aside, cap of 200. Check: `python3 -m unittest $T.test_notice_store`.
+- [x] 2.2 `store.py`: merge of repetitions (D3), resolve by key and pattern, recent ended ones. Check: `$T.test_notice_store.Merge`.
+- [x] 2.3 `lib/notices/policy.py`: content of both slots, order, lines, operation (D4). Check: `$T.test_notice_policy.Content`.
+- [x] 2.4 `policy.py`: presence, waits, intervals, life, next deadline (D5). Check: `$T.test_notice_policy.Timing`.
+- [x] 2.5 `policy.py`: inhibition, silence, reason of each matter (D5); what may be a decision (D2). Check: `$T.test_notice_policy.Held`.
 
 ## 3. Command and service
 
