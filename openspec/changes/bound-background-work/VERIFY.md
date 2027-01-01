@@ -64,6 +64,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
 | R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
+| R16f | R16.37 to R16.41: `test_background_total` | passed, in the simulated machine; the table is below |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
@@ -82,7 +83,7 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 | Healthy work is left in peace: answers | the same output: at most 5 % of the `correcto` of helpers that ended well refused | **does not pass**, by replay: 5,961 of 7,077, 84.2 %; 81.8 % once a fault of the replay was corrected |
 | Healthy work is left in peace: loose processes | the same output: no line about a tree of the table of D13 | pending: a replay has none, only the watchers write them. By hand, 0 of 11 |
 | Hung work is in the records | the same output: the three hangs provoked in a trial project, at their minutes | pending |
-| Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | not met: 88.7 % of lines and 82.9 % of branches on `4f979c15`, before seven more tests; faults being measured |
+| Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | lines met, branches not: 95.3 % of the changed lines (2,620 of 2,750) and 84.9 % of the branches (3,323 of 3,916) on `b5b31bae`; what stays is below |
 | Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | passed, see «Run on the merged tree» |
 | Full suite | the cloud, by the supervisor | pending |
 
@@ -102,7 +103,41 @@ Not by the author.
 | O-04b, c | a hung task with work that only exists in it; something that looks dead and belongs to another session | pending |
 | O-01e | seven days, three projects with work, looked at without warning | pending |
 
+## Extended again and again
+
+A work that always shows something new, and a supervisor that gives all that is accepted each time that it is told. In minutes, in the simulated machine.
+
+| Work | How | Before (`b5b31bae`) | Now: last hour accepted, told to cut, owner |
+|---|---|---|---|
+| command, build, test | `--expect-min` | accepted until the end of 30 hours, without a reason; the owner never told | 120, and after it only a signed hour |
+| command, build, test, helper | `--decide justified`, 4 hours | accepted until the end of 60 hours; the owner never told | 360, 360 and every 15, 420 once |
+| service, loose process | the same, 24 hours | accepted until the end of 52 hours; the owner never told | 1680, 1680 and every 15, 1740 once |
+
+The 11 tests of `test_background_total` were run on the library of `b5b31bae` and none passes: hours accepted up to minute 2,159 (a service, 4,679) and no
+notice to the owner; two of them because the section of the report did not exist.
+
+One expected value changed in a test already written: `OwnerTest`, R16.27, the minutes at which the owner is told, `[180, 1620]` before and `[180]` now. R16e, one
+notice for each piece of work.
+
+## What no test reaches
+
+257 tests joined, with the library of `b5b31bae`; R16f has its own tests and is not in those figures. Nothing that signs is without a test. What decides something:
+
+| Where | What | Why |
+|---|---|---|
+| `reviews.py` 508 and 509, `goals.has_case` | the end of a watcher, and a ledger with an open case when cleaning | `test_supervisor_reviews` runs them through the real hook, in another process that is not measured |
+| `engine.py`, `test_began` and the loose process that ended | | tests added after the measure: `WaitingForTest`, `LeftTest` |
+| `engine.py`, `outcome` of a helper | a helper that ends between the list and the second read | two reads of one file with an end between them |
+| `worklist.py`, `origin_of` | the record of a helper that cannot be read while looking for who launched a command | asked again at the next look (W-43) |
+| `fairness.py` | | `TrueExitTest` and `RefusedAnswerTest`, not in the measure |
+| `owner.py` | nothing to send, or the center did not take a notice away | tried again at the next look |
+
+The rest is input that cannot be read or is broken, words, and the tools of the replay and of the check. Injected faults that no test noticed: the days of records
+that `limits-check` keeps, the comma of «N intentos», the length of a text that is kept, and the code of an end that the replay does not know.
+
 ## Not proved
+
+- R16f was tried with simulated records. That the CLI gives an id and an origin to each message that a person types was read in the records of this machine.
 
 - The notice to the owner has been seen only in the simulated machine: no desktop notice was sent, and no real watchdog ran this code.
 - That another agent signs was tried with simulated records, and the record of a real call was looked for by hand, twice: the first time it was not there yet.

@@ -327,3 +327,38 @@ class WaitingForTest(AttackBase):
             w.run(56, lambda minute: w.command('second', 'bash b.sh', 'test').queue(2) if minute == 10 else None)
             return [(m, 'first' in t, 'second' in t) for m, who, t in w.log if who == 'supervisor']
         self.assertEqual(self.replay(scenario), [(25, True, False), (40, True, True), (55, True, True)])
+
+    def test_a_command_that_waits_for_the_output_of_a_test_has_its_time(self):
+        def scenario(w, argv):
+            suite, log = w.pid(), os.path.join(w.case.tmp, 'suite.log')
+            w.case.write(log, '')
+            w.case.add_proc(suite, 1, argv, age=0, cwd=w.case.repo_dir, fds=[log])
+            w.command('a', f'until grep -q passed {log}; do sleep 60; done; python3 collect.py', ['sleep', '60']).run()
+            w.run(20)
+            return w.told('session', 'orden a')
+        self.assertEqual([self.replay(scenario, argv) for argv in (['python3', '-m', 'pytest', 'tests'], ['node', 'capture.js'])],
+                         [[], [15]])
+
+
+class LeftTest(AttackBase):
+    def test_a_loose_process_that_is_gone_leaves_no_case(self):
+        def scenario(w):
+            pid = w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3')
+            w.run(18, lambda minute: w.remove(pid) if minute == 17 else None)
+            return 'left_behind' in w.gate(), 'left_behind' in w.listing()
+        self.assertEqual(self.replay(scenario), (False, False))
+
+    def test_what_gave_its_result_replaces_what_was_cut(self):
+        def scenario(w):
+            first = w.command('a', 'node capture.js').run()
+
+            def script(minute):
+                if minute == 17:
+                    killed(first)
+                if minute == 18:
+                    w.second = w.command('b', 'bash make_other.sh', 'build').run()
+                if minute == 19:
+                    w.second.end(notify=True)
+            w.run(20, script)
+            return 'orden a' in w.gate(), w.case_exit('a', '--exit', 'replaced', '--by', 'b')[0], 'orden a' in w.gate()
+        self.assertEqual(self.replay(scenario), (True, 0, False))

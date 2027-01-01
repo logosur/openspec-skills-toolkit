@@ -23,6 +23,19 @@ def longest(mode):
     return cap(settings.SERVICE_MAX_MIN if mode == 'service' else settings.TASK_MAX_MIN)
 
 
+GIVEN_H = 4                     # the hours that agents can give past the most of the work: each time, and all together
+SERVICE_GIVEN_H = 24
+
+
+def given_most(mode):
+    return 3600 * (SERVICE_GIVEN_H if mode == 'service' else GIVEN_H)
+
+
+def total(mode):
+    """The age at which there is no more time that agents can give, however many they are (R16f)."""
+    return longest(mode) + given_most(mode)
+
+
 def allowed(clock, now):
     """The hour until which somebody with the right to give it let the work go on (R16d, R16e), or 0."""
     acc = clock.get('acc') or {}
@@ -66,7 +79,7 @@ def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=Fals
         over = max(0, counted - clock.get('since', 0) - every)
     return {'mode': mode, 'age': age, 'counted': counted, 'limit': limit, 'past': past and not aside, 'due': due,
             'owed': now - over, 'tries': goals.tries(found, start), 'old': counted >= longest(mode), 'aside': aside,
-            'allowed': hour}
+            'allowed': hour, 'spent': counted >= total(mode)}
 
 
 def why_past(view):
@@ -98,8 +111,9 @@ def declare(found, clock, view, minutes, party, seen, start, now):
     advanced = seen.get('advanced') or 0
     recent = now - advanced <= cap(settings.TASK_REVIEW_MIN) and advanced > clock.get('expect_at', 0)
     third = goals.too_many(found, clock)
-    if party == 'alone' and view['counted'] >= longest(mode):
-        return 'pasado su máximo nadie da más tiempo a su propio trabajo: lo firma otro agente, con `--decide justified`'
+    if view['old']:
+        return ('pasado su máximo solo sigue hasta una hora firmada y con su motivo: `--decide justified --until HH:MM --reason "…"`, de quien '
+                'la supervisa o, si no la supervisa nadie, de otro agente')
     own = not third and party != 'supervisor' and (mode == 'test' and recent and view['counted'] < longest(mode)
                                                    or service and not clock.get('expect'))
     if own:
@@ -115,9 +129,7 @@ def declare(found, clock, view, minutes, party, seen, start, now):
             return 'solo da más tiempo quien supervisa esta sesión'
         if party == 'alone' and clock.get('alone'):
             return 'ya diste más tiempo una vez a este trabajo'
-        top = view['counted'] + cap(settings.SERVICE_MAX_MIN if service else settings.TASK_HARD_LIMIT_MIN)
-        if party == 'alone':
-            top = min(top, longest(mode))
+        top = min(view['counted'] + cap(settings.SERVICE_MAX_MIN if service else settings.TASK_HARD_LIMIT_MIN), longest(mode))
     if not view['counted'] < asked <= top:
         return f'--expect-min tiene que estar entre {int(view["counted"] // 60) + 1} y {int(top // 60)}'
     clock['limit' if mode == 'other' else 'expect'] = clock['given'] = asked

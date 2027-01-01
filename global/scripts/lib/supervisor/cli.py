@@ -188,6 +188,8 @@ def build_parser():
     p.add_argument('--produced', metavar='TEXT', help='work at its limit: what it produced since the review before')
     p.add_argument('--time-in', metavar='TEXT', help='work at its limit: where its time goes and whom it waits for')
     p.add_argument('--until', metavar='HH:MM', help='work at its limit: the hour it ends, or until which --decide justifies it')
+    p.add_argument('--order', metavar='ID', help='with --decide justified, once the work spent all the time that agents can give: the id of '
+                   'the message of the owner, later than that, which orders that it goes on. Each message is good for one hour')
     p.add_argument('--position', type=int, metavar='N', help='its place in a queue that moves, instead of the hour')
     p.add_argument('--decide', choices=('justified', 'relieved', 'stopped'), help='the supervisor answers about work at its limit')
     p.add_argument('--watch', action='store_true', help='wait until a review is due and print it (run it in background)')

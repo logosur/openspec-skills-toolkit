@@ -1,5 +1,7 @@
 """When the supervisor is told about work past its limit, and with which words, and what holds the end of its turn
 (R8b, R9 to R9c, R13)."""
+import re
+
 from .. import settings, util
 from . import goals
 from .limits import cap, longest
@@ -10,6 +12,23 @@ CHANGE = ('Haz que cambie ahora: llevarla a la nube, pararla y rehacerla de otra
 DECIDE = ('Decide sobre cada una, con `~/.claude/scripts/supervisor-lock review --session {session} --task <id> --decide '
           'justified --until HH:MM --reason "…"`, `--decide relieved` (otra la sustituye) o `--decide stopped` (la has parado). '
           'Hasta entonces sigue abierta.')
+
+SPENT = 'ha gastado todo el tiempo que se le puede dar'
+CUT = ('La que ha gastado todo el tiempo que se le puede dar se corta ahora: nadie le da más, lo firme quien lo firme. Antes guarda lo que '
+       'ha hecho (sus commits, la lista de lo que falta y el error exacto); después parte lo que queda o dáselo a otro nuevo, con eso y '
+       'nada más. El mismo encargo relanzado sigue con este reloj. Regístralo con `~/.claude/scripts/supervisor-lock review --session '
+       '{session} --task <id> --decide relieved|stopped`.')
+UNDER_WAY = 'La que está en medio de un merge, un rebase o un despliegue no se corta, sea la hora que sea: espera a que acabe y entonces decide.'
+ENDS = re.compile('|'.join(re.escape(text.split('{')[0][:30]) for text in (CHANGE, DECIDE, CUT, UNDER_WAY)))
+
+
+def ends(items, session):
+    """What is to be done about those items, each thing once."""
+    free = [i for i in items if not i.get('over') and not i.get('under_way')]
+    return ' '.join(text for text, wanted in (
+        (CHANGE, any(not i.get('account') for i in free)), (DECIDE, any(i.get('live') for i in free)),
+        (CUT, any(i.get('over') and not i.get('under_way') for i in items)), (UNDER_WAY, any(i.get('under_way') for i in items))) if wanted
+    ).replace('{session}', session)
 
 
 def every():
@@ -49,15 +68,15 @@ def line(session, row, items, now):
     told = []
     for item in items:
         clock = item['clock']
-        clock.update(told=now, n=clock.get('n', 0) + 1, **({} if item.get('account') else {'ruled': now}))
+        clock.update(told=now, n=clock.get('n', 0) + 1, **({} if item.get('account') and not item.get('over') else {'ruled': now}))
         clock.pop('held', None)
+        clock['cut'] = bool(item.get('over') and not item.get('under_way'))
         tries = f', {item["tries"]} intentos' if item['tries'] > 1 else ''
         text = f'{item["name"]}: {int(item["age"] // 60)} min de trabajo{tries}, aviso {clock["n"]}; {item["facts"]}.'
         clock.update(session=session, line=f'TASKOVERDUE {row} {text}')
         told.append(text)
-    ends = ([CHANGE] if any(not i.get('account') for i in items) else []) + ([DECIDE] if any(i.get('live') for i in items) else [])
     return (f'TASKOVERDUE {row} {len(items)} tarea(s) por encima de su límite: {" ".join(told)} '
-            f'{" ".join(ends).format(session=session)}')
+            f'{ends(items, session)}')
 
 
 def told(table):
@@ -72,13 +91,14 @@ def open_line(found):
 
 def hold(table):
     """The lines that hold the end of the supervisor's turn, `waits_stop_blocks_max` times for each notice."""
-    lines = []
+    lines, cut = [], ''
     for found in table.values():
         clock = found['clock']
         if open_line(found) and clock.get('held', 0) < settings.WAITS_STOP_BLOCKS_MAX:
             clock['held'] = clock.get('held', 0) + 1
             lines.append(clock['line'])
-    return ' '.join(lines)
+            cut = cut or clock['session'] if clock.get('cut') else cut
+    return ' '.join(lines + ([CUT.replace('{session}', cut)] if cut else []))
 
 
 def failed(seen, row, error, now):

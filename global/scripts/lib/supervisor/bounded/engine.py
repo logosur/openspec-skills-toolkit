@@ -18,7 +18,7 @@ import time
 from collections import Counter
 
 from .. import fairness, settings, stalls, transcripts, util, waits
-from . import account, exits, goals, left, limits, overdue, programs, progress, share, signed, worklist
+from . import account, exits, goals, left, limits, overdue, programs, progress, share, signed, total, worklist
 from .worklist import clock, when
 
 SAMPLE_GAP_S = 600              # two looks that saw a cloud run sent further apart than this say nothing in between
@@ -28,7 +28,6 @@ QUIET_S = 5 * 60
 RESULTS_KEPT = 20
 TEXTS_KEPT = 40
 SEEN_LATE_S = 50                # the record of an end may be written after its process is gone
-JUSTIFIED_H = 4                 # the hours that a supervisor gives each time; 24 to a service
 EXITS = ('park', 'replaced', 'not-needed')
 CHECKS = ('Antes de parar nada, mira que no sea un límite de uso, un diálogo abierto, una herramienta larga o un merge o '
           'despliegue en curso, y guarda lo que solo exista en la tarea.')
@@ -423,6 +422,8 @@ def look(session, cwd, state, table, now, machine):
             share.step(session, task, shadow, task['strict'], gone(task, machine.snap), now)
         if task.get('loose'):
             left_over(session, state, task, speaks, machine, now)
+        if task['view']['past'] or task.get('left') is not None:
+            task['under_way'] = total.under_way(task, tasks, machine.snap)
     state['left'] = {t['id']: t['left'] for t in tasks if t.get('left') is not None}
     goals.prune(table, now)
     mark(session, table, tasks)
@@ -434,12 +435,18 @@ def left_over(session, state, task, speaks, machine, now):
     what was said of it."""
     rec, view = task['rec'], task['view']
     rec['alone'] = session not in machine.cli_pids          # it outlived its session: its end is not a cut
-    if not left.old(rec['start'], now):
+    mine, before = state['left'].get(task['id']) or {}, task['found'].get('loose')
+    if before and not mine and before['pid'] != rec['pid'] and rec['start'] >= before['at'] - goals.SAME_MOMENT_S:
+        mine = {'ran': before['ran'], 'orders': before['orders']}      # the same work in another process (R16f)
+    start = left.began(mine, rec['start'])
+    if not left.old(start, now):
         return
-    mine = task['left'] = state['left'].get(task['id']) or {}
+    task['left'] = mine
+    if now >= left.last(start):
+        task['found']['loose'] = {'pid': rec['pid'], 'at': now, 'ran': now - start, 'orders': mine.get('orders') or []}
     if not speaks:
-        view['due'] = left.asks(mine, rec['start'], now)
-    elif left.owed(mine, rec['start'], now) is None:
+        view['due'] = left.asks(mine, start, now)
+    elif left.owed(mine, start, now) is None:
         view['due'] = False
 
 
@@ -563,6 +570,10 @@ def measure(task, now):
         head += f', quien puede decidirlo dijo que siga hasta las {clock(view["allowed"])}' + (f' («{util.clip(reason, 120)}»)' if reason else '')
     elif view['past']:
         head += f', {limits.why_past(view)}'
+    if spent(task, now):
+        head += f', {overdue.SPENT}'
+    if task.get('under_way'):
+        bits.append(f'está en medio de {task["under_way"]}, que no se corta')
     passed = (task.get('left') or task['found']['clock'].get('acc') or {}).get('until')
     if passed and passed <= now:
         bits.append(f'dijiste que acababa a las {clock(passed)}')
@@ -586,21 +597,29 @@ def case_line(found):
             '--by <id>` o `--exit not-needed --reason "<por qué nadie la necesita>"`.')
 
 
+def spent(task, now):
+    """True when nobody but the owner can give this work more time (R16f)."""
+    mine = task.get('left')
+    return total.over(task['view']) if mine is None else left.over(mine, left.began(mine, task['rec']['start']), now)
+
+
 def notice(session, items, now):
     """The text of one review, with everything that is owed: one wake-up for all of it."""
     lines = '\n'.join('- ' + (measure(task, now) if task else case_line(found)) for _, task, found in items)
     verdicts = 'correcto|bucle|zombi|atascada'
-    loose = any(task and task.get('left') is not None for _, task, _ in items)
+    loose = any(task and task.get('left') is not None and not spent(task, now) for _, task, _ in items)
     long = [task for _, task, _ in items if task and task.get('left') is None and account.limit(task['view'], now)]
     asks = (' Las que pasan de su límite dan cuenta de sí, con datos del disco: añade `--produced "<qué ha producido desde la '
             'revisión anterior>" --time-in "<en qué se le va el tiempo y a quién espera>" --until HH:MM` (la hora a la que acaba, '
             f'{settings.TASK_HARD_LIMIT_MIN} min como mucho; en una cola que avanza vale `--position N`).') if long else ''
     if any(not task['view']['allowed'] for task in long):
         asks += ' Si no puedes darla, córtala o pásasela a otro.'
-    if any(task and task['view']['old'] and not task['view']['allowed'] and task.get('left') is None and not task['rec'].get('loose')
+    if any(task and task['view']['old'] and not task['view']['allowed'] and not spent(task, now) and task.get('left') is None and not task['rec'].get('loose')
            and party(session, task['cwd']) == 'alone' for _, task, _ in items):
         asks += signed.SIGN.format(session=session)
     asks += ' ' + left.ASK.format(most=settings.SERVICE_MAX_MIN // 60) if loose else ''
+    if any(spent(task, now) and not task.get('under_way') for _, task, _ in items if task):
+        asks += ' ' + overdue.CUT.replace('{session}', session)
     return (f'Revisión de tareas en segundo plano: {len(items)} lleva(n) tiempo sin una revisión válida o se cortó sin '
             f'cerrar. Las lanzaste tú y solo tú respondes de ellas.\n{lines}\n'
             'Estos datos ayudan, no son la revisión, y que haya actividad no basta. Pregunta a cada ayudante qué está '
@@ -678,11 +697,11 @@ def overdue_items(row, tasks, table, machine, now):
         said, mine_left = [], task.get('left')
         if mine_left is not None and not speaks:
             alive = session in machine.cli_pids
-            if left.due(mine_left, task['rec']['start'], alive, now):
+            if left.due(mine_left, left.began(mine_left, task['rec']['start']), alive, now):
                 items.append(left.item(task, mine_left, name_of(task['type'], task['id'], task['title']), alive, now,
-                                       share.tree(dict(task, snap=machine.snap)), facts(task, found, machine)))
+                                       share.tree(dict(task, snap=machine.snap)), facts(task, found, machine), task['under_way']))
             continue
-        if mine_left is not None and left.owed(mine_left, task['rec']['start'], now) is None:
+        if mine_left is not None and left.owed(mine_left, left.began(mine_left, task['rec']['start']), now) is None:
             continue
         if not view['aside'] and (speaks or not task['rec'].get('loose')):
             acc = mine.setdefault('acc', {})
@@ -691,13 +710,20 @@ def overdue_items(row, tasks, table, machine, now):
             said = account.facts(acc, view, now, not speaks)
         quiet = (mine.get('acc') or {}).get('decided', {}).get('how') == 'justified'
         rule = (speaks or task.get('nothing')) and overdue.due(mine, view, now)
-        if not said and (not rule or quiet and not speaks):
+        over = spent(task, now)
+        fresh = over and mine.setdefault('acc', {}).get('cut') != task['rec']['start']      # told at once, in each try (R16f)
+        if not said and not fresh and (not rule or quiet and not speaks):
             continue
+        if over:
+            said = [overdue.SPENT] + said
+            mine['acc']['cut'] = task['rec']['start']
+        if task.get('under_way'):
+            said = said + [f'está en medio de {task["under_way"]}']
         words = facts(task, found, machine)
         about = account.words(mine.get('acc') or {}, task['seen']) if account.limit(view, now) else ''
         items.append({'clock': mine, 'name': name_of(task['type'], task['id'], task['title']), 'age': view['age'], 'live': True,
-                      'tries': view['tries'], 'account': bool(said) and not rule, 'pool': view['pool'] if view['queued'] else '',
-                      'tree': share.tree(dict(task, snap=machine.snap)),
+                      'tries': view['tries'], 'account': not rule, 'pool': view['pool'] if view['queued'] else '',
+                      'tree': share.tree(dict(task, snap=machine.snap)), 'over': over, 'under_way': task.get('under_way'),
                       'repeat': bool(mine.get('told')), 'facts': '; '.join(filter(None, [words, *said, about]))})
     for found in table.values():
         case = found['case']
@@ -747,9 +773,10 @@ def left_behind(key, known, now, machine, still):
                 if not task.get('loose') or not left.old(task['start'], now):
                     continue
                 mine = kept[task['id']] = state['left'].get(task['id']) or {}
-                if left.due(mine, task['start'], False, now):
+                if left.due(mine, left.began(mine, task['start']), False, now):
                     tree = share.tree(dict(task, rec={'loose': True}, snap=snap))
-                    items.append(left.item(task, mine, name_of('command', task['id'], task['title']), False, now, tree))
+                    items.append(left.item(task, mine, name_of('command', task['id'], task['title']), False, now, tree,
+                                           under_way=total.under_way(task, [], snap)))
             state['left'] = kept
             if items:
                 share.told(session, items, now)
@@ -761,10 +788,11 @@ def queue_line(pool, lines):
     """All the queued work of one queue, in one line (R8b)."""
     if len(lines) == 1:
         return lines[0]
-    works = [re.sub(r'^TASKOVERDUE (\S+) 1 tarea\(s\) por encima de su límite: (.*?\.) (?:Haz que|Decide) .*$', r'\1 \2', line)
+    works = [re.sub(r'^TASKOVERDUE (\S+) 1 tarea\(s\) por encima de su límite: (.*?\.) (?:' + overdue.ENDS.pattern + r').*$', r'\1 \2', line)
              for line in lines]
+    flags = [{'over': overdue.SPENT in line, 'live': True} for line in lines]
     return (f'TASKOVERDUE cola «{pool}»: {len(lines)} tarea(s) por encima de su límite: {" ".join(works)} '
-            f'{overdue.CHANGE.format(session="<la de cada una>")} {overdue.DECIDE.format(session="<la de cada una>")}')
+            f'{overdue.ends(flags, "<la de cada una>")}')
 
 
 def held(cwd, now, still):
@@ -829,7 +857,7 @@ def answer(args, state, tasks, task, session, cwd, now):
         why = f'--exit {args.exit} solo vale para una tarea cortada'
     elif task.get('left') is not None and args.verdict == 'correcto':
         task['left']['title'] = task['title']
-        why = left.give(task['left'], 'justified', args.until, args.reason, now)
+        why = left.give(args, 'justified', task['left'], rec['start'], session, cwd, now)
     elif args.expect_min:
         who = party(session, cwd)
         why = limits.declare(found, mine, view, args.expect_min, who, seen, rec['start'], now)
@@ -874,20 +902,21 @@ def decide(args, task, session, cwd, now):
         return '--decide es de quien supervisa esta sesión'
     if loose is not None:
         loose['title'] = task['title']
-        return left.give(loose, args.decide, args.until, args.reason, now, who == 'supervisor')
+        return left.give(args, args.decide, loose, task['rec']['start'], session, cwd, now, who == 'supervisor')
     if not (args.reason or '').strip() and args.decide == 'justified':
         return 'falta --reason: di por qué se justifica que siga'
     until = None
     if args.decide == 'justified':
-        most = 24 if view['mode'] == 'service' else JUSTIFIED_H
-        until = account.hour(args.until or '', now, most * 3600)
+        most = limits.given_most(view['mode'])
+        until = account.hour(args.until or '', now, most)
         if until is None:
-            return f'para justificarla hace falta --until HH:MM, una hora que esté por venir y a {most} h como mucho'
+            return f'para justificarla hace falta --until HH:MM, una hora que esté por venir y a {most // 3600} h como mucho'
         why = signed.unsigned(task, session, cwd, now) if who == 'alone' and view['old'] else ''
+        why = why or total.give(args, acc, until, total.last(view, now), session, cwd, now)
         if why:
             return why
     acc['decided'] = {'how': args.decide, 'at': now, 'until': until, 'reason': util.clip(args.reason or '', 300),
-                      'title': task['title']}
+                      'title': task['title'], **({'order': acc['order']} if acc.get('order') else {})}
     account.ruled(acc, args.decide, until, now)
     if until and 'due' in mine:             # the supervisor attended it: what is still owed is owed from the next question on
         mine['due'] = max(now, (mine.get('asked') or 0) + limit_s())
@@ -931,7 +960,8 @@ def close_case(args, state, tasks, table, goal, session, cwd, now):
             case.update(quiet=True, reason=util.clip(args.reason, 300))
         else:
             goals.close(found, 'not-needed', session, now, reason=util.clip(args.reason, 300))
-            found.update(clock={}, shadow={}, cuts=[])
+            if not (found['clock'].get('acc') or {}).get('cut'):       # its time was spent: relaunched, it goes on with it (R16f)
+                found.update(clock={}, shadow={}, cuts=[])
     else:
         return 'la tarea ya no vive: registra `--exit replaced --by <id>` o `--exit not-needed --reason "…"`'
     return ''

@@ -254,11 +254,16 @@ def _typed(rec):
 
 
 def typed_since(path, cutoff):
-    """The texts the developer typed in a transcript at or after `cutoff`, newest first: only those the app marks as typed,
-    because they are taken as his words. The answers to dialogs are not among them. Reads backwards under the budget of
+    """The texts of `typed_records`, newest first."""
+    return [human_text(rec) for _, rec in typed_records(path, cutoff)]
+
+
+def typed_records(path, cutoff):
+    """(time, record) of what the developer typed in a transcript at or after `cutoff`, newest first: only what the app marks as
+    typed, because it is taken as his words. The answers to dialogs are not among it. Reads backwards under the budget of
     `last_human_input` (TimeoutError past it)."""
     deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
-    seen, texts, horizon = 0, [], Horizon(cutoff - 300)
+    seen, horizon = 0, Horizon(cutoff - 300)
     for line in iter_lines_reverse(path):
         seen += len(line)
         if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
@@ -275,8 +280,7 @@ def typed_since(path, cutoff):
         except ValueError:
             continue
         if isinstance(rec, dict) and human_input(rec) and _typed(rec):
-            texts.append(human_text(rec))
-    return texts
+            yield ts, rec
 
 
 def last_dialog_answer(path, cutoff):

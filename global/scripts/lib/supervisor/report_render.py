@@ -284,8 +284,8 @@ def _section_objectives(snap, limits):
 def _section_work(snap, cap):
     work = snap.get('work') or {}
     sessions, flight = work.get('sessions') or [], work.get('in_flight') or []
-    long, lost = work.get('justified') or [], work.get('cut') or []
-    if not sessions and not flight and not long and not lost:
+    long, lost, failed = work.get('justified') or [], work.get('cut') or [], work.get('unstopped') or []
+    if not any((sessions, flight, long, lost, failed)):
         return [NO_WORK]
     out = []
     if sessions:
@@ -306,7 +306,13 @@ def _section_work(snap, cap):
         if out:
             out.append('')
         out.append('Trabajo largo que sigue hasta una hora, con su motivo:')
-        out += _folded(long, cap, lambda w: f'- {w.get("title")}: hasta las {w.get("until")}, {w.get("reason")}')
+        out += _folded(long, cap, lambda w: f'- {w.get("title")}: hasta las {w.get("until")}, {w.get("reason")}'
+                       + (f'. Por lo que escribiste a las {w["ordered"]}: «{w["order"]}»' if w.get('order') else ''))
+    if failed:
+        if out:
+            out.append('')
+        out.append('Trabajo que la supervisión tenía que haber parado y sigue:')
+        out += _folded(failed, cap, lambda w: f'- {w.get("title")}, se te avisó a las {w.get("at")}')
     if lost:
         if out:
             out.append('')

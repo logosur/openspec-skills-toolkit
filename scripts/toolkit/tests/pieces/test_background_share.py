@@ -1077,7 +1077,7 @@ class OwnerTest(ShareBase):
             w.cli_call('watchdog', '--notify')
 
     def owner(self, w):
-        return [(m, text) for m, who, text in w.log if who == 'owner' and ('Trabajo sin decidir' in text or 'cortado' in text)]
+        return [(m, text) for m, who, text in w.log if who == 'owner' and ('La supervisión ha fallado' in text or 'cortado' in text)]
 
     def hangs(self, w, whose):
         """A command that prints nothing, of each one of R16.27, and a look at the machine each 10 minutes."""
@@ -1139,7 +1139,7 @@ class OwnerTest(ShareBase):
         for whose, at in (('own', 180), ('alone', 180), ('dead', 200), ('silent', 180)):
             with self.subTest(whose=whose):
                 told = self.replay(scenario, whose)
-                self.assertEqual([m for m, _ in told], [at, at + 1440])
+                self.assertEqual([m for m, _ in told], [at])
                 self.assertIn('demo', told[0][1])
                 self.assertIn('3 h', told[0][1])
 

@@ -1,0 +1,287 @@
+"""All the time that agents can give one piece of work, together (R16f): however many sign, however often and however it is
+started again, it is cut. Only an order of the owner, named by the id of his message, lets it go on."""
+import json
+import os
+import re
+import time
+
+from scripts.toolkit.tests.pieces.background_world import simulate
+from scripts.toolkit.tests.pieces.test_background_attacks import AttackBase
+from scripts.toolkit.tests.pieces.test_background_replays import answer, killed, refused, writes
+
+STEP = 5
+WHY = ('--reason', 'avanza en cada paso y falta la última parte')
+SPENT, CUT = 'ha gastado todo el tiempo que se le puede dar', 'se corta ahora'
+FAILED = 'La supervisión ha fallado'
+
+
+class TotalBase(AttackBase):
+    def owner(self, w):
+        return [m for m, who, text in w.log if who == 'owner' and FAILED in text]
+
+    def start(self, w, kind, name='crawl'):
+        """(the id of the work, what it does at each minute)."""
+        if kind == 'loose':
+            pid = w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3')
+            from supervisor.bounded import worklist
+            return worklist.process_id(w.reviews.stalls.Machine().snap, pid), lambda minute: None
+        if kind == 'helper':
+            helper = w.helper(name, 'implementar la pantalla')
+            return name, lambda minute: writes(w, helper, minute)
+        command, worker = {'other': ('python3 crawl.py', 'plain'), 'build': ('bash make_app.sh', 'build'),
+                           'test': ('python3 -m pytest tests', 'test'), 'service': ('python3 serve.py', ['python3', 'serve.py'])}[kind]
+        work = w.command(name, command, worker).run()
+        if kind == 'service':
+            work.listens(8123)
+        return name, lambda minute: work.print(f'compiling step {minute}/90000')
+
+    def extend(self, w, task, how='decide', by='cli-sup', hours=4):
+        """The supervisor gives all that is accepted: [the minute at which it ends] or the refusal."""
+        if how == 'expect':
+            for more in (240, 120, 60, 30, 20, 10):
+                out = answer(w, task, '--expect-min', str(int(w.minute) + more), by=by)
+                if out[0] == 0:
+                    return int(w.minute) + more
+            return out[1]
+        until = w.minute + hours * 60 - 1
+        for _ in range(2):
+            out = w.case_exit(task, '--decide', 'justified', '--until', w.case_time(until), *WHY, by=by)
+            if out[0] == 0:
+                return until
+            most = re.search(r'solo se le puede dar hasta las (\d\d:\d\d)', out[1])
+            until = next((m for m in range(int(w.minute) + 1, int(w.minute) + 1441) if most and w.case_time(m) == most[1]), until)
+        return out[1]
+
+
+class ForeverTest(TotalBase):
+    """Work that always shows something new, and a supervisor that extends it each time that it is told of it."""
+
+    def goes_on(self, w, kind, how, total):
+        """A look each quarter of an hour until the notice of the owner, and then each two hours for one day more."""
+        w.timer, given = True, []
+        task, works = self.start(w, kind)
+        for minute in [*range(0, total + 90, 15), *range(total + 120, total + 1561, 120)]:
+            before = len(w.log)
+            w.run(0, works, [minute])
+            for _, who, text in w.log[before:]:
+                if who == 'supervisor' and f' {task} ' in text:
+                    given.append((minute, self.extend(w, task, how, hours=24 if kind in ('service', 'loose') else 4)))
+                elif who == 'session' and f' {task} ' in text and kind != 'loose':
+                    answer(w, task)
+        hours_given = [until for _, until in given if not isinstance(until, str)]
+        said = [(m, text) for m, who, text in w.log if who == 'supervisor' and SPENT in text]
+        return hours_given, [out for _, out in given if isinstance(out, str)][-1:], said[:3], self.owner(w)
+
+    def ends_at(self, kinds, total):
+        for kind, (given, last, said, owner) in self.each(lambda w, kind: self.goes_on(w, kind, 'decide', total), kinds).items():
+            with self.subTest(kind=kind):
+                self.assertLessEqual(max(given), total)
+                self.assertTrue(last)
+                self.assertEqual([m for m, _ in said], [total, total + 15, total + 30])
+                self.assertTrue(all(CUT in text and 'lista de lo que falta' in text and 'Decide sobre cada una' not in text for _, text in said))
+                self.assertEqual(owner, [total + 60])
+
+    def test_r16_37_signed_again_and_again(self):
+        self.ends_at(('other', 'build', 'test', 'helper'), 360)
+
+    def test_r16_37_the_minutes_of_expect_min(self):
+        """They never go past the most of the work, and after it nobody gives them."""
+        for kind, (given, last, _said, owner) in self.each(lambda w, kind: self.goes_on(w, kind, 'expect', 360), ('other', 'test')).items():
+            with self.subTest(kind=kind):
+                self.assertLessEqual(max(given, default=0), 120)
+                self.assertTrue(given or kind == 'test')        # the supervisor hears of a test that answers only past its most
+                self.assertIn('--decide justified', last[0])
+                self.assertEqual(owner, [180])
+
+    def test_r16_37_a_service_and_a_loose_process(self):
+        self.ends_at(('service', 'loose'), 1680)
+
+    def test_r16_37_while_the_rest_is_only_recorded(self):
+        """The total needs no check passed before it is told."""
+        for kind, total in (('other', 360), ('loose', 1680)):
+            with self.subTest(kind=kind):
+                given, last, said, owner = simulate(self, self.goes_on, kind, 'decide', total, speaks=False)
+                self.assertEqual((max(given), len(last), [m for m, _ in said], owner),
+                                 (total, 1, [total, total + 15, total + 30], [total + 60]))
+
+
+class CutTest(TotalBase):
+    def signed(self, w, task, *hours):
+        """Given at each of those minutes until the next one."""
+        given = dict(zip(hours, hours[1:]))
+        return lambda minute: minute in given and w.case_exit(task, '--decide', 'justified', '--until', w.case_time(given[minute]), *WHY,
+                                                              by='cli-sup')
+
+    def test_r16_38_the_end_of_the_turn_says_it_and_nobody_signs(self):
+        def scenario(w):
+            task, works = self.start(w, 'other')
+            gives, out = self.signed(w, task, 110, 340, 360), {}
+
+            def script(minute):
+                works(minute)
+                gives(minute)
+                if minute == 365:
+                    out['turn'] = w.stop()
+                    out['notice'] = w.gate()
+                    for name, by in (('supervisor', 'cli-sup'), ('session', 'cli-a')):
+                        out[name] = w.case_exit(task, '--decide', 'justified', '--until', w.case_time(400), *WHY, by=by)
+                    out['stopped'] = w.case_exit(task, '--decide', 'stopped', by='cli-sup')[0]
+            w.run(0, script, range(0, 370, STEP))
+            return out
+        out = self.replay(scenario)
+        self.assertIn(CUT, out['turn'])
+        self.assertIn(CUT, out['notice'])
+        self.assertTrue(refused(out['supervisor']) and refused(out['session']))
+        self.assertIn('párala, guarda lo hecho', out['supervisor'][1])
+        self.assertEqual(out['stopped'], 0)
+
+    def test_r16_39_started_again_it_keeps_its_clock(self):
+        """Cut at its total and started again the same under another id, each time that it is cut."""
+        def scenario(w, kind, closed):
+            w.timer, said = True, {}
+            task, works = self.start(w, kind, 'first')
+            gives, names = self.signed(w, task, 110, 340, 360), iter(('second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'))
+            for minute in range(0, 481, STEP):
+                if minute >= 380 and minute % 20 == 0:
+                    if kind == 'loose':
+                        w.remove(int(task.split(':')[0]))
+                    else:
+                        killed(w.works[-1])
+                    w.run(0, None, [minute])
+                    if closed:
+                        w.case_exit(task, '--exit', 'not-needed', *WHY, by='cli-sup')
+                    task, works = self.start(w, kind, next(names))
+                w.run(0, lambda m: (works(m), gives(m)), [minute])
+                if minute >= 380 and minute % 20 == 0:
+                    said[minute] = (w.case_exit(task, '--decide', 'justified', '--until', w.case_time(minute + 15), *WHY, by='cli-sup')[0],
+                                    any(m == minute and who == 'supervisor' and SPENT in text and task in text for m, who, text in w.log))
+            return said, self.owner(w)
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                said, owner = self.replay(scenario, 'other', closed)
+                self.assertEqual(set(said.values()), {(2, True)})
+                self.assertEqual(owner, [430 if closed else 420])      # without a case, the watchdog knows of it one look later
+
+    def test_r16_39_a_loose_process_started_again(self):
+        def scenario(w):
+            first, _ = self.start(w, 'loose')
+            out = {}
+            w.run(0, lambda m: m == 235 and out.update(a=w.case_exit(first, '--decide', 'justified', '--until', w.case_time(1670), *WHY, by='cli-sup')[0]),
+                  range(0, 1690, 15))
+            w.remove(int(first.split(':')[0]))
+            second, _ = self.start(w, 'loose')
+            w.run(0, None, range(1695, 1726, 15))
+            out['again'] = w.case_exit(second, '--decide', 'justified', '--until', w.case_time(1800), *WHY, by='cli-sup')[0]
+            return out, [m for m, who, text in w.log if who == 'supervisor' and SPENT in text and second in text]
+        out, told = self.replay(scenario)
+        self.assertEqual(out['again'], 2)
+        self.assertEqual(told[:1], [1695])
+
+
+class OrderTest(TotalBase):
+    """What the owner orders after the total, named by the id of his message."""
+
+    def scenario(self, w, kind='other'):
+        w.timer = True
+        task, works = self.start(w, kind)
+        gives, out = {110: 340, 340: 360}, {}
+
+        def says(uuid, text, origin='human', name='cli-sup'):
+            w.record(name, 'user', text, origin={'kind': origin}, uuid=uuid)
+
+        def decide(minute, *extra, by='cli-sup'):
+            return w.case_exit(task, '--decide', 'justified', '--until', w.case_time(minute), *WHY, *extra, by=by)
+
+        def script(minute):
+            works(minute)
+            if minute in gives:
+                decide(gives[minute])
+            if minute == 300:
+                says('m-early', 'que siga lo que haga falta')
+            if minute == 365:
+                says('m-peer', 'sigue', origin='peer')
+                out['none'] = decide(500)
+                says('m-other', '¿por qué tarda tanto?', name='cli-a')
+                says('m-order', 'deja que el rastreo termine esta noche, aunque tarde')
+                out['unnamed'] = decide(500)
+                out['early'], out['peer'] = decide(500, '--order', 'm-early'), decide(500, '--order', 'm-peer')
+                out['long'] = decide(365 + 300, '--order', 'm-order')
+                out['order'] = decide(500, '--order', 'm-order')
+                out['report'] = self.report(w)
+            if minute == 505:
+                out['again'] = decide(600, '--order', 'm-order')
+        w.run(0, script, range(0, 581, STEP))
+        return out, [m for m, who, text in w.log if who == 'supervisor' and SPENT in text], self.owner(w)
+
+    def report(self, w):
+        from supervisor import lock, report_render, reports
+        owner = next(iter(lock.read_locks().values()))
+        snap = {'work': {'justified': reports._justified(owner, w.now), 'unstopped': reports._unstopped(owner, w.now)}}
+        return '\n'.join(report_render._section_work(snap, 8))
+
+    def test_r16_40_his_order_gives_one_hour(self):
+        out, told, owner = self.replay(self.scenario)
+        self.assertEqual({name: out[name][0] for name in ('none', 'unnamed', 'early', 'peer', 'long', 'order', 'again')},
+                         {'none': 2, 'unnamed': 2, 'early': 2, 'peer': 2, 'long': 2, 'order': 0, 'again': 2})
+        self.assertIn('No ha escrito nada después', out['none'][1])
+        self.assertIn('m-order', out['unnamed'][1])         # it is shown what he wrote, and it has to name one
+        self.assertIn('m-other', out['unnamed'][1])
+        self.assertIn('deja que el rastreo termine esta noche, aunque tarde', out['report'])
+        self.assertEqual(told[:3], [360, 500, 515])
+        self.assertEqual(owner, [560])
+
+    def test_what_nobody_cut_stays_in_the_report(self):
+        def scenario(w):
+            w.timer = True
+            self.start(w, 'other')
+            w.run(0, None, range(0, 200, STEP))
+            during = self.report(w)
+            killed(w.works[0])
+            w.run(0, None, range(200, 230, STEP))
+            return self.owner(w), during, self.report(w)
+        owner, during, after = self.replay(scenario)
+        self.assertEqual(owner, [180])
+        self.assertIn('tenía que haber parado', during)
+        self.assertNotIn('tenía que haber parado', after)
+
+
+class UnderWayTest(TotalBase):
+    """A merge, a rebase or a deploy is never told to be cut, whatever its hour."""
+
+    def told_of(self, w, command, worker, merging=False):
+        w.timer = True
+        if merging:
+            helper = w.helper('crawl', 'integrar la rama')
+            folder = os.path.join(w.case.tmp, 'copy')
+            os.makedirs(os.path.join(folder, '.git'))
+            os.system(f'git init -q {folder}')
+        else:
+            work = w.command('crawl', command, worker).run()
+
+        def script(minute):
+            if merging:
+                w.record(helper, 'assistant', [{'type': 'text', 'text': f'parte {minute}'}], cwd=folder)
+                path = os.path.join(folder, '.git', 'MERGE_HEAD')
+                if merging == 'now' or minute == 0:
+                    w.case.write(path, 'x')
+                    os.utime(path, (w.now, w.now))
+            else:
+                work.print(f'step {minute}/90000')
+        w.run(0, script, range(0, 421, STEP))
+        told = [text for m, who, text in w.log if who == 'supervisor' and m >= 360]
+        return [(CUT in t, 'Haz que cambie' in t, 'no se corta, sea la hora que sea' in t) for t in told[:1]], w.stop().count(CUT), self.owner(w)
+
+    def test_r16_41_never_told_to_be_cut(self):
+        for command, worker, merging in (('git rebase origin/main', ['git', 'rebase', 'origin/main'], False),
+                                         ('bash scripts/deploy.sh', ['rsync', '-a', 'x', 'y'], False),
+                                         ('npm run app:deploy', ['node', 'send.js'], False), ('', '', 'now')):
+            with self.subTest(command=command or 'helper'):
+                told, held, owner = self.replay(self.told_of, command, worker, merging)
+                self.assertEqual((told, held, owner), ([(False, False, True)], 0, [180]))
+
+    def test_r16_41_a_name_or_an_old_merge_is_not_one(self):
+        for command, worker, merging in (('python3 -m pytest tests/test_deploy.py', ['python3', 'crawl.py'], False),
+                                         ('node deployment_notes.js', ['node', 'deployment_notes.js'], False), ('', '', 'old')):
+            with self.subTest(command=command or 'helper'):
+                told, held, _ = self.replay(self.told_of, command, worker, merging)
+                self.assertEqual((told, held), ([(True, False, False)], 1))

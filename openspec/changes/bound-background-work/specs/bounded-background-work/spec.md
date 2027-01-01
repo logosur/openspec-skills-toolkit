@@ -555,7 +555,8 @@ advanced in the last `task_review_min` minutes. Any other verdict SHALL be recor
 
 `--expect-min N` SHALL set the limit of a running test or of a service to N minutes in all, only when progress was measured in the last
 `task_review_min` minutes and after the extension before. For a test it SHALL reach at most `task_max_min`, and SHALL end when nothing
-advanced for `task_hard_limit_min`, or when the test ends.
+advanced for `task_hard_limit_min`, or when the test ends. From nobody, a supervisor included, SHALL it be accepted for work past the most of its kind, nor SHALL
+it reach beyond that most: there only an hour signed with a reason counts (R16d, R16e), and those have an end (R16f).
 
 #### Scenario: R6.1 A build that advances
 
@@ -1055,8 +1056,9 @@ launched it, nor was launched below it, by the record that the CLI keeps of each
 
 When live work, or a loose process past its most, has gone 60 minutes past it, or past the last hour given, without a decision, whoever supervises it, the watchdog SHALL
 give the owner of the machine a desktop notice, with the project, the work and its age, through the notice center: a key for each work, which the center groups in
-one; without the center, one notice for all of them. It SHALL be withdrawn when the work is decided or gone, and SHALL NOT be while nobody could look. The same work SHALL NOT be told again
-for 24 hours, unless a decision about it was made since. Work set aside, a paused project and a standby machine SHALL NOT be told. `relieved` or `stopped`
+one; without the center, one notice for all of them. It SHALL be withdrawn when the work is decided or gone, and SHALL NOT be while nobody could look. It SHALL say that the supervision
+failed, and that he has nothing to decide about the work. Each piece of work SHALL be told to him once: from then on it SHALL be a line of the periodic report of
+its project until it is closed. Work set aside, a paused project and a standby machine SHALL NOT be told. `relieved` or `stopped`
 SHALL put the notice off once, by `task_review_min`. In the same way the owner SHALL be told of work that could not be looked at for 60 minutes, because of any
 error of reading.
 
@@ -1079,7 +1081,7 @@ SHALL NOT be told before that hour while the session answers.
 
 - **GIVEN** a command that hangs, of the supervisor itself, of a session without one, of a session that ended, or of a supervisor that does not answer
 - **WHEN** 28 hours pass and nobody decides
-- **THEN** the owner gets a notice at 180 and another 24 hours later, and no more; of a session that ended, at 60 minutes past the most of what it left going on
+- **THEN** the owner gets one notice at 180, and no more; of a session that ended, at 60 minutes past the most of what it left going on
 
 #### Scenario: R16.28 Decided
 
@@ -1135,6 +1137,64 @@ SHALL NOT be told before that hour while the session answers.
 - **GIVEN** a loose process that the shell of the command tool still holds, with what the CLI puts around the command
 - **WHEN** the session, the supervisor or the owner is told of it
 - **THEN** each text names the command and none the shell around it
+
+### Requirement: R16f All the time of one piece of work, and then it is cut
+
+The hours that agents give past the most of the work SHALL have one limit for the work, and not one for each signature: 4 hours past `task_max_min`, and 24 hours past
+`service_max_min` for a service or a loose process, in `--decide`, in `--until` and in `--expect-min`, whoever signs and however often. With the defaults it ends at
+hour 6, and a service or a loose process at hour 28. An hour beyond it SHALL be refused naming the latest one that is left; after it, every hour SHALL be refused.
+
+From that minute the work is to be cut, and nobody is asked whether it goes on. Its supervisor SHALL be told at that minute, and every `task_review_min` while the
+work goes on, in the line of its watcher and at the end of its turn, and a session without a supervisor in its own notice: stop it, keep first what it has done (its
+commits, the list of what is left and the exact error), and split what is left or give it to another, new, with that and nothing more. The owner SHALL be told only
+when nobody has cut it 60 minutes later, with the one notice of R16e.
+
+The time SHALL be of the work and not of the process. The same work started again under another id, which is the same goal (R1b), SHALL go on with what its tries
+before spent, and SHALL be told at once when that is all of it; this also holds when its case was closed as not needed, and for a loose process that begins when one
+of the same goal that had spent its time is gone. It SHALL begin anew only when a try ends by itself, or after `goal_memory_min` without news.
+
+The time of a helper SHALL count from its last order: from its launch, or from the message that woke it again after it gave its answer. An order sent in the middle
+of a turn SHALL NOT start it again. The commands that it launches have a clock of their own.
+
+After that minute only an order of the owner of the machine SHALL give more: `--order` names one message of his by its id, typed by him in the session that signs or
+in that of the work, and later than that minute. What it means SHALL NOT be judged by the program. It SHALL be kept whole with its hour and shown in the periodic
+report, it SHALL give one hour within those of R16d, and it SHALL NOT be used twice. A message of another session, a notice or the answer to a dialog is not one. A
+refusal SHALL show the latest ones that he wrote, with their ids.
+
+Work in the middle of a merge, a rebase or a deploy SHALL never be told to be cut, whatever its hour: the line SHALL say to wait until it ends. It is in one when
+a process of it runs one, or, for a helper, when the folder in which it works has one begun in the last `task_max_min`. Its hours have the same limit, and its notice
+to the owner SHALL say that it is not to be cut.
+
+#### Scenario: R16.37 Extended again and again
+
+- **GIVEN** a command, a build, a test or a helper that always shows something new; or a service, or a loose process
+- **WHEN** its supervisor gives all the time that is accepted each time that it is told of it, for 31 hours, or 55
+- **THEN** no hour past 360 is accepted, or past 1680 for a service and a loose process; the supervisor is told at that minute, and every 15 after, to cut it; the
+  owner is told once, 60 minutes after it; and with `--expect-min` no hour past 120 is accepted
+
+#### Scenario: R16.38 After the total
+
+- **GIVEN** a command that got to 360 with the hours that its supervisor gave
+- **WHEN** the supervisor, or its session, gives another, and the supervisor ends its turn
+- **THEN** both are refused, the end of the turn is held with what has to be done to cut it, and saying that it was stopped is accepted
+
+#### Scenario: R16.39 Started again the same
+
+- **GIVEN** the command of R16.38, cut at 380 and every 20 minutes after, and each time started again the same under another id; its case open or closed as not needed
+- **WHEN** it gets to 480
+- **THEN** each try is told to the supervisor at its first minute and no hour is accepted for it; the owner is told once; and the same for a loose process
+
+#### Scenario: R16.40 The order of the owner
+
+- **GIVEN** the command of R16.38, and messages of the owner before and after 360, and one of another session
+- **WHEN** the supervisor justifies it until 500 with no `--order`, with each of those ids, and then again at 505 with the same one
+- **THEN** only the one that he typed after 360 is accepted, once; the periodic report shows its words; the supervisor is told again at 500, and the owner at 560
+
+#### Scenario: R16.41 A merge or a deploy under way
+
+- **GIVEN** a command that runs a rebase or a deploy, or a helper whose folder has a merge begun a moment ago, past 360
+- **WHEN** the watchers look and the supervisor ends its turn
+- **THEN** nothing says to cut it; and a test whose name speaks of a deploy, or a helper whose folder has a merge of hours ago, is told to be cut
 
 ### Requirement: R16b The records switch it on
 

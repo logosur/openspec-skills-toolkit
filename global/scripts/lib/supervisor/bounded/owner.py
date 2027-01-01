@@ -1,5 +1,5 @@
-"""The end of the ladder (R16e): long work that nobody decided in an hour more is told to the owner of the machine, once a
-day; and what somebody did decide goes in the periodic report."""
+"""The end of the ladder (R16e, R16f): long work that nobody decided or cut in an hour more is told to the owner of the machine,
+once, because its supervision failed; from then on it is in the periodic report, as what somebody did decide."""
 import glob
 import hashlib
 import os
@@ -19,16 +19,16 @@ UNREAD = 'no se puede leer qué hace'
 # ---------------------------------------------------------------- what nobody decided
 
 def undecided(task, now):
-    """(since when it goes on past its most with no decision, the last decision, its age) or None."""
+    """(since when it goes on past its most, or past its last hour, and nobody decided or cut it; its age) or None."""
     rec, mine = task['rec'], task.get('left')
     if mine is not None:
-        edge = mine.get('edge') or 0
-        return max(rec['start'] + cap(settings.SERVICE_MAX_MIN), edge), edge, now - rec['start']
+        start = left.began(mine, rec['start'])
+        return max(start + cap(settings.SERVICE_MAX_MIN), mine.get('edge') or 0), now - start
     view = task['view']
     if rec.get('loose') or view['aside'] or not view['old']:
         return None
     edge = (task['found']['clock'].get('acc') or {}).get('edge') or 0
-    return max(now - view['counted'] + limits.longest(view['mode']), edge), edge, view['counted']
+    return max(now - view['counted'] + limits.longest(view['mode']), edge), view['counted']
 
 
 def sessions(snap, now):
@@ -76,7 +76,7 @@ def lost(session, cwd, table, snap, now):
         if case.get('env') and case.get('ran', 0) > cap(settings.TASK_REVIEW_MIN) and now - case['at'] >= AFTER_S:
             title = died(case, session, snap)
             if title:
-                found.append({'name': f'case {session} {case["id"]}', 'session': session, 'edge': 0, 'title': 'Se ha cortado un trabajo', 'text':
+                found.append({'name': f'case {session} {case["id"]}', 'session': session, 'title': 'Se ha cortado un trabajo', 'text':
                               f'«{case["title"]}», del proyecto {project_name(cwd)}, se cortó a las {at(case["at"])}, cuando llevaba '
                               f'{util.span(case["ran"])}, porque la sesión «{title}» se cerró sola. No tienes que decidir nada: si todavía '
                               'hace falta, se puede volver a pedir en esa sesión.'})
@@ -97,22 +97,22 @@ def send(items, now):
     asked = [i for i in items if 'text' not in i]
     more = {'needs': f'hand:{TRIED}', 'until_resolved': True}
     if providers.notices_grouped():
-        # another state brings back what he had closed a day ago
-        sent += [i for i in asked if providers.notify(f'Trabajo sin decidir: {i["what"][0]}', words([i['what']]), notice_key(i['name']),
-                                                      state=f'{i["edge"]:.0f} {now:.0f}', **more)]
-    elif asked and providers.notify('Trabajo sin decidir', words([i['what'] for i in asked]), 'work:undecided', state=f'{now:.0f}', **more):
+        sent += [i for i in asked if providers.notify(f'{FAILED}: {i["what"][0]}', words([i['what']]), notice_key(i['name']), **more)]
+    elif asked and providers.notify(FAILED, words([i['what'] for i in asked]), 'work:undecided', state=f'{now:.0f}', **more):
         sent += asked
     return sent
 
 
-TRIED = 'se ha preguntado a su sesión y a quien la supervisa, y nadie ha dicho hasta qué hora sigue ni lo ha parado'
+FAILED = 'La supervisión ha fallado'
+TRIED = 'se ha dicho a su sesión y a quien la supervisa, y nadie lo ha parado ni ha dicho hasta qué hora sigue'
 
 
 def words(items):
     lines = [f'«{title}», del proyecto {project}, {what}' for title, project, what in items[:SHOWN]]
     more = f'; y {len(items) - SHOWN} más' if len(items) > SHOWN else ''
-    return (f'{"; ".join(lines)}{more}. Nadie ha dicho hasta qué hora sigue ni lo ha parado. Di en la sesión de ese proyecto si tiene '
-            'que seguir o pararse. Mañana se te vuelve a avisar si sigue igual.')
+    return (f'{"; ".join(lines)}{more}. Quien lo supervisa tenía que haberlo parado o haber dicho hasta qué hora sigue, y no lo ha hecho. '
+            'No tienes que decidir nada del trabajo: basta con pedir en la sesión de ese proyecto que lo paren y guarden lo hecho. No se te '
+            'vuelve a avisar de él; queda en el informe periódico hasta que se cierre.')
 
 
 def tell(now=None):
@@ -123,8 +123,8 @@ def tell(now=None):
         return 0
     machine, found, blind, unseen = stalls.Machine(), {}, {}, set()
 
-    def item(name, session, edge, *what):
-        return {'name': name, 'session': session, 'edge': edge, 'what': what}
+    def item(name, session, *what):
+        return {'name': name, 'session': session, 'what': what}
 
     for session, cwd in sessions(machine.snap, now).items():
         try:
@@ -136,19 +136,19 @@ def tell(now=None):
         try:
             with engine.session_file(session, now, machine) as state, engine.ledger(cwd, now, machine) as table:
                 for task in engine.look(session, cwd, state, table, now, machine):
-                    name, edge = f'{goals.key_of(cwd)} {share.mark(task["rec"])}', (task['found']['clock'].get('acc') or {}).get('edge') or 0
+                    name = f'{goals.key_of(cwd)} {share.mark(task["rec"])}'
                     if task.get('broken'):
-                        blind[name] = item(name, session, edge, task['title'] or 'un ayudante', project_name(cwd), UNREAD)
+                        blind[name] = item(name, session, task['title'] or 'un ayudante', project_name(cwd), UNREAD)
                     seen = undecided(task, now)
                     if seen and now - seen[0] >= AFTER_S:
-                        name = name if task.get('left') is None else f'loose {task["id"]}'
-                        found[name] = item(name, session, seen[1], task['title'], project_name(cwd), f'lleva {util.span(seen[2])}')
+                        busy = f', en medio de {task["under_way"]} que no se debe cortar' if task.get('under_way') else ''
+                        found[name] = item(name, session, task['title'], project_name(cwd), f'lleva {util.span(seen[1])}{busy}')
                 if session not in machine.cli_pids and engine.party(session, cwd) == 'alone':
                     found.update({i['name']: i for i in lost(session, cwd, table, machine.snap, now)})
         except (Exception, SystemExit) as error:
             unseen.add(session)
             name = f'session {session}'
-            blind[name] = item(name, session, 0, 'el trabajo en segundo plano de una sesión', project_name(cwd), UNREAD)
+            blind[name] = item(name, session, 'el trabajo en segundo plano de una sesión', project_name(cwd), UNREAD)
             util.hook_log('hook-errors.log', f'bounded-owner {session}: {type(error).__name__}: {error}')
     with engine.State('owner', ('told', 'blind'), now, machine.snap.boot) as data:
         since, told = {name: data['blind'].get(name) or {'at': now} for name in blind}, data['told']
@@ -161,15 +161,22 @@ def tell(now=None):
                 told[name]['over'] = True
         for name in [n for n, v in told.items() if v.get('over') and now - v['at'] >= 2 * AGAIN_S]:
             del told[name]
-        # what was cut does not change, and nobody is left to close it: it is said once
-        new = [i for name, i in found.items() if name not in told or told[name]['edge'] != i['edge']
-               or 'text' not in i and now - told[name]['at'] >= AGAIN_S]
+        new = [i for name, i in found.items() if name not in told]        # each piece of work, once
+        for name in filter(told.get, found):
+            told[name].pop('over', None)
         sent = send(new, now) if new else []
-        told.update({i['name']: {'at': now, 'edge': i['edge'], 'session': i['session']} for i in sent})
+        told.update({i['name']: {'at': now, 'session': i['session'], **({'title': i['what'][0], 'project': i['what'][1]} if 'what' in i else {})}
+                     for i in sent})
     return len(sent)
 
 
 # ---------------------------------------------------------------- the periodic report
+
+def unstopped(key, now):
+    """[{title, at}] of the work of a project that its supervision did not cut in time and goes on, with when it was told."""
+    told = (util.read_json(engine.base_path('owner') + '.json', {}) or {}).get('told') or {}
+    return [{'title': v['title'], 'at': v['at']} for name, v in told.items() if name.startswith(f'{key} ') and v.get('title') and not v.get('over')]
+
 
 def justified(key, now):
     """[{title, until, reason}] of the work of a project that goes on until an hour that somebody gave."""
@@ -181,7 +188,7 @@ def justified(key, now):
         data = util.read_json(path, {}) or {}
         if data.get('left') and data.get('cwd') and goals.key_of(data['cwd']) == key:
             found += data['left'].values()
-    return [{'title': d.get('title') or 'un proceso suelto', 'until': d['until'], 'reason': d.get('reason') or ''}
+    return [{'title': d.get('title') or 'un proceso suelto', 'until': d['until'], 'reason': d.get('reason') or '', 'order': d.get('order')}
             for d in sorted(found, key=lambda d: d.get('until') or 0) if d.get('how') == 'justified' and d['until'] > now]
 
 
