@@ -150,8 +150,9 @@ into a plain close.
   appearance comes when the interval ends, once for all. An unseen decision that left the screen without an answer (something
   held it, or it was over and came back) waits for that turn too, and never jumps it.
 - The checks before an appearance are one round: an answer counts until the round ends, however long the others take, and it
-  covers the decisions already seen that the last line counts.
-- While a decision with a check is on screen it is checked again every `recheck_s` (300), only while present.
+  covers the decisions already seen that the last line counts. A `high` one waits only for the unseen ones: the seen are
+  checked just after, and the line is corrected without a banner.
+- While a decision with a check is on screen, it and the seen ones are checked again every `recheck_s` (300), only while present.
 
 `inhibit`: lines `WHILE => HOLD HOLD...`, each one a key pattern. While an open matter matches `WHILE`, those that match a
 `HOLD` are listed and not shown. Shipped: an account without usage holds stopped supervisions and resumes, which cannot be dealt
@@ -194,7 +195,9 @@ One section for each matter, in the order of the notice: what happens, why it is
 what each one causes, and what happens if nothing is done. The data goes inside a delimited block declared as data.
 
 The same text has the standing instructions for the conversation that follows. To apply a choice, the session runs
-`notice choose KEY N VERSION`, which runs the stored, allowed command of that option, and nothing copied from the data. An
+`notice choose KEY N VERSION --order '<their words>'`, which runs the stored, allowed command of that option, and nothing
+copied from the data. The words go to the commands that ask for them, where `{order}` is, with the environment of that session:
+the yes to an expensive resume needs both, and it refuses where the developer has not just written. An
 option without a command is done by the session as any order of the developer. If the matter is no longer open, or is not the
 version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). When nothing is left, the session archives itself if it can.
 
@@ -258,9 +261,9 @@ goes to the real program too.
 | watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it stopped for a reason other than the usage limit, for an hour or more, and no nudge of this pass went out | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
 | watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | its next good pass; check `--still no-questions:<lock>` |
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
-| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s) |
-| resumes waiting | `resume:<batch>`, state = times it has grown | `resume:<batch>`, with options; the refusal names the sessions it shows, never "all" | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly |
-| resumes of unknown project | `resume:unknown-project` | `hand` | none left |
+| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
+| resumes waiting | `resume:<batch>`, state = times it has grown | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all" | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |
+| resumes of unknown project | `resume:unknown-project`, state = the new ones | `hand`, with its option; it names them all | none left |
 | several projects with resumes waiting | `resume:several` | informative; only where nothing groups the notices | it is not posted with this module |
 | approval not readable, or its file damaged | `resume:unreadable`, `resume:damaged` | informative, 1 h and the default | life |
 | resumes of a project over their budget | `resume:spent:<title>` | informative | life |
@@ -306,7 +309,8 @@ starts `notify-send`.
 ## Edge cases
 
 Two senders at the same instant (lock); a damaged matter file (set aside, the rest goes on); clock moved backwards (a
-moment that is now in the future counts as long past, and a life that cannot be measured is over); full disk (the client falls to direct delivery); more than 200 open matters (the
+moment that is now in the future counts as long past, and a life that cannot be measured is over); full disk (the client falls to direct delivery, and a service that
+cannot write one single byte leaves its notice on screen when it ends, so each start adds one until there is room); more than 200 open matters (the
 oldest informative ones go first, a decision is never dropped); a press just as the matter is resolved; the desktop session
 closed and opened again; two services started by mistake (the second one exits 78); markup characters in the text (escaped).
 The notice carries no `desktop-entry` hint: with one, GNOME destroys it when the service stops.

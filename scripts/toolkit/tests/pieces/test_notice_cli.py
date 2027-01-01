@@ -22,7 +22,8 @@ class Base(unittest.TestCase):
         self.state = os.path.join(self.tmp, 'state')
         self.log = os.path.join(self.tmp, 'sent')
         os.makedirs(os.path.join(self.tmp, 'config'))
-        self.tool = self.program('tool', f'echo "$@" >> {self.tmp}/ran; exit $(cat {self.tmp}/code 2>/dev/null || echo 0)')
+        self.tool = self.program('tool', f'echo "$@" >> {self.tmp}/ran; printf "%s" "$CLAUDE_CODE_SESSION_ID" > {self.tmp}/session; '
+                                         f'exit $(cat {self.tmp}/code 2>/dev/null || echo 0)')
         self.sender = self.program('sender', f'printf "%s\\n" "$*" >> {self.log}; echo 41')
         with open(os.path.join(self.tmp, 'config', 'notices.json'), 'w') as fh:
             json.dump({'commands': [f'{self.tool} still', f'{self.tool} answer'],
@@ -175,6 +176,17 @@ class Choose(Base):
     def test_it_runs_the_stored_command(self):
         self.assertIn('applied: Go on', self.notice('choose', 'd', '1').stdout)
         self.assertEqual(self.read('ran'), 'answer b1 --yes\n')
+
+    def test_a_command_that_asks_for_his_words_gets_them_whole_and_runs_in_his_session(self):
+        words = "sí, las dos; $(touch x) 'ya'"
+        self.notice('post', 'w', 'T', 'x', '--needs', 'resume:b2', '--option',
+                    json.dumps({'label': 'Yes', 'argv': [self.tool, 'answer', '--order={order}']}))
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-here'
+        self.assertIn('--order', self.notice('choose', 'w', '1', code=2).stderr)
+        self.assertEqual(self.read('ran'), '')
+        self.notice('choose', 'w', '1', '--order', words)
+        self.assertEqual(self.read('ran'), f'answer --order={words}\n')
+        self.assertEqual(self.read('session'), 'cli-here')
 
     def test_a_command_that_fails_leaves_the_matter_open(self):
         with open(os.path.join(self.tmp, 'code'), 'w') as fh:

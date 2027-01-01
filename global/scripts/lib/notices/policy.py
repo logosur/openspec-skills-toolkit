@@ -116,7 +116,7 @@ def _decisions(view, usable, later):
         else:
             free = past(slot.appeared_at, view.now) + cfg['group_interval_s']
             if _high(new) or view.now >= free:
-                stale = _unchecked(decisions, view, CHECK_FRESH_S)
+                stale = _unchecked(unseen if _high(new) else decisions, view, CHECK_FRESH_S)   # an urgent one waits for no seen one
                 if stale:
                     return Op(DECISION, CHECK, stale)
                 title, body = content(unseen, cfg, DECISION, earlier)
@@ -129,11 +129,12 @@ def _decisions(view, usable, later):
     title, body = content(joining, cfg, DECISION, earlier)
     if slot.lost or (title, body) != (slot.title, slot.body):
         return Op(DECISION, QUIET, [i['key'] for i in joining], title, body, slot.critical and _high(joining))
-    if view.present and any(i.get('check') for i in joining):
-        stale = _unchecked(joining, view, cfg['recheck_s'])
+    counted = [i for i in decisions if i.get('check') and (i['seen_at'] or i in joining)]
+    if view.present and counted:
+        stale = _unchecked(counted, view, cfg['recheck_s'])
         if stale:
             return Op(DECISION, CHECK, stale)
-        later(min(past(view.checked.get(i['key'], 0), view.now) for i in joining if i.get('check')) + cfg['recheck_s'])
+        later(min(past(view.checked.get(i['key'], 0), view.now) for i in counted) + cfg['recheck_s'])
     return None
 
 

@@ -61,6 +61,15 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-42 | high | The draft carried the texts of the senders as if they were instructions | `explain.draft` | HYDRATED | D7.6; `test_notice_explain.py` |
 | G-43 | high | A supervision that had just stopped without a watcher resolved its own notice | `watchdog.py` | HYDRATED | D12, 60 s; `test_notice_senders.py` |
 | G-44 | low | A sender could wait several limits in a row, and a broken center was asked twice through the stand-in | `notice_client.py` | HYDRATED | D10; `Slow`, `StandIn` |
+| G-45 | high | A session that ran and stopped again between two passes was never asked about again | `resume_batch.sync` | HYDRATED | D12, `asked`; `test_one_that_runs_and_stops_again_between_two_passes_is_asked_about_again` |
+| G-46 | high | The yes to a resume was a command inside the data, which the session may not copy | `resume_batch._notice_fields`, `explain.RULES` | HYDRATED | D8, `--order`; `Choose::test_a_command_that_asks_for_his_words_gets_them_whole_and_runs_in_his_session` |
+| G-47 | high | The first thing a stopped supervision wrote within a minute of its notice did not end it | `watchdog.still` | HYDRATED | D12; `test_a_stop_that_the_watchdog_found_ends_with_the_first_thing_the_session_writes` |
+| G-48 | high | Without `gi` in this Python the desktop tests could be skipped where they have to fail | `test_notice_desktop.py` | HYDRATED | D13; the condition is on `DesktopTest` |
+| G-49 | medium | Closed after being over and back with the same words, it came out once more | `center.tick` | HYDRATED | `Again` |
+| G-50 | medium | An urgent one waited for the checks of the seen ones | `policy._decisions` | HYDRATED | D5; `Again` |
+| G-51 | low | Answers of a round that the desktop cut counted when it returned | `center.on_owner` | HYDRATED | `Again` |
+| G-52 | low | The second session without a project took the first one out of their notice | `resume_batch._note_unresolved` | HYDRATED | D12; `test_those_without_a_project_are_all_named_with_their_option` |
+| G-53 | low | With no room for one byte each start leaves one more notice | `center._save` | HYDRATED | «Edge cases», a known limit |
 
 ## Confirmation
 
@@ -69,14 +78,15 @@ G-26 to G-31 and in the rows they belong to (G-04, G-06, G-10, G-11). Two findin
 proved in 6.2 and 7.2, not in the text.
 
 A second reviewer, who had not written it, tried to break the finished code and found twelve more (G-33 to G-44). Each has its
-correction and a test that fails without it; those tests stay in the suite.
+correction and a test; those tests stay in the suite. In a second reading, the same reviewer closed ten of the twelve and found
+G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 44 |
+| HYDRATED | 53 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

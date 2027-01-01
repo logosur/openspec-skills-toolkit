@@ -114,6 +114,19 @@ class Supervision(Store, memory_tests.MemoryGateTest):
         self.lock(heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() + 5)))
         self.assertFalse(self.still(), 'the center asks before it shows it')
 
+    def test_a_stop_that_the_watchdog_found_ends_with_the_first_thing_the_session_writes(self):
+        old = time.time() - 5000
+        transcript = self.live_transcript()
+        os.utime(transcript, (old, old))
+        self.lock(heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(old)))
+        self.watchdog()
+        self.assertIn(self.stopped, self.matters())
+        self.assertTrue(self.still())
+        os.utime(transcript, (time.time() + 2,) * 2)
+        self.assertFalse(self.still())
+        self.watchdog()
+        self.assertNotIn(self.stopped, self.matters())
+
     def test_held_by_memory_it_informs_and_becomes_a_decision_when_nothing_holds_it(self):
         self.lock(heartbeat='2020-01-01T00:00:00+00:00')
         self.set_verdict('WAIT', some=2)
@@ -181,8 +194,8 @@ class Resumes(Store, batch_tests.BatchHarness):
         item = rows[f'resume:{mine}']
         self.assertEqual(item['needs'], f'resume:{mine}')
         self.assertIn(target, item['detail'])
-        self.assertEqual([bool(o.get('argv')) for o in item['options']], [False, True],
-                         'his yes is given in words in the session; only the no is a command')
+        self.assertEqual(item['options'][0]['argv'][1:], ['approve', '--target', target, '--order={order}'], 'his yes takes his words')
+        self.assertNotIn('resume-approval', item['detail'], 'the explanation copies no command from the data')
         self.assertEqual(item['options'][1]['argv'][1:], ['answer', mine, '--deny', target])
         self.assertEqual(item['check'][1:], ['still', mine])
         with mock.patch.object(batch_tests.batches, '_may_approve', side_effect=lambda batch_id, batch, *a: batch):
@@ -212,6 +225,31 @@ class Resumes(Store, batch_tests.BatchHarness):
         self.assertEqual((item['seen_at'], item['options'][1]['argv'][4:]), (None, sorted([second, third])))
         batches.ledger.forget_pending([second, third])
         self.assertFalse(batches.still(bid))
+
+    def test_one_that_runs_and_stops_again_between_two_passes_is_asked_about_again(self):
+        batches = batch_tests.batches
+        target = self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        (key, item), = self.resumes().items()
+        bid = key.split(':', 1)[1]
+        batches.ledger.forget_pending([target])     # the dialog saw it running, and nothing synchronised
+        self.assertFalse(batches.still(bid))
+        notice_store.Store(os.environ['NOTICES_HOME']).end({key: item['rev']})      # so the center ended the matter
+        with mock.patch.object(batches.ledger, '_iso', return_value='2026-01-01T09:30:00+00:00'):
+            self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        self.assertEqual(list(self.resumes()), [key])
+        self.sync()
+        self.assertEqual(self.resumes()[key]['count'], 1, 'once')
+
+    def test_those_without_a_project_are_all_named_with_their_option(self):
+        batches, cfg = batch_tests.batches, batch_tests.cost.load()
+        batches._note_unresolved(['cli-x1'], batch_tests.NOW, cfg)
+        notice_store.Store(os.environ['NOTICES_HOME']).mark(['resume:unknown-project'], shown_at=1.0, seen_at=1.0)
+        batches._note_unresolved(['cli-x1', 'cli-x2'], batch_tests.NOW, cfg)
+        item = self.resumes()['resume:unknown-project']
+        self.assertEqual((item['seen_at'], item['options'][0]['argv'][3:5]), (None, ['cli-x1', 'cli-x2']))
+        self.assertIn('cli-x1, cli-x2', item['text'])
 
     def test_one_notice_for_several_projects_only_where_nothing_groups_them(self):
         log = self.notifier()

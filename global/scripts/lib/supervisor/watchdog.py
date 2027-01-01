@@ -103,7 +103,8 @@ def still(what):
     if not alerted or (util.parse_ts(owner.get('heartbeat')) or 0) > alerted:
         return False
     main = transcripts.session_files(rec.get('sessionId'), rec.get('cwd'))[0] if rec else None
-    return not main or util.file_mtime(main) <= alerted + TURN_TAIL_S or (stale_reason(rec, time.time(), -1) or ('',))[0] in ('api', 'limit')
+    tail = 0 if 'alert_needs' in owner else TURN_TAIL_S     # a stop that the watchdog found had been quiet for long
+    return not main or util.file_mtime(main) <= alerted + tail or (stale_reason(rec, time.time(), -1) or ('',))[0] in ('api', 'limit')
 
 
 def live_records():

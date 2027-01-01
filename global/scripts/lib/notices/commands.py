@@ -11,6 +11,7 @@ import subprocess
 
 CHECK_S, ACTION_S = 10, 120
 HOLDS, OVER, UNKNOWN = 'holds', 'over', 'unknown'
+ORDER = '{order}'       # in the command of an option: the words with which the developer chose it
 _KEEP = ('CLAUDE_CONFIG_DIR', 'CLAUDE_TOOLKIT_')     # of the machine; every other CLAUDE* belongs to a session
 
 

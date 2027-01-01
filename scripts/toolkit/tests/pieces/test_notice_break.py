@@ -103,6 +103,60 @@ class Ends(Case):
         self.assertEqual(len(self.desktop.sent), 1)
 
 
+class Again(Case):
+    """Found in a second reading, after the corrections of the first."""
+
+    def over_and_back(self):
+        self.post('a')
+        self.go(30)
+        self.store.resolve('a')
+        self.now += 0.05
+        self.store.post('a', 'Title a', 'Text a', needs='hand:tried')
+        self.center.tick()
+
+    def test_closed_after_it_was_over_and_back_with_the_same_words(self):
+        self.over_and_back()
+        self.dismiss()
+        self.assertTrue(self.store.get('a')['seen_at'])
+        self.go(4000)
+        self.assertEqual(self.on_screen(), [])
+
+    def test_pressed_after_it_was_over_and_back_with_the_same_words(self):
+        self.over_and_back()
+        self.click()
+        self.host.run()
+        self.go(4000)
+        self.assertEqual(self.on_screen(), [])
+
+    def test_a_round_cut_by_the_desktop_does_not_count_when_it_returns(self):
+        check = self.tool(0)
+        self.post('a', check=check)
+        self.now += 30
+        self.center.tick()
+        self.center.on_owner(False)
+        self.host.run()
+        self.tool(1)
+        self.now += 7200
+        self.center.on_owner(True)
+        self.assertEqual(self.desktop.sent, [], 'with an answer of two hours ago')
+        self.host.run()
+        self.assertEqual(self.desktop.sent, [])
+
+    def test_an_urgent_one_does_not_wait_for_the_checks_of_the_seen_ones(self):
+        check = self.tool(1)
+        seen = [f'k{n}' for n in range(9)]
+        for key in seen:
+            self.store.post(key, key, 'x', needs='hand:x', check=check)
+        self.store.mark(seen, shown_at=self.now, seen_at=self.now)
+        self.store.post('new', 'New', 'x', needs='hand:x', severity='high')
+        self.now += 5
+        self.center.tick()
+        self.assertEqual([n['title'] for n in self.desktop.banners], ['New'])
+        self.host.run()
+        self.assertEqual(list(self.desktop.on.values())[0]['body'], 'x', 'those that were over are not counted')
+        self.assertEqual(len(self.desktop.banners), 1)
+
+
 class Together(CliBase):
     def test_post_against_resolve(self):
         self.service()

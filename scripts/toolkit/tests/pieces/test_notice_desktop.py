@@ -22,7 +22,6 @@ try:
     from gi.repository import Gio, GLib
 except (ImportError, ValueError):
     gi = None
-MISSING = [name for name, there in (('python3-gi', gi), ('dbus-daemon', shutil.which('dbus-daemon'))) if not there]
 
 
 def python_with_gi():
@@ -34,6 +33,7 @@ def python_with_gi():
 
 
 ELSEWHERE = None if gi else python_with_gi()
+MISSING = [name for name, there in (('python3-gi', gi or ELSEWHERE), ('dbus-daemon', shutil.which('dbus-daemon'))) if not there]
 
 NOTICES = '''<node><interface name="org.freedesktop.Notifications">
 <method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -108,7 +108,6 @@ class Server:
         self.emit('NotificationClosed', '(uu)', ident, 2)
 
 
-@unittest.skipIf(MISSING and not os.environ.get('CLAUDE_CODE_REMOTE'), 'missing: ' + ', '.join(MISSING))
 class Elsewhere(unittest.TestCase):
     """One test of this file, or of another that builds on it, run by the Python that has python3-gi."""
 
@@ -124,9 +123,10 @@ class Elsewhere(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+@unittest.skipIf(MISSING and not os.environ.get('CLAUDE_CODE_REMOTE'), 'missing: ' + ', '.join(MISSING))
 class DesktopTest(unittest.TestCase):
     def run(self, result=None):
-        return Elsewhere(self).run(result) if ELSEWHERE else super().run(result)
+        return Elsewhere(self).run(result) if ELSEWHERE and not MISSING else super().run(result)
 
     def setUp(self):
         self.assertFalse(MISSING, 'scripts/cloud/setup.sh has to install them')

@@ -221,6 +221,10 @@ The preparation SHALL run without tools, settings, hooks or project files, in a 
 - **WHEN** `routines notify` receives a check, an action or an option
 - **THEN** it exits 2 and stores nothing
 
+#### Scenario: A yes that needs the words of the developer
+- **WHEN** `notice choose` applies an option whose command asks for them
+- **THEN** it runs with the text of `--order` whole, in the environment of that session, and without that text it exits 2 and runs nothing
+
 #### Scenario: Choosing too late
 - **WHEN** `notice choose` is used on a resolved matter, or on one that changed after it was explained
 - **THEN** it exits 3 and runs nothing

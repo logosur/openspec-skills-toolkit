@@ -73,6 +73,9 @@ class Center:
                 self.next_at = self.clock() + RETRY_S
                 return
             if not any(moved):
+                if not any(op.slot == DECISION for op in ops):  # its text is the one of now, also for what was over and is back
+                    slot = self.slots[DECISION]
+                    slot.versions = versions_of([i for i in items if i['key'] in slot.keys])
                 break
         self.next_at = at
         open_keys = {i['key'] for i in items}
@@ -189,6 +192,7 @@ class Center:
             return
         self.connected = there
         if there:
+            self.answered.clear()   # of a round that the desktop cut when it went
             self._mark(self.slots[DECISION].versions, shown_at=None)
             self.slots = {DECISION: Slot(), NEWS: Slot()}
             self.message = 0

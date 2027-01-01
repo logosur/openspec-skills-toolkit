@@ -168,17 +168,22 @@ def still(batch_id):
     return batch.get('status') == 'open' and bool(set(batch.get('targets') or []) & set(ledger.pending()))
 
 
+def _approve(targets):
+    """The command of his yes. It asks for his words, and refuses where he has not just written."""
+    return ['~/.claude/scripts/resume-approval', 'approve', '--target', *targets, '--order={order}']
+
+
 def _notice_fields(item_id, project, targets, view, cwd, growths):
     """What the explanation of a batch needs: its sessions with their cost, and what he can choose. Its state changes only when
     a session joins (`growths`): one that leaves rewrites the notice and does not bring it back."""
-    approve = f"~/.claude/scripts/resume-approval approve --target {' '.join(targets)} --order '<his words>'"
     return {'needs': notice_key(item_id), 'state': str(growths), 'project': cwd or '',
             'check': ['~/.claude/scripts/resume-approval', 'still', item_id], 'detail': '\n'.join([
                 f'Stopped sessions of {project} that wait for his yes, because waking each one reads its whole conversation '
                 'again and spends usage of the plan:', *(f"{_row_line(r)} · {r['session']}" for r in view['rows']),
-                f'If he says yes here, in his own words, run this with the ids he accepted: {approve}',
-                'The same question is in the questions session of the project; answering in one place is enough.']),
-            'options': [{'label': 'Reanudarlas', 'effect': f"{_sessions(len(targets))} de {project} seguirían donde se pararon."},
+                'The same question is in the questions session of the project, where he can also choose only some of them; '
+                'answering in one place is enough.']),
+            'options': [{'label': 'Reanudarlas', 'effect': f"{_sessions(len(targets))} de {project} seguirían donde se pararon.",
+                         'argv': _approve(targets)},
                         {'label': 'No reanudarlas', 'effect': 'Se quedan paradas y no se vuelve a preguntar por ellas.',
                          'argv': ['~/.claude/scripts/resume-approval', 'answer', item_id, '--deny', *targets]}]}
 
@@ -259,6 +264,13 @@ def _askers(batch):
     """The ids of the questions sessions of a batch. One of them may be a stopped session of the batch itself: it asks
     the question, so it is never news and never the thing left to decide."""
     return {i for s in batch.get('questions_sessions') or [] for i in (s.get('local'), s.get('cli')) if i}
+
+
+def _still_in(batch, asked):
+    """Its sessions that have not stopped waiting since it was written. One that ran and stopped again between two passes is
+    another stop: whoever heard of the first one has already been told that it was over."""
+    before = batch.get('asked') or {}
+    return [t for t in batch.get('targets') or [] if before.get(t, asked.get(t)) == asked.get(t)]
 
 
 def _delivered(batch):
@@ -365,11 +377,12 @@ def _note_unresolved(targets, now, cfg):
         except OSError:
             pass
     if retry and cfg.get('notify', True):
-        text = (f"{_sessions(len(retry))} esperando aprobación de las que no se sabe el proyecto, y no se les puede "
-                f"preguntar: {', '.join(retry)}. `resume-approval list` las muestra.")
+        named = sorted(known) if notice_client.grouped('SUPERVISOR_NOTIFY') else retry      # one notice: it names them all
+        text = (f"{_sessions(len(named))} esperando aprobación de las que no se sabe el proyecto, y no se les puede "
+                f"preguntar: {', '.join(named)}. `resume-approval list` las muestra.")
         if notify(UNRESOLVED_TITLE, text, 'resume:unknown-project', needs='hand:no project could be found for these sessions',
-                  detail='`~/.claude/scripts/resume-approval list` shows them; `resume-approval approve --target ID --order '
-                         "'<his words>'` records his yes."):
+                  state=' '.join(retry), options=[{'label': 'Reanudarlas', 'argv': _approve(named),
+                                                   'effect': 'Seguirían donde se pararon. Si no, se quedan paradas.'}]):
             with ledger._lock():
                 known = ledger._read_json(UNRESOLVED_FILE, {})
                 for target in retry:
@@ -434,8 +447,9 @@ def sync(now=None, cfg=None):
                            'queued': False})
             continue
         sessions = questions_sessions(project, cfg)
-        known = {t for b in mine.values() for t in b.get('targets') or []}
-        told = {t for b in mine.values() if _delivered(b) for t in b.get('targets') or []}
+        asked = {e['target']: e.get('first_asked') for e in entries}
+        known = {t for b in mine.values() for t in _still_in(b, asked)}
+        told = {t for b in mine.values() if _delivered(b) for t in _still_in(b, asked)}
         batch = mine.get(item_id)
         if batch is None:
             batch = {'id': item_id, 'project': project, 'cwd': cwd, 'item': item_id, 'status': 'open',
@@ -450,7 +464,7 @@ def sync(now=None, cfg=None):
             batch['wake']['delivered_at'] = max(_delivered(b) or 0 for b in mine.values())
         _readdress(project, batch, sessions, now)
         _merge(batches, mine, item_id, now)
-        batch.update(targets=targets, updated=now)
+        batch.update(targets=targets, asked=asked, updated=now)
         why = blocked(batch)
         batch['growths'] = batch.get('growths', 0) + bool(grown)
         fewer = batch.get('notice_targets') not in (None, targets) and notice_client.grouped('SUPERVISOR_NOTIFY')

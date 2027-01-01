@@ -18,7 +18,8 @@ __doc__ = """notice: one gate between the pieces and the desktop, so that only w
   notice resolve KEY|PATTERN...             it is over: it leaves the screen
   notice list [--all] [--json]              the open matters, and why each one is or is not on screen
   notice open                               open the explanation of what is waiting, as a press does
-  notice choose KEY N [VERSION]             apply option N of a matter (its stored command), if it is still that VERSION
+  notice choose KEY N [VERSION] [--order TEXT]   apply option N of a matter (its stored command), if it is still that
+                                            VERSION; TEXT is how the developer said it, for a command that asks for it
   notice sessions [--finished] [--archived ID] [--json]   the sessions opened by a press and not archived
   notice doctor                             what works and what is missing
   notice replay FILE [--json]               how many notices a log of earlier ones would have been
@@ -186,7 +187,13 @@ def cmd_choose(args, store):
     if not argv:
         print(f"Option {args.number} ({option['label']}) has no command: it is done by hand.")
         return 1
-    code, out = commands.run(argv, commands.ACTION_S)
+    env = None
+    if any(commands.ORDER in a for a in argv):
+        if not args.order.strip():
+            fail(f"option {args.number} ({option['label']}) needs --order with the words of the developer")
+        argv = [a.replace(commands.ORDER, args.order) for a in argv]
+        env = dict(os.environ)      # the command looks for those words in the session that runs this
+    code, out = commands.run(argv, commands.ACTION_S, env=env)
     print(out, end='')
     if code != 0:
         warn(f"option {args.number} ({option['label']}) did not work (exit {code}); the matter stays open")
@@ -299,6 +306,7 @@ def parser():
     c.add_argument('key')
     c.add_argument('number', type=int)
     c.add_argument('version', nargs='?')
+    c.add_argument('--order', default='')
     c = sub.add_parser('sessions')
     c.add_argument('--finished', action='store_true')
     c.add_argument('--archived', metavar='ID')

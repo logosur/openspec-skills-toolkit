@@ -96,6 +96,7 @@ class Host:
     def _watch_presence(self):
         """Ask the compositor to tell when the input stops and when it comes back. Without it, always present."""
         limit = int(self.cfg['presence_idle_s'] * 1000)
+        self.active_watch = 0       # of the compositor of before, whose numbers the new one gives again
         try:
             idle = self._idle('GetIdletime', reply='(t)')
             self.idle_watch = self._idle('AddIdleWatch', GLib.Variant('(t)', (limit,)))
