@@ -44,6 +44,7 @@ def slim_cloud_session(s):
     summary = meta.get('post_turn_summary') or {}
     return {'id': s.get('id'), 'title': s.get('title') or '', 'kind': s.get('environment_kind'),
             'status': s.get('status'), 'worker': s.get('worker_status'), 'bucket': s.get('status_bucket'),
+            'connection': s.get('connection_status'),
             'last_event_at': s.get('last_event_at') or s.get('updated_at'), 'created_at': s.get('created_at'),
             'repos': sorted(repos), 'branches': list(dict.fromkeys(branches)), 'origin': cfg.get('origin'),
             'needs_action': str(summary.get('needs_action') or '')[:300],
@@ -62,7 +63,7 @@ def cloud_active(max_age=CLOUD_CACHE_TTL_S):
         if not isinstance(data, dict):
             return False
         ttl = max_age if data.get('ok') else CLOUD_FAIL_TTL_S
-        return time.time() - (util.num(data.get('fetched')) or 0) < ttl
+        return 0 <= time.time() - (util.num(data.get('fetched')) or 0) < ttl   # from the future: the clock went back, and it is no fresher for that
 
     data = util.read_json(path)
     if not fresh(data):

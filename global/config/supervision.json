@@ -70,6 +70,8 @@
   "closer_session_title": "Cierre de sesiones de {project}",
   "worker_session_title": "{project} · {task}",
   "remote_previous_suffix": " (conexión anterior)",
+  "remote_permanent_prefix": "Control remoto de ",
+  "remote_archive_after_h": 24,
   "titles_sync": true,
   "remote_control_always": false,
   "rc_off_grace_min": 30,

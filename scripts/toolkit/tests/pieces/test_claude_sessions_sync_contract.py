@@ -54,7 +54,7 @@ class Base(unittest.TestCase):
 
     def syncer(self, **kw):
         syncer = css.Syncer(self.root, self.tmp / 'state', self.tmp / 'backups', account_switch=self.stub,
-                            notifier=lambda summary, body: self.notes.append(body), **kw)
+                            notifier=lambda summary, body, **_: self.notes.append(body), **kw)
         self.addCleanup(lambda: [child.wait(timeout=20) for child in getattr(syncer, 'children', [])])
         return syncer
 

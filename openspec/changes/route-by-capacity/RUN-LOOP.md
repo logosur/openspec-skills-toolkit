@@ -8,7 +8,7 @@
 | max_iter | `3` |
 | iteration | `3` |
 | started | `2027-01-01T05:58:47` |
-| updated | `2027-01-01T09:30:00` |
+| updated | `2027-01-01T12:20:00` |
 | verdict | `RUNNING` |
 
 ## Phases
@@ -23,7 +23,7 @@
 | P5 feature tests | test classes of the pieces touched | done | `VERIFY.md` | 08:35 |
 | P6 regression | full suite in the cloud | done | 8451 tests, 0 failures, 0 errors, 50 skipped; the affected ones again after merging `main` | 09:06 |
 | P7 publish | `git commit` + `git push` of the branch | done | the branch of the change | 08:40 |
-| P8 deploy | installation by whoever integrates | done for LR1 to LR25; LR26 pending | supervised session | 09:11 |
+| P8 deploy | installation by whoever integrates | done | LR1 to LR30 installed by 11:34; LR26 seen on a real waiter; a request that the cloud would have queued started here at once (7.5) | 11:50 |
 
 ## Iteration log
 
