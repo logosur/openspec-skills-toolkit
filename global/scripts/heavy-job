@@ -6842,7 +6842,7 @@ def guard_text(job_id, state, unit, fd=None, watch_mark=None, follow_main=False,
     """The shell text the shim `eval`s to start the guard: its own quoting, stdio on /dev/null. `follow_main` adds the
     shim's own pid (`$$`, expanded when the shim runs, and the pid the command keeps after the exec). `close` lists
     descriptors (the slot locks) the guard must not even start with: `sh` closes the ones below 10 before the guard's
-    interpreter starts, so a job that ends at once does not leave its slot pinned for those milliseconds."""
+    interpreter starts. The shims close them before that, see `guard_start()`."""
     argv = [sys.executable, os.path.realpath(__file__), GUARD_COMMAND, '--job-id', job_id, '--state', state,
             '--unit', unit, '--grace', f'{reap_grace():g}']
     if fd is not None:
@@ -6854,6 +6854,16 @@ def guard_text(job_id, state, unit, fd=None, watch_mark=None, follow_main=False,
         text += ' --main-pid $$'
     closing = ''.join(f' {number}>&-' for number in sorted(set(close or ())) if 2 < number <= 9 and number != fd)
     return text + closing + ' >/dev/null 2>&1 </dev/null'
+
+
+def guard_start(close=()):
+    """The shim's words that start the guard, whose text is its `$1`. `( … & )`: the guard is a grandchild that nobody
+    waits for, so it is not a child of the command (a shell that does `wait` or a tool that reaps its children would
+    not meet it) and not an ancestor of anything. `close` (the slot locks) is closed in the outer subshell, which the
+    shim does wait for: closed only by the grandchild, a job that ends before that child has run left its slot locked
+    for some milliseconds (5 of 100 on a busy machine). `sh` cannot name a descriptor above 9: the guard closes those."""
+    closing = ''.join(f' {number}>&-' for number in sorted(set(close or ())) if 2 < number <= 9)
+    return f'( {f"exec{closing}; " if closing else ""}eval "exec $1" & )'
 
 
 def is_guard(argv):
@@ -7037,9 +7047,8 @@ def start_scoped(binary, cmd, env, fds, preexec, unit, label, guard_fd=None, gua
     read_end, write_end = os.pipe()
     write_end = single_digit_fd(write_end)
     if guard_fd is not None:
-        # `( … & )`: the guard is a grandchild that nobody waits for, so it is not a child of the command (a shell that
-        # does `wait` or a tool that reaps its children would not meet it) and not an ancestor of anything
-        script = f'printf . >&{write_end}; exec {write_end}>&-; ( eval "exec $1" & ); shift; exec "$@"'
+        script = (f'printf . >&{write_end}; exec {write_end}>&-; '
+                  f'{guard_start(n for n in fds if n != guard_fd)}; shift; exec "$@"')
         shim = ['sh', '-c', script, SCOPE_SHIM_NAME, guard_cmd, *cmd]
     else:
         shim = ['sh', '-c', f'printf . >&{write_end}; exec {write_end}>&-; exec "$@"', SCOPE_SHIM_NAME, *cmd]
@@ -7106,7 +7115,7 @@ def hold_argv(cmd, job_id, label, fds=()):
     if watched:
         text = guard_text(job_id, os.environ.get('HEAVY_JOB_STATE', ''), unit, watch_mark=owner_mark(watched),
                           follow_main=True, close=fds)
-        shim = ['sh', '-c', '( eval "exec $1" & ); shift; exec "$@"', SCOPE_SHIM_NAME, text, *cmd]
+        shim = ['sh', '-c', f'{guard_start(fds)}; shift; exec "$@"', SCOPE_SHIM_NAME, text, *cmd]
         return scope_argv(binary, unit, label) + shim, unit
     return scope_argv(binary, unit, label) + list(cmd), unit
 

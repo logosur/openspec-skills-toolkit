@@ -35,6 +35,7 @@ the cloud is still to run (7.3). Tests go in
 | LR27 a long job gives back slots | `test_heavy_job_fairness.py`: `DemotionTest` in a pool of 2, `DemotionInABiggerPoolTest` in one of 3, seen red first; `test_heavy_job_quiet_slots.py`: who waits for memory with and without a slot free, slots that make no room; `test_heavy_job_policy.py` | 9.6, 7.2e | green |
 | LR28 the machine of a result | `test_cloud_tests_kit.py`: `RunTest` | 10.1 | green |
 | LR29 a job that writes to disk | `test_heavy_job_vitals.py`: `TreeVitalsTest`; measured on a real one: 169 MiB in 20 s while it read `stalled` | 9.7 | green |
+| LR30 a slot is free as soon as its command ends | `test_heavy_job_scope.py`: `GuardStartTest`; 20 rounds beside five other files | 7.3e, 7.3f | passed |
 | D20 the same tests, by name | `test_suite_shards.py`: `RunnerTests`; 7351 names before, 7393 after, none lost | 7.3d | green |
 
 The tests of LR13, LR17 and LR18 that describe the new behaviour fail with the `heavy-job` of before this change: the escape stays
