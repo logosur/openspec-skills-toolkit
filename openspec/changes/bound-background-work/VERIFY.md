@@ -64,7 +64,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
 | R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
-| R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` | passed, in the simulated machine; the table is below |
+| R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` and `test_background_refuted_joined` | passed, in the simulated machine; the table is below |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
@@ -132,6 +132,9 @@ ten pass and one is an expected failure; the 14 tests of `test_background_total`
 | a hung wait on `git merge-base` | «it is not to be cut, whatever its hour», without end | look, and cut it if there is none (R16.42) |
 | a reader of `deploy.log` | the same | the same (R16.42) |
 | ten passes that exit with 1 and the same last line | told to be cut at 360 | the same: expected failure, W-61 |
+
+It attacked the corrected tip `604e6765` again (`test_background_refuted_joined`, 13 tests, one of them an expected failure, W-56). Two failed there and pass now: a signer that
+waited for the table while the records of another were read was refused and told to stop the work; and the end of the turn said only to cut a deploy that nothing names.
 
 One expected value changed in `UnderWayTest`: a test whose name speaks of a deploy, and `node deployment_notes.js`, were told only to be cut; now to look first and then cut
 (R16f, in doubt).

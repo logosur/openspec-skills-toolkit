@@ -1161,7 +1161,8 @@ report, it SHALL give one hour within those of R16d, and it SHALL NOT be used tw
 notice or the answer to a dialog is not one. A refusal SHALL show the latest ones that he wrote, with their ids.
 
 The messages already used SHALL be in one table for the whole machine, written under its lock before the hour counts, and nothing SHALL clean it. While that table is
-there and cannot be read, no message SHALL be accepted, and the refusal SHALL say why: the work does not go on.
+there and cannot be read, no message SHALL be accepted, and the refusal SHALL say why: the work does not go on. What he wrote SHALL be read before that lock is taken.
+A table that another signer holds SHALL be answered with «try again», and never with stopping the work.
 
 Before it is told to be cut, the work SHALL be in one of three states about a merge, a rebase or a deploy:
 
@@ -1170,7 +1171,7 @@ Before it is told to be cut, the work SHALL be in one of three states about a me
   say to wait until it ends, and its notice to the owner, that it is not to be cut.
 - **In doubt**: none of that, and its command, its name or a process of it mentions one. The line SHALL say what it mentions, to look whether one is under way, and, if
   not, to cut it keeping what it did.
-- **Neither**: it is told to be cut.
+- **Neither**: it is told to be cut, and, before stopping anything, to look that it is not in the middle of one that its command does not name.
 
 The three have the same limit of hours, are told again every `task_review_min`, and reach the owner at the same minute.
 
@@ -1209,13 +1210,15 @@ The three have the same limit of hours, are told again every `task_review_min`, 
 
 - **GIVEN** a hung wait on `git merge-base`, a reader of `deploy.log`, or a test whose name speaks of a deploy, past 360
 - **WHEN** the watchers look and the supervisor ends its turn
-- **THEN** both texts say to look whether one is under way and, if not, to cut it; none says that it is not to be cut; it is told again every 15 minutes, and the owner at 420
+- **THEN** both texts say to look whether one is under way and, if not, to cut it; none says that it is not to be cut; it is told again every 15 minutes, and the owner at 420;
+  and for a deploy that nothing names, the end of the turn says to look before stopping anything
 
 #### Scenario: R16.43 One message is one yes
 
 - **GIVEN** two commands past 360 and one message of the owner, used for the first
 - **WHEN** it is given for the second; and again with the goals of the project gone or damaged, after nine days of quiet, or with the table of used messages damaged
 - **THEN** it is refused each time; and with that table damaged a new message is refused too, with the reason
+- **AND** of two signers at once with two messages both are accepted, however long it takes to read what he wrote; with one message, one of them
 
 ### Requirement: R16b The records switch it on
 

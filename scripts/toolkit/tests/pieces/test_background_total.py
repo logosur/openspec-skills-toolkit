@@ -267,6 +267,25 @@ class OrderTest(TotalBase):
                 self.assertEqual((first, used[0], new[0]), (0, 2, 0 if harm == 'old' else 2))
                 self.assertEqual('no se puede leer cuáles se usaron ya' in new[1], harm != 'old')
 
+    def test_r16_43_a_busy_table_is_tried_again(self):
+        def scenario(w):
+            import types
+            from unittest import mock
+            from supervisor.bounded import engine, total
+            his, out = [{'id': 'm', 'at': w.now, 'text': 'que siga'}], []
+
+            def give():
+                out.append(total.give(types.SimpleNamespace(order='m'), {}, w.now + 600, w.now - 1, 'cli-a', w.case.repo_dir, w.now))
+            with mock.patch.object(total, 'messages', lambda *args: his), mock.patch.object(engine, 'LOCK_WAIT_S', 0.1):
+                with engine.State(total.USED, ('used',)):
+                    give()
+                give()
+            return out
+        busy, free = simulate(self, scenario)
+        self.assertIn('vuelve a intentarlo', busy)
+        self.assertNotRegex(busy, 'páralo|se corta')
+        self.assertEqual(free, '')
+
     def test_what_nobody_cut_stays_in_the_report(self):
         def scenario(w):
             w.timer = True

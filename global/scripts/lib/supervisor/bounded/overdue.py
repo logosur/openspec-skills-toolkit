@@ -18,7 +18,8 @@ MENTIONS = 'su orden o su nombre menciona '
 HOW = ('Antes guarda lo que ha hecho (sus commits, la lista de lo que falta y el error exacto); después parte lo que queda o dáselo a otro nuevo, con eso y '
        'nada más. El mismo encargo relanzado sigue con este reloj. Regístralo con `~/.claude/scripts/supervisor-lock review --session '
        '{session} --task <id> --decide relieved|stopped`.')
-CUT = f'La que ha gastado todo el tiempo que se le puede dar se corta ahora: nadie le da más, lo firme quien lo firme. {HOW}'
+CUT = f'La que ha gastado todo el tiempo que se le puede dar se corta ahora: nadie le da más, lo firme quien lo firme. ' \
+      f'Antes de parar nada, mira que no esté a mitad de un despliegue o un merge que su orden no nombra: si lo está, déjalo acabar. {HOW}'
 LOOK = ('La que pasó de su total y menciona un despliegue, un merge o un rebase: mira ahora si hay uno en curso. Si lo hay, déjalo acabar y '
         f'decide después; si no lo hay, se corta ahora. {HOW}')
 UNDER_WAY = 'La que está en medio de un merge, un rebase o un despliegue no se corta, sea la hora que sea: espera a que acabe y entonces decide.'

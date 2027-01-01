@@ -116,11 +116,10 @@ def used_orders():
         yield data['used']
 
 
-def order(args, used, session, cwd, since):
-    """(the message of the owner that `--order` names, '') or (None, why not). What it means is not judged here: it is kept
+def order(args, written, used, since):
+    """(the message of the owner that `--order` names among those `written` and not `used`, '') or (None, why not). What it means is not judged here: it is kept
     whole, it gives one hour and no more, and the periodic report shows it."""
-    asker = os.environ.get('CLAUDE_CODE_SESSION_ID') or session
-    known = [m for m in messages(asker, session, cwd, since)
+    known = [m for m in written
              if m['id'] not in used
              and not any(m['text'] == u.get('text') and abs(m['at'] - u['at']) <= SAME_S for u in used.values())]
     named = next((m for m in known if m['id'] == args.order), None)
@@ -141,13 +140,18 @@ def give(args, acc, until, top, session, cwd, now):
     if top > now:
         return (f'entre todos solo se le puede dar hasta las {account.clock_time(top)}: di esa hora o una anterior, y que para entonces haya '
                 'acabado o esté repartido')
+    # read before the lock: it may take longer than another signer waits for the table
+    written = messages(os.environ.get('CLAUDE_CODE_SESSION_ID') or session, session, cwd, top)
     try:
         with used_orders() as used:
-            named, why = order(args, used, session, cwd, top)
+            named, why = order(args, written, used, top)
             if named:
                 used[named['id']] = {'at': named['at'], 'text': named['text'], 'used': now}
                 acc['order'] = named
             return why
+    except TimeoutError:
+        return ('otra sesión está firmando en este momento y no se ha podido mirar qué mensajes del dueño se usaron ya. El tuyo no se ha '
+                'gastado: vuelve a intentarlo con la misma orden. Por esto no se para el trabajo')
     except (OSError, ValueError) as error:
         util.hook_log('hook-errors.log', f'bounded-orders {session}: {type(error).__name__}: {error}')
         return ('ningún mensaje del dueño vale ahora como permiso: no se puede leer cuáles se usaron ya '
