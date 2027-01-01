@@ -524,6 +524,7 @@ class CutAgainTests(SwitchWorld):
         first = self.admit()
         for name in first:
             self.say(name.replace('local_', 'cli_'), time.time() - 30, prompt='[cambio de cuenta] sigue')
+            self.say(name.replace('local_', 'cli_'), time.time() - 25)
         self.event.update(claimed_by=None, claimed_at=None)
         self.save(self.event)
         event = self.mod.claim('other', mode='bypassPermissions')
