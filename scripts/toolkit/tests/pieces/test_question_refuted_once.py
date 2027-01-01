@@ -149,6 +149,16 @@ class OnceTest(OnceBase):
         self.add_again('print the leaflet today, he says')
         self.assertFalse(self.is_due())
 
+    def test_the_order_that_brought_it_back_is_not_taken_as_its_answer(self):
+        """It was shown in this session, and the only thing he typed afterwards is the order. Nobody has shown it again yet."""
+        self.lives(self.typed('hello', DAY * 3), self.typed('print the leaflet today', 5))
+        self.edit(came_back=True)
+        self.env['CLAUDE_CODE_SESSION_ID'] = recovered.CLI
+        self.add_again('print the leaflet today')
+        self.assertTrue(self.is_due())
+        done = self.run_cli('answer', self.item, '--text', 'Leave the gap')
+        self.assertNotEqual(self.stored().get('answer'), 'print the leaflet today', done.stdout + done.stderr)
+
 
 class UnreadPresenceTest(OnceBase):
     """He is here, his conversation is not read in time, and the session repeats the question as it was told to: the
