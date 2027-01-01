@@ -474,6 +474,59 @@ class PathsTest(CommandBase):
         self.assertEqual(self.get(second)['paths'], ['a.py'])
 
 
+class RejectedTest(CommandBase):
+    """H49: after two deliveries he rejected, the third is shown to him before more changes."""
+
+    def rejected(self, made, words, code=0, second=0):
+        row = {'type': 'user', 'origin': {'kind': 'human'},
+               'timestamp': time.strftime('%Y-%m-%dT%H:%M:', time.gmtime()) + f'{second:02d}.999Z',
+               'message': {'role': 'user', 'content': words}}
+        folder = os.path.join(self.home, 'projects', 'demo')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'cli-sup.jsonl'), 'a') as fh:
+            fh.write(json.dumps(row) + '\n')
+        return self.run_('reject', made['id'], '--his-words', words, '--dir', self.repo, code=code)
+
+    def delivered(self, made, code=0):
+        return self.run_('done', made['id'], '--dir', self.repo, code=code)
+
+    def finished(self):
+        made = self.open('--finish', 'file:out.txt', slug=None)
+        self.write(self.repo, 'out.txt', 'x\n')
+        return made
+
+    def test_the_third_delivery_waits_until_he_has_seen_it(self):
+        made = self.finished()
+        self.delivered(made)
+        self.rejected(made, 'That is not what I asked for.', second=1)
+        self.assertEqual(self.get(made)['state'], 'open')
+        self.rejected(made, 'That is not what I asked for.', code=3, second=1)    # one message is one rejection
+        self.delivered(made)                                                    # the second delivery needs nothing
+        self.rejected(made, 'Still wrong, the totals are missing.', second=2)
+        text = self.delivered(made, code=6)
+        self.assertIn('mission present', text)
+        self.assertIn('mission present', self.run_('close', made['id'], '--why', 'x', '--limit', 'ask:q', '--dir', self.repo,
+                                                   code=6))
+        self.run_('present', made['id'], '--what', os.path.join(self.home, 'no'), '--dir', self.repo, code=2)
+        self.run_('present', made['id'], '--what', os.path.join(self.repo, 'out.txt'), '--dir', self.repo)
+        self.delivered(made)
+        self.rejected(made, 'No, the dates are wrong as well.', second=3)       # what was shown was the one before
+        self.delivered(made, code=6)
+
+    def test_a_new_mission_of_the_same_change_does_not_start_before_it(self):
+        made = self.open(source='backlog:row 1')
+        self.rejected(made, 'That is not what I asked for.', second=1)
+        self.rejected(made, 'Still wrong, the totals are missing.', second=2)
+        self.run_('close', made['id'], '--why', 'start again', '--dir', self.repo, code=6)
+        missions.update(self.key, made['id'], lambda rec: rec.update(state='closed'))
+        self.assertIn(made['id'], self.open(code=3))
+
+    def test_words_he_did_not_type_reject_nothing(self):
+        made = self.finished()
+        self.run_('reject', made['id'], '--his-words', 'I never wrote any of this', '--dir', self.repo, code=3)
+        self.assertFalse(self.get(made).get('rejected'))
+
+
 class AuditTest(CommandBase):
     def session(self, cli, local, cwd, title):
         self.write(os.path.join(self.home, 'cli-sessions'), f'{cli}.json', json.dumps(

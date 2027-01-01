@@ -784,3 +784,13 @@ with `mission step`, SHALL be checked the same way.
 - **GIVEN** a mission on `a.py`
 - **WHEN** another names `a.py`
 - **THEN** the first is named before it opens
+
+### Requirement: H49 A third delivery is seen by him before more changes
+After two deliveries he rejected, a third SHALL be shown to him before more changes. A rejection SHALL be recorded with
+words he typed, once for each message, and SHALL follow the change into a new mission of it. Until what he was shown is
+recorded, `mission done`, `mission close` and a new mission of that change SHALL be refused.
+
+#### Scenario: Two rejections
+- **GIVEN** two rejections
+- **WHEN** a third version is ready
+- **THEN** no new change starts until it was presented

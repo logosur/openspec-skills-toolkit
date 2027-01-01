@@ -63,6 +63,64 @@ def _note(entry, rec):
     rec['history'].append({'at': util.now_iso(), **entry})
 
 
+# ------------------------------------------------------------------------------------------------- rejected deliveries
+
+def _peers(key, rec):
+    """The missions of the same change, this one included: a new record does not forget what he rejected."""
+    if not rec.get('slug'):
+        return [rec]
+    found = [one for one in missions.all(key) if one.get('slug') == rec['slug']]
+    return found if any(one['id'] == rec['id'] for one in found) else [*found, rec]
+
+
+def _not_before_he_saw_it(key, rec, code=missions.EXIT_REFUSED):
+    """H49. `shown` counts the rejections it came after, so no clock decides whether it is the last delivery he saw."""
+    peers = _peers(key, rec)
+    times = sum(len(one.get('rejected') or ()) for one in peers)
+    if times < 2 or any((one.get('shown') or {}).get('after') == times for one in peers):
+        return
+    last = max((one for one in peers if one.get('rejected')), key=lambda one: one['rejected'][-1]['at'])
+    _fail(code, f'he rejected {times} deliveries of this: the next one is shown to him before anything else changes. Show '
+                f'it, then `mission present {last["id"]} --what <file or address>`')
+
+
+def cmd_reject(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    at = _typed_by_him(args, args.his_words, _since_opened(rec))
+    if not at:
+        _fail(missions.EXIT_REFUSED, f'«{args.his_words}» is not, letter by letter, in a message he typed since this mission '
+                                     f'was opened (at least {MIN_MESSAGE} characters; --session names where)')
+    if any(at <= one['said'] for one in rec.get('rejected') or ()):
+        _fail(missions.EXIT_REFUSED, 'that message already counted as a rejection')
+
+    def change(one):
+        one['rejected'] = [*(one.get('rejected') or ()),
+                           {'at': util.now_iso(), 'said': at, 'words': order_rows.words_of(args.his_words)}]
+        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
+        one['progress']['at'] = LONG_AGO
+        _note({'what': 'rejected by him', 'words': args.his_words}, one)
+    missions.update(key, rec['id'], change)
+    print(f'REJECTED {rec["id"]}')
+    return 0
+
+
+def cmd_present(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    what = args.what.strip()
+    if not what.startswith(('http://', 'https://')) and not os.path.exists(what):
+        _fail(missions.EXIT_USAGE, f'--what: the file or the address he was shown; «{what}» is not there')
+    times = sum(len(one.get('rejected') or ()) for one in _peers(key, rec))
+
+    def change(one):
+        one['shown'] = {'at': util.now_iso(), 'what': what, 'after': times}
+        _note({'what': 'shown to him', 'shown': what}, one)
+    missions.update(key, rec['id'], change)
+    print(f'SHOWN {rec["id"]}: {what}')
+    return 0
+
+
 # ---------------------------------------------------------------------------------------------------------------- open
 
 def _workplace(args):
@@ -136,6 +194,7 @@ def _default_finish(project):
     return [part for part in FEATURE_FINISH if part != 'deployment' or deploys]
 
 
+
 def cmd_open(args):
     project, key = _project(args)
     kind = args.kind or (missions.FEATURE if args.slug else missions.SUPPORT)
@@ -144,6 +203,7 @@ def cmd_open(args):
     if not finish and kind == missions.FEATURE:
         finish = _default_finish(project)
     place, brief = _workplace(args), _brief(args)
+    _not_before_he_saw_it(key, {'id': None, 'slug': args.slug})
     owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
                                 if rec and rec['state'] == missions.OPEN), missions.ROOT)
     paths = _paths(args.paths or (), project, place)
@@ -494,6 +554,7 @@ def cmd_done(args):
     rec = _open_one(key, args.id)
     if args.slug and args.slug != rec.get('slug'):
         rec = missions.update(key, rec['id'], lambda one: one.update(slug=args.slug))
+    _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
     rest = _rest(project, key, args, rec) if args.remaining else None
     left = mission_progress.missing(rec)
     if _unproved(dict(rec, remaining=rest), left):
@@ -557,6 +618,7 @@ def cmd_close(args):
     rec = _existing(key, args.id)
     if rec['state'] == missions.CLOSED:
         _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is closed')
+    _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
     left = _unproved(rec, mission_progress.missing(rec))
     why = (args.why or '').strip()
     if left and not why:
@@ -829,6 +891,10 @@ def register(sub):
     his(p)
     p.add_argument('--until', help='the hour it is taken up again, ISO time (at most a day away)')
     p.add_argument('--minutes', type=int, help='the same, from now')
+    p = add('reject', cmd_reject, text='he rejected what was delivered')
+    p.add_argument('--his-words', required=True, help='what he wrote, letter by letter')
+    p.add_argument('--session', help='the session he wrote it in (default: this one)')
+    add('present', cmd_present, text='what he was shown').add_argument('--what', required=True, help='a file or an address')
     add('audit', cmd_audit, mission=False, text='sessions and locks without a mission, and one proposed for each')
     p = add('order-add', cmd_order_add, mission=False, text='one row for an order of the developer, in his words')
     p.add_argument('--words', required=True, help='what he wrote, letter by letter')
