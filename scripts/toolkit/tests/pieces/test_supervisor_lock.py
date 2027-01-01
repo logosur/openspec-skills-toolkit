@@ -3497,6 +3497,21 @@ print(json.dumps({k: v[0] for k, _, v in revival.stalled_supervisors(revival.STA
 class SubprojectBase(Base):
     """Synthetic repositories and isolated config for the subproject unit tests."""
 
+    def scope_mission(self, scope, key=None):
+        """An open mission that names the scope: nobody takes its lock without one (change supervision-hierarchy, H15)."""
+        key = key or self.base['key']
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'missions', key)
+        os.makedirs(folder, exist_ok=True)
+        made, stamp = 'm-' + hashlib.sha1(scope.encode()).hexdigest()[:8], '2020-01-01T00:00:00+00:00'
+        with open(os.path.join(folder, made + '.json'), 'w') as fh:
+            json.dump({'version': 1, 'id': made, 'key': key, 'goal': scope, 'source': {'kind': 'order', 'ref': 'm'},
+                       'kind': 'support', 'slug': None, 'scope': scope, 'owner': 'root', 'finish': ['file:README.md'],
+                       'repo': None, 'worktree': None, 'branch': None, 'brief': None, 'carrier': None, 'pending': None,
+                       'past_carriers': [], 'progress': {'print': '', 'at': stamp}, 'wait': None,
+                       'order': {'at': None, 'until': None, 'message': None}, 'remaining': None, 'state': 'open',
+                       'opened': stamp, 'history': [{'at': stamp, 'what': 'open'}]}, fh)
+        return made
+
     def configure(self, subprojects):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
             json.dump({'subprojects': subprojects}, fh)
@@ -3862,6 +3877,7 @@ class SubprojectLockKeyTest(SubprojectBase):
         self.configure_two()
         legacy = self.base_project(repo)
         key = legacy['key']
+        self.scope_mission('app-web', key)
         for scope in ('main', 'app-web'):
             r = self.run_cli('acquire', '--dir', repo, '--session', 'local_' + scope, '--subproject', scope)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -3898,6 +3914,7 @@ print(json.dumps([lock._module('lock').subproject_of({}), lock._module('lock').s
         repo = self.repo('demo-repo')
         key = self.base_project(repo)['key']
         self.configure_two()
+        self.scope_mission('app-web', key)
         for scope in ('main', 'app-web'):
             r = self.run_cli('acquire', '--dir', repo, '--session', 'local_' + scope, '--subproject', scope)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -3935,6 +3952,8 @@ class SubprojectAcquireBase(SubprojectBase):
         }})
 
     def acquire(self, scope, session, directory=None):
+        if scope != 'main':
+            self.scope_mission(scope)
         return self.run_cli('acquire', '--dir', directory or self.repo_path, '--session', session,
                             '--subproject', scope)
 
@@ -4121,6 +4140,7 @@ class SubprojectRegistryTest(SubprojectAcquireBase):
 
     def test_custom_registry_stays_explicit_and_size_warning_uses_its_scope(self):
         custom = self.mkdir('custom-registry')
+        self.scope_mission('app-web')
         acquired = self.run_cli('acquire', '--dir', self.repo_path, '--session', 'local_app-web', '--subproject', 'app-web',
                                 '--registry', custom)
         self.assertEqual(acquired.returncode, 0, acquired.stderr)

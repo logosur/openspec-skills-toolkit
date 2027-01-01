@@ -656,8 +656,8 @@ class AuditTest(CommandBase):
         line = next(one for one in self.run_('audit', '--dir', self.repo).splitlines() if one.startswith('PROPOSE'))
         argv = shlex.split(line.split(': ', 1)[1])
         self.assertEqual(argv[argv.index('--goal') + 1], 'fix `touch x` $(id) "now"')
-        self.assertIn('NOT KNOWN asleep', text)
-        self.assertIn('track 7', text)
+        self.assertNotIn('NOT KNOWN', text)
+        self.assertNotIn('track 7', text)
         marker = self.write(self.home, 'pause.py', 'def paused_marker(path):\n    return {"by": "test"}\n')
         with mock.patch.dict(os.environ, {'PROJECT_PAUSE_BIN': marker}):
             library().providers._PAUSE.clear()

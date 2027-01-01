@@ -178,19 +178,15 @@ class SubprojectBacklogCliTest(BacklogBase):
                               'local_app-web', '--unpark', 'marketing-launch')
         self.assertEqual(unpark.returncode, 5, unpark.stderr)   # a session owns only its own lock
 
-    def test_guard_refusal_lists_only_the_own_scope(self):
-        r = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_app-web', '--phase', 'guardia')
-        self.assertEqual(r.returncode, 7, r.stderr)
-        self.assertIn('app-web-ui', r.stderr)
-        self.assertNotIn('marketing-launch', r.stderr)
-        self.assertNotIn('shared-foundations', r.stderr)
-        self.assertEqual(self.park('app-web', 'app-web-ui').returncode, 0)
-        ok = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_app-web', '--phase', 'guardia')
-        self.assertEqual(ok.returncode, 0, ok.stderr)
-        still = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_marketing', '--phase', 'guardia')
-        self.assertEqual(still.returncode, 7, still.stderr)
-        self.assertIn('marketing-launch', still.stderr)
-        self.assertNotIn('app-web-ui', still.stderr)
+    def test_a_scope_is_refused_guard_whatever_its_backlog_says(self):
+        for park in (False, True):
+            if park:
+                self.assertEqual(self.park('app-web', 'app-web-ui').returncode, 0)
+            r = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_app-web', '--phase', 'guardia')
+            self.assertEqual(r.returncode, 7, r.stderr)
+            self.assertIn('--handover', r.stderr)
+            self.assertNotIn('marketing-launch', r.stderr)
+            self.assertNotIn('shared-foundations', r.stderr)
 
     def test_the_idle_block_and_the_guard_block_read_the_scoped_backlog(self):
         body = f'''

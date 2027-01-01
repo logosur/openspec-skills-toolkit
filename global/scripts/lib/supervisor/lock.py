@@ -190,10 +190,15 @@ def cmd_acquire(args):
     refused = refuse_title(args.title)
     if refused:
         return refused
+    from . import handover   # lazily: it imports modules that import this one
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is None:
+            refused = handover.acquire_refusal(project)
+            if refused:
+                print(refused, file=sys.stderr)
+                return handover.NO_MISSION
             store.write(project['key'], new_owner(project, args))
             print(f'ACQUIRED {project["key"]}')
             return 0
@@ -297,6 +302,7 @@ def skill_seen_refusal(key, session, floor, include_scripts=False):
 
 
 def cmd_beat(args):
+    from . import handover   # lazily: it imports modules that import this one
     refused = refuse_title(getattr(args, 'title', None))
     if refused:
         return refused
@@ -338,7 +344,8 @@ def cmd_beat(args):
         if args.phase is not None and not str(args.phase).strip().lower().startswith('guardia'):
             owner.pop('guard_order', None)  # leaving guard is the outcome of the developer's message
         if args.phase is not None and str(args.phase).strip().lower().startswith('guardia'):
-            refusal = backlog.guard_refusal(dict(owner, phase=args.phase), args.session)
+            refusal = (handover.guard_refusal(owner, args.session)
+                       or backlog.guard_refusal(dict(owner, phase=args.phase), args.session))
             if refusal:
                 store.write(project['key'], owner)  # the heartbeat (and a --no-work) still count
                 print(f'GUARD REFUSED {project["key"]}: {refusal}.', file=sys.stderr)
@@ -356,6 +363,7 @@ def cmd_beat(args):
             owner['phase'] = args.phase
         if args.round is not None:
             owner['round'] = args.round
+        round_lines = handover.close_round(owner, args.round, getattr(args, 'saw', None))
         if args.mailbox:
             owner['mailbox'] = args.mailbox
         for role, sid in wanted.items():
@@ -398,6 +406,8 @@ def cmd_beat(args):
                           f'se anota sin comprobar que la skill se cargó.', file=sys.stderr)
         store.write(project['key'], owner)
         print(f'BEAT {project["key"]}')
+    for line in round_lines:
+        print(line, file=sys.stderr)    # supervisors call `beat … >/dev/null`
     generate_reports(owner)   # outside the flock; silent, and a failure changes nothing of this command
     registered = [args.mailbox, *(sid for role, sid in wanted.items() if sid != 'none' and role not in refused_helpers)]
     if 'subproject' in project and any(registered):
@@ -594,6 +604,8 @@ def cmd_release(args):
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     if args.open_ok is not None and not args.open_ok.strip():
         util.die('--open-ok needs a non-empty reason', 2)
+    if args.handover:
+        return release_scope(project, args)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is None:
@@ -625,26 +637,57 @@ def cmd_release(args):
             print('release refused: close (/cierra-sesion) and archive every session of the project first, whoever '
                   'opened it, or pass --open-ok "<reason>" for one that a rule forbids archiving', file=sys.stderr)
             return 6
-        entry = {'time': util.now_iso(), 'key': project['key'], 'project': project['name'], 'session': args.session,
-                 'verdict': args.verdict}
-        if 'subproject' in project:
-            entry['subproject'] = project['subproject']
-        if owner.get('mailbox'):
-            entry['mailbox'] = owner['mailbox']  # the questions session keeps asking after the release (ask gate)
+        more = {}
         if args.force_close:
-            entry.update(force_close=args.force_close, open_work=[r['id'] for r in busy])
+            more.update(force_close=args.force_close, open_work=[r['id'] for r in busy])
         if still_open and args.open_ok and not args.force_close:
-            entry.update(open_ok=args.open_ok, open_sessions=[r['id'] for r in still_open])
-        closed = os.path.join(util.home(), 'closed')
-        os.makedirs(closed, exist_ok=True)
-        with open(os.path.join(closed, project['key'] + '.json'), 'a') as fh:
-            fh.write(json.dumps(entry, sort_keys=True) + '\n')
+            more.update(open_ok=args.open_ok, open_sessions=[r['id'] for r in still_open])
+        entry = log_release(project, args, owner, **more)
         store.delete(project['key'])
         note = f' (forced: {args.force_close})' if args.force_close else ''
         if 'open_ok' in entry:
             note += f' (open-ok: {args.open_ok}; left open: {", ".join(entry["open_sessions"])})'
         print(f'RELEASED {project["key"]}' + note)
         return 0
+
+
+def release_scope(project, args):
+    """`release --handover`: what this lock has passes to the root, or to the next one, and its sessions keep working (H13)."""
+    from . import handover
+    with Store() as store:
+        owner = store.read(project['key'])
+        if owner is None:
+            print(f'ALREADY FREE {project["key"]}')
+            return 0
+        if owner.get('session_id') != args.session:
+            return not_owner(project['key'])
+        try:
+            lines = handover.give(project, owner)
+        except (OSError, ValueError) as exc:
+            print(f'release refused: what it has could not be handed over ({exc}). The lock is kept; repeat it',
+                  file=sys.stderr)
+            return 6
+        left = handover.sessions(project, owner)
+        log_release(project, args, owner, handover=lines + left)
+        store.delete(project['key'])
+    print(f'RELEASED {project["key"]}: it passes to ' + ('the root' if project.get('subproject') else 'the next supervisor'))
+    for line in [*lines, *left] or ['nothing was left']:
+        print(line)
+    return 0
+
+
+def log_release(project, args, owner, **more):
+    entry = {'time': util.now_iso(), 'key': project['key'], 'project': project['name'], 'session': args.session,
+             'verdict': args.verdict, **more}
+    if 'subproject' in project:
+        entry['subproject'] = project['subproject']
+    if owner.get('mailbox'):
+        entry['mailbox'] = owner['mailbox']  # the questions session keeps asking after the release (ask gate)
+    closed = os.path.join(util.home(), 'closed')
+    os.makedirs(closed, exist_ok=True)
+    with open(os.path.join(closed, project['key'] + '.json'), 'a') as fh:
+        fh.write(json.dumps(entry, sort_keys=True) + '\n')
+    return entry
 
 
 def with_age(owner):

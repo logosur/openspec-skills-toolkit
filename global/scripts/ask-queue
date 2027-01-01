@@ -965,6 +965,23 @@ def finish(item_id, status, subproject=None, **changes):
     return 0
 
 
+def hand_over(root, scope):
+    """The unanswered items of a scope become those of `main`, and are returned: its supervisor ended
+    (`supervisor-lock release --handover`). Those of `main` (no scope) are returned as they are."""
+    path, moved = queue_path(project_root(root)), []
+    if not os.path.exists(path):
+        return moved
+    with Locked(path):
+        items = parse_items(path)[0]        # a queue that cannot be read raises: «no questions» would lose them
+        for item in items:
+            if item.get('status') in UNANSWERED and item_subproject(item) == scope:
+                item['subproject'] = None
+                moved.append(item)
+        if moved and scope:
+            write_items(path, items)
+    return moved
+
+
 def cmd_answer(args):
     by = os.environ.get('CLAUDE_CODE_HOST_SESSION_ID') or os.environ.get('CLAUDE_CODE_SESSION_ID') or ''
     return finish(args.id, 'answered', args.subproject, answer=args.text, answered_ts=now_iso(), answered_by=by)

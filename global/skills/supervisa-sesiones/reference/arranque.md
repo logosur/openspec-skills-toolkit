@@ -81,6 +81,7 @@ $L beat --session <id> --skill-seen   # tras cargar la skill (Skill o /supervisa
 | `3 HELD` | Otra supervisora con latido reciente | No supervisas: dices quién, desde cuándo y en qué fase, con `BLOCKED (supervisora duplicada)`, y te pones con el cometido que dé `$L role`, si tienes uno |
 | `4 STALE` | Sin latido: 30 min en `running`, 2 h en `paused` | Si su sesión existe, no reclamas salvo orden del desarrollador. Si no tiene proceso ni ficha (las dos señales), `$L reclaim --session <yo> --from <id>` y lo anotas |
 | `11 STANDBY` | Esta máquina está en reserva (`machine-role status`): la otra es la que trabaja | No supervisas: lo dices en una línea y paras con `BLOCKED (máquina en reserva)`. Cambiar de máquina es cosa del desarrollador: `machine-role set active` aquí y `set standby` en la otra |
+| `12 NO MISSION` | El ámbito no tiene ninguna misión abierta | No supervisas ese ámbito: es de la raíz. Si te toca llevarlo, ella abre el cometido con `--scope` |
 | `2` | No hay proyecto | Lo dices y paras |
 
 - **Relevo:** por defecto sigue la que está. Solo si el desarrollador lo pide: le pides que entregue
@@ -88,7 +89,7 @@ $L beat --session <id> --skill-seen   # tras cargar la skill (Skill o /supervisa
   Después es tuya cerrarla: lees su entrega, recoges los mensajes de él que quedaron sin atender y la archivas. Hasta
   entonces sale como `NOMISSION replaced`.
 - El cerrojo se toma solo con el script, que escribe dueño y cerrojo en la misma operación.
-- **Latido:** `$L beat --session <id> --phase <F> --round <n>`; `--state paused --third-party "<qué y de quién>"` solo
+- **Latido:** `$L beat --session <id> --phase <F>`, y con `--round <n> --saw "…"` al cerrar cada ronda; `--state paused --third-party "<qué y de quién>"` solo
   si todo lo que queda espera a otro. El límite de uso no es motivo de pausa: con uso en la cuenta, `beat` la rechaza (9).
 
 ## Argumentos y registro

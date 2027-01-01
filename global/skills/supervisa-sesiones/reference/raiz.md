@@ -16,9 +16,11 @@ La haces al empezar, con cada señal del vigilante y al menos cada `round_min` m
 3. **Reparte lo que no lleva nadie.** Los mensajes de él que pedían algo, sus respuestas, `$L backlog` y la meta del proyecto:
    abre el cometido y lánzalo ahora.
 4. **Cierra lo terminado** (`f4b-cierre-de-sesiones.md`).
-5. **Una línea libre en el registro:** lo que has visto y no cabe en ninguna lista (una sesión cara para lo que hace, dos
-   que hacen lo mismo, trabajo que se aleja de lo pedido), con lo que has hecho; o «nada».
-6. `$L root-gate --report`: cuántas veces has ejecutado tú algo que no te toca. Si no es cero, a quién se lo pasas.
+5. **Cierra la ronda con su línea libre:** `$L beat --session <id> --round <n> --saw "<línea>"`, con lo que has visto y no
+   cabe en ninguna lista (una sesión cara para lo que hace, dos que hacen lo mismo, trabajo que se aleja de lo pedido) y lo
+   que has hecho, o «nada». Sin ella, la ronda no cuenta.
+6. El mismo latido dice cuántas veces has ejecutado tú algo que no te toca (detalle: `$L root-gate --report`). Si no es cero,
+   a quién se lo pasas.
 7. Arma el vigilante en segundo plano, `$L wait --owner <id>` (opciones en `vigilancia.md`), y termina el turno.
 
 **Tu turno no acaba mientras haya un cometido vencido, un hallazgo sin resolver o trabajo especificado sin cometido.**

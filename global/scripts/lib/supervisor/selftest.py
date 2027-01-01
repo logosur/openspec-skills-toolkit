@@ -479,6 +479,12 @@ def cmd_self_test(args):
         sub_base = sub_main.get('base_key')
         sub_keys = {scope: sub_base + ('' if scope == 'main' else '--' + scope)
                     for scope in ('main', 'app-web', 'marketing')}
+        bare = run('acquire', '--dir', sub_repo, '--session', 'local_sub_bare', '--subproject', 'app-web')
+        check('subprojects: a scope without a mission has no lock (H15)',
+              bare.returncode == 12 and not os.path.exists(os.path.join(lock_home, 'locks', sub_keys['app-web'] + '.json')))
+        scope_missions = {scope: run('mission', 'open', '--goal', scope, '--source', 'order:m', '--kind', 'support',
+                                     '--finish', 'file:x', '--scope', scope, '--dir', sub_repo).stdout.split()[1]
+                          for scope in ('app-web', 'marketing')}
         acquired = {scope: run('acquire', '--dir', sub_repo, '--session', 'local_sub_' + scope,
                                '--subproject', scope) for scope in sub_keys}
         listed = json.loads(run('list', '--json').stdout or '{}').get('locks') or []

@@ -144,3 +144,107 @@ class RootGateTest(HierarchyCli):
 
     def test_by_itself_it_says_the_mode(self):
         self.assertIn('count', self.cmd('root-gate', '--dir', self.repo_path))
+
+
+class GuardTest(HierarchyCli):
+    def beat(self, session, *extra, code=0):
+        return self.cmd('beat', '--dir', self.repo_path, '--session', session, *extra, code=code)
+
+    def test_a_scope_has_no_guard(self):
+        self.acquire('app-web', 'local_app')
+        said = self.beat('local_app', '--subproject', 'app-web', '--phase', 'guardia', code=7)
+        self.assertIn('release --session local_app --handover', said)
+        self.assertFalse(self.scoped_record('app-web').get('phase'))
+
+    def test_the_root_with_an_open_mission(self):
+        made = self.support()
+        self.assertIn(made, self.beat('local_root', '--phase', 'guardia', code=7))
+        self.cmd('mission', 'park', made, '--minutes', '120', '--why', 'the other one goes first', '--dir', self.repo_path)
+        said = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_root', '--phase', 'guardia').stderr
+        self.assertNotIn(made, said)
+
+    def test_a_round_needs_its_free_line(self):
+        said = self.beat('local_root', '--round', '3')
+        self.assertIn('RONDA 3 SIN CERRAR', said)
+        self.assertIn('Control de la supervisora en `count`', said)
+        self.assertNotIn('round_done', self.scoped_record('main'))
+        self.assertNotIn('SIN CERRAR', self.beat('local_root', '--round', '3', '--saw', 'nada'))
+        self.assertEqual(self.scoped_record('main')['round_done']['saw'], 'nada')
+        self.assertNotIn('Control de la', self.beat('local_root'))
+
+
+class ScopeTest(HierarchyCli):
+    def bare(self, scope, session):
+        return self.run_cli('acquire', '--dir', self.repo_path, '--session', session, '--subproject', scope)
+
+    def test_it_needs_a_mission(self):
+        r = self.bare('app-web', 'local_app')
+        self.assertEqual(r.returncode, 12, r.stdout + r.stderr)
+        self.assertIn('mission open --scope app-web', r.stderr)
+        made = self.support('--scope', 'app-web')
+        self.assertEqual(self.bare('app-web', 'local_app').returncode, 0)
+        self.cmd('mission', 'park', made, '--minutes', '120', '--why', 'the other one goes first', '--dir', self.repo_path)
+        self.assertEqual(self.bare('app-web', 'local_app').returncode, 0)          # it holds the lock already
+        self.assertEqual(self.bare('marketing', 'local_mkt').returncode, 12)
+
+    def test_a_record_that_cannot_be_read_refuses_nobody(self):
+        made = self.support()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'missions', self.base['key'])
+        with open(os.path.join(folder, f'{made}.json'), 'w') as fh:
+            fh.write('{')
+        self.assertEqual(self.bare('marketing', 'local_mkt').returncode, 0)
+
+    def test_a_root_that_is_relieved_lists_what_it_leaves(self):
+        self.session('local_child', status='busy')
+        said = self.cmd('release', '--dir', self.repo_path, '--session', 'local_root', '--handover')
+        self.assertIn('OPEN local_child', said)
+        self.assertIn('the next supervisor', said)
+        self.assertEqual(self.bare('main', 'local_next').returncode, 0)
+
+    def test_what_it_has_passes_to_the_root(self):
+        self.acquire('marketing', 'local_mkt')
+        self.session('local_mkt')
+        self.session('local_child', os.path.join(self.repo_path, 'marketing'), status='busy')
+        key, home = self.base['key'], os.path.join(self.home, '.claude')
+        queue = os.path.join(home, 'state', 'ask-queue')
+        os.makedirs(queue, exist_ok=True)
+        ask = self.run_python_queue()
+        path = ask(f'queue_path({self.repo_path!r})')
+        rows = [{'id': 'q1', 'question': 'one?', 'status': 'open', 'project': self.repo_path, 'subproject': 'marketing'},
+                {'id': 'q2', 'question': 'two?', 'status': 'asked', 'project': self.repo_path, 'subproject': 'marketing'},
+                {'id': 'q3', 'question': 'old?', 'status': 'closed', 'project': self.repo_path, 'subproject': 'marketing'},
+                {'id': 'q4', 'question': 'of another', 'status': 'open', 'project': self.repo_path, 'subproject': 'app-web'}]
+        with open(path, 'w') as fh:
+            fh.write(''.join(json.dumps(one) + '\n' for one in rows))
+        sup = os.path.join(home, 'supervisor')
+        later = time.time() + 3600
+        for name, data in (('backlog', {'launch': {'kind': 'tercero', 'why': 'the printer answers on Monday', 'until': later}}),
+                           ('holds', {'local_child': {'reason': 'a rule', 'until_epoch': later, 'until': 'x'}})):
+            os.makedirs(os.path.join(sup, name), exist_ok=True)
+            with open(os.path.join(sup, name, f'{key}--marketing.json'), 'w') as fh:
+                json.dump(data, fh)
+        said = self.cmd('release', '--dir', self.repo_path, '--session', 'local_mkt', '--subproject', 'marketing', '--handover')
+        for part in ('QUESTION q1 open', 'QUESTION q2 asked', 'PARKED launch', 'HOLD local_child', 'OPEN local_child'):
+            self.assertIn(part, said)
+        for part in ('q3', 'q4'):
+            self.assertNotIn(part, said)
+        with open(path) as fh:
+            scopes = {one['id']: one['subproject'] for one in map(json.loads, fh)}
+        self.assertEqual(scopes, {'q1': None, 'q2': None, 'q3': 'marketing', 'q4': 'app-web'})
+        with open(os.path.join(sup, 'backlog', f'{key}.json')) as fh:
+            self.assertIn('launch', json.load(fh))
+        with open(os.path.join(sup, 'holds', f'{key}.json')) as fh:
+            self.assertIn('local_child', json.load(fh))
+        self.assertFalse(os.path.exists(os.path.join(sup, 'locks', f'{key}--marketing.json')))
+        self.assertIn('local_child', self.cmd('sessions', '--dir', self.repo_path))
+
+    def run_python_queue(self):
+        """Evaluate an expression of the ask-queue script of the synthetic machine."""
+        from scripts.toolkit.tests.pieces.test_mission_cmd import ASK_QUEUE
+        self.env.update(ASK_QUEUE_BIN=ASK_QUEUE)
+        self.env.setdefault('ASK_QUEUE_DIR', os.path.join(self.home, '.claude', 'state', 'ask-queue'))
+        code = ('import importlib.util as u, importlib.machinery as m, sys; l = m.SourceFileLoader("q", sys.argv[1]); '
+                'q = u.module_from_spec(u.spec_from_loader("q", l)); l.exec_module(q); print(eval("q." + sys.argv[2]))')
+        import subprocess, sys
+        return lambda text: subprocess.run([sys.executable, '-c', code, ASK_QUEUE, text], env=self.env, capture_output=True,
+                                           text=True, check=True).stdout.strip()

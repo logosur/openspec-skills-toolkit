@@ -66,6 +66,8 @@ def build_parser():
     p.add_argument('--third-party', metavar='WHAT', help='with --state paused: what is left waits on a third party: what and on whom')
     p.add_argument('--phase')
     p.add_argument('--round', type=int)
+    p.add_argument('--saw', metavar='LINE', help='of the root, with --round: what it saw that fits no list, or «nada». '
+                   'Without it the round is not counted as done')
     p.add_argument('--mailbox', metavar='LOCAL_ID', help='local id of the question mailbox session')
     p.add_argument('--skill-seen', action='store_true', help='record that the current skill file has been read; refused (exit 8) unless the session\'s own '
                    'transcript shows a load of the skill (Skill tool or slash command) after the newest update')
@@ -80,6 +82,8 @@ def build_parser():
     p.add_argument('--no-work', metavar='WHY', help="on guard: a message of the developer's neither asks for nor implies work, and why")
     p = add('release', lock_mod.cmd_release, session=True, scoped=True)
     p.add_argument('--verdict')
+    p.add_argument('--handover', action='store_true', help='its questions, parked work, holds and cloud sessions pass to '
+                   'the root (of the root: to the next one), its sessions keep working, and all of it is printed')
     p.add_argument('--force-close', metavar='REASON')
     p.add_argument('--open-ok', metavar='REASON', help='release although other sessions of the project are still open')
     p = add('assign', subprojects.cmd_assign, session=True)
