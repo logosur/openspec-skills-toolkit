@@ -74,9 +74,16 @@ class InventoryTest(Base):
         self.assertEqual(self.answer(json.dumps([row])), [row])
         self.assertEqual(self.answer('[]'), [])
 
+    def test_the_rows_of_a_project_and_a_post_without_a_session(self):
+        script = self.write(self.path('inventory.py'), 'import json, sys\nprint(json.dumps([{"format": 1, '
+                            '"app_session": None, "reason": "vacant", "args": sys.argv[1:]}]))\n')
+        with mock.patch.dict(os.environ, {'SUPERVISOR_INVENTORY': f'{sys.executable} {script}'}):
+            self.assertEqual(self.facts.Machine().rows()[0]['args'], ['--hung', '--json'])
+            self.assertEqual(self.facts.Machine().rows('/repo')[0]['args'], ['--project', '/repo', '--json'])
+
     def test_another_format_or_no_answer_is_not_read(self):
         for text, code in ((json.dumps([{'format': 2, 'app_session': 'local_a'}]), 0), ('{}', 0), ('nonsense', 0),
-                           ('[]', 2), (json.dumps([{'format': 1}]), 0)):
+                           ('[]', 2), ('', 1), (json.dumps(['x']), 0)):
             with self.subTest(text=text, code=code):
                 self.assertIsNone(self.answer(text, code))
 
@@ -102,8 +109,9 @@ class SupervisorTest(Base):
                     'project': self.project, 'pid': self.process.pid, 'pid_started': self.started,
                     'since': int(self.now - 60), 'last_step': {'at': int(self.now - 16 * 60), 'kind': 'Bash'},
                     'limit_until': None, 'background': []}
-        self.turn = Turn(True, self.now - 1800, None, [], Step(self.now - 16 * 60, 'Bash', 'ls'), [], None)
+        self.turn = Turn(True, self.now - 1800, None, [], Step(self.now - 16 * 60, 'Bash', 'ls'), [], [])
         self.machine = self.facts.Machine()
+        self.machine.rows = lambda project=None: []
         self.machine.turn = lambda path: self.turn
         self.machine.transcript = lambda session, cli=None, cwd=None: self.transcript
 
@@ -166,7 +174,7 @@ class SupervisorTest(Base):
                          [('git', self.now - 600), ('deploy', self.now - 60)])
 
     def test_what_was_running_is_saved(self):
-        self.turn = self.turn._replace(pending=Order(self.now - 900, 'Bash', 'python3 build.py', 't1'))
+        self.turn = self.turn._replace(pending=[Order(self.now - 900, 'Bash', 'python3 build.py', 't1')])
         with open(self.path('project', '.git', 'MERGE_HEAD'), 'w') as fh:
             fh.write('0' * 40)
         self.write(self.path('project', 'a.py'), 'x = 1\n')
@@ -176,6 +184,23 @@ class SupervisorTest(Base):
                          ('python3 build.py', ['sh watch.sh'], ['census helper']))
         self.assertEqual(saved['git_open'], [f'MERGE_HEAD in {os.path.realpath(self.project)}'])
         self.assertIn('a.py', saved['changed'][os.path.realpath(self.project)])
+
+    def test_the_rows_of_its_project_in_alarm(self):
+        self.machine.rows = lambda project=None: [
+            {'row': 'session:local_w', 'app_session': 'local_w', 'reason': 'no-product', 'alarm': True},
+            {'row': 'session:local_h', 'app_session': 'local_h', 'reason': 'quiet', 'alarm': True},
+            {'row': 'session:local_a', 'app_session': 'local_a', 'reason': 'quiet', 'alarm': True},
+            {'row': 'session:local_o', 'app_session': 'local_o', 'reason': None, 'alarm': False}]
+        self.assertEqual(self.machine.saved('local_a', self.row)['alarms'],
+                         ['session:local_h: quiet', 'session:local_w: no-product'])
+        self.assertEqual(self.machine.success('local_a', {'sent_at': self.now, 'project': self.project})['alarm_rows'], 3)
+
+    def test_what_is_unknown_is_not_taken_for_nothing(self):
+        self.machine.rows = lambda project=None: None
+        saved = self.machine.saved('local_a', dict(self.row, background=None))
+        self.assertIn('could not be read', saved['alarms'][0])
+        self.assertIn('could not be read', saved['commands'][0])
+        self.assertIsNone(self.machine.success('local_a', {'sent_at': self.now, 'project': self.project})['alarm_rows'])
 
     def test_the_message_arrived(self):
         digest = hashlib.sha256(b'take a census').hexdigest()

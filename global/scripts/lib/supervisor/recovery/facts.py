@@ -17,6 +17,7 @@ from .. import (census, handoff, human_turns, lock, memory_gate, providers, recy
                 settings, transcripts, util)
 
 INVENTORY_FORMAT = 1
+UNREAD = 'unknown: {} could not be read'
 COLD_MIN = 60
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 _GIT_ACT = re.compile(r'(^|/|\s)git(\s+-\S+(\s+[^-\s]\S*)?)*\s+(merge|rebase|push|pull|cherry-pick|revert)\b')
@@ -48,21 +49,29 @@ class Machine:
 
     # ------------------------------------------------------------------------------------------------ the inventory
 
-    def rows(self):
-        """`inventory --hung --json` in format 1, or None for another format or no answer."""
+    def rows(self, project=None):
+        """The hung supervisors (`inventory --hung --json`) or, with `project`, every session of it with `alarm`, in
+        format 1. None when it cannot be read, is another format or did not answer: never «nothing is hung»."""
         given = os.environ.get('SUPERVISOR_INVENTORY')
-        argv = shlex.split(given) if given else [os.path.join(SCRIPTS, 'supervisor-lock'), 'inventory', '--hung',
-                                                 '--json']
+        argv = shlex.split(given) if given else [os.path.join(SCRIPTS, 'supervisor-lock'), 'inventory']
+        argv += ['--project', project, '--json'] if project else ['--hung', '--json']
         try:
             out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
             found = json.loads(out.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
         if out.returncode or not isinstance(found, list) or not all(
-                isinstance(one, dict) and one.get('format') == INVENTORY_FORMAT and one.get('app_session')
-                for one in found):
+                isinstance(one, dict) and one.get('format') == INVENTORY_FORMAT for one in found):
             return None
         return found
+
+    def alarms(self, project, but):
+        """The rows of `project` in alarm other than the one of `but`, hung sessions first; None when not known."""
+        rows = self.rows(project) if project else None
+        if rows is None:
+            return None
+        return sorted((one for one in rows if one.get('alarm') and one.get('app_session') != but),
+                      key=lambda one: one.get('reason') != 'quiet')
 
     def turn(self, path):
         """What the inventory's reader of steps says of a transcript, or None."""
@@ -244,10 +253,9 @@ class Machine:
     def saved(self, session, row):
         """What the turn that is about to be stopped had going (R4). Nothing is changed on disk."""
         _path, turn = self._turn_of(session, row)
-        pending = getattr(turn, 'pending', None)
-        if isinstance(pending, (list, tuple)) and not hasattr(pending, 'command'):
-            pending = pending[0] if pending else None
-        background = row.get('background') or []
+        pending = next(iter(getattr(turn, 'pending', None) or ()), None)
+        background = row.get('background')
+        alarms = self.alarms(row.get('project'), session)
         opened = recycle.open_git(row.get('project')) or {}
         changed = {}
         for checkout in opened:
@@ -258,10 +266,13 @@ class Machine:
                 continue
             changed[checkout] = [line[3:] for line in out.splitlines()][:20]
         return {'open_order': getattr(pending, 'command', None) or getattr(pending, 'kind', None),
-                'commands': [one.get('label') for one in background if one.get('kind') == 'command'],
-                'helpers': [one.get('label') for one in background if one.get('kind') == 'helper'],
+                'commands': [UNREAD.format('the background work')] if background is None
+                else [one.get('label') for one in background if one.get('kind') == 'command'],
+                'helpers': [one.get('label') for one in background or () if one.get('kind') == 'helper'],
                 'git_open': [f'{name} in {checkout}' for checkout, names in opened.items() for name in names],
-                'changed': changed, 'notices': [], 'alarms': []}
+                'changed': changed, 'notices': [],
+                'alarms': [UNREAD.format('the rows of your project')] if alarms is None
+                else [f'{one.get("row")}: {one.get("reason")}' for one in alarms]}
 
     def holds(self, session):
         """What may hold the message of a stopped supervisor, for `rules.held`."""
@@ -295,8 +306,8 @@ class Machine:
         return False
 
     def success(self, session, attempt):
-        """What `rules.success` needs. The rows of the project in alarm and the orders of the owner are not known yet, so
-        only a new product closes an attempt as recovered (design D6 says so for the orders)."""
+        """What `rules.success` needs. The orders of the owner are not known yet, so only a new product closes an attempt
+        as recovered (design D6)."""
         sent = attempt['sent_at']
         _path, turn = self._turn_of(session)
         after = [self._at(step) for step in (turn.steps if turn else ())
@@ -304,9 +315,10 @@ class Machine:
         products = [one.at for one in (turn.products if turn else ()) if one.at > sent]
         record = self.live(session)
         below = self.processes(record['pid']) if record else []
+        alarms = self.alarms(attempt.get('project'), None)
         return {'product_at': max(products, default=None), 'own_step_at': max(after, default=None),
                 'turn_ended': bool(turn and not turn.open and (turn.ended_at or 0) > sent),
-                'watcher': any(_WATCHER.search(one['command']) for one in below), 'alarm_rows': None,
+                'watcher': any(_WATCHER.search(one['command']) for one in below), 'alarm_rows': None if alarms is None else len(alarms),
                 'movable_order': None, 'saved_open': None}
 
     def notify(self, title, text):

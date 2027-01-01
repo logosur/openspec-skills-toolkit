@@ -111,6 +111,15 @@ class TimerTest(RunBase):
         self.run_.for_timer(self.machine)
         self.assertEqual([text for _title, text in self.machine.notices if 'not proven' in text].__len__(), 1)
 
+    def test_an_attempt_without_a_row_is_still_told_of(self):
+        rid = self.run_.for_task(self.machine)[0]['id']
+        self.run_.begin(self.machine, rid)
+        self.machine.listed = None                                   # the machine cannot be read
+        self.machine.time += 31 * MIN                                # last step 16 + 31 = 47 min ago
+        self.run_.for_timer(self.machine)
+        self.run_.for_timer(self.machine)
+        self.assertEqual(sum('not proven' in text for _title, text in self.machine.notices), 1)
+
     def test_not_said_twice_when_the_inventory_told_it(self):
         self.machine.listed = [dict(self.machine.row('local_a'), last_step={'at': int(NOW - 46 * MIN)},
                                     told=['quiet'])]

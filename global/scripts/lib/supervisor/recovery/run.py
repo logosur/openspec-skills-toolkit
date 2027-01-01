@@ -319,8 +319,8 @@ def for_task(machine):
         return found
     lim, planned = _limits(), False
     for row in rows:
-        session, project = row['app_session'], row.get('project')
-        if row.get('reason') != 'quiet' or config().get('mode') == 'off':
+        session, project = row.get('app_session'), row.get('project')
+        if not session or row.get('reason') != 'quiet' or config().get('mode') == 'off':
             continue
         try:
             with record.locked() as data:
@@ -350,6 +350,26 @@ def for_task(machine):
     return found
 
 
+def _late(machine, data, rows, lim, now):
+    """The clock of the owner: every `quiet` row, and every attempt not recovered, whose last step is `tell_by_min` old.
+    Each is said once; a row the inventory has told him of is not said again."""
+    seen = {}
+    for row in rows:
+        last, session = (row.get('last_step') or {}).get('at'), row.get('app_session')
+        if row.get('reason') == 'quiet' and last is not None and session:
+            seen[session] = (last, row.get('project'), 'quiet' in (row.get('told') or ()))
+    for attempt in data['attempts'].values():
+        open_one = attempt['step'] != 'ended' or attempt.get('outcome') not in ('recovered', 'went-on', 'lapsed')
+        if open_one and attempt.get('last_step') and now - attempt['at'] < rules.DAY_S:
+            told = seen.get(attempt['session'], (None, None, False))[2]
+            seen[attempt['session']] = (attempt['last_step'], attempt['project'], told)
+    said = data.setdefault('late', {})
+    for session, (last, project, told) in seen.items():
+        if said.get(session) != last and rules.tell_due(last, now, lim, None, told):
+            said[session] = last
+            _tell(machine, data, project, 'late', {'minutes': int((now - last) // 60)})
+
+
 def for_timer(machine):
     """The judge outside the application: results of what was sent, the clock of the owner and the notices again."""
     lim, now = _limits(), machine.now()
@@ -358,16 +378,12 @@ def for_timer(machine):
                 or attempt['step'] == 'sent' and machine.arrived(attempt['session'], attempt['digest'],
                                                                  attempt['stopped_at']):
             advance(machine, attempt['id'])
-    rows = machine.rows() or []
+    rows = machine.rows()
+    if rows is None:
+        _wrote('the list of the inventory could not be read: the rows were not looked at')
     try:
         with record.locked() as data:
-            for row in rows:
-                last = (row.get('last_step') or {}).get('at')
-                if row.get('reason') != 'quiet' or last is None:
-                    continue
-                attempt = record.open_of(data, row['app_session'])
-                if rules.tell_due(last, now, lim, (attempt or {}).get('outcome'), 'quiet' in (row.get('told') or ())):
-                    _tell(machine, data, row.get('project'), 'late', {'minutes': int((now - last) // 60)})
+            _late(machine, data, rows or [], lim, now)
             for project, kept in data.get('notices', {}).items():
                 if now - kept['last'] >= REPEAT_MIN * 60:
                     kept['last'] = now
