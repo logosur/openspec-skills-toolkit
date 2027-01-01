@@ -46,13 +46,12 @@ def look(item, since, folder, others=()):
 
 def read(item, since, folder, sessions):
     """What he said since then in these sessions: the newest answer of a dialog about the item, or None, and every message he typed.
-    `ended`: a dialog about it ended, also when he put it off, dismissed it or nobody can tell what he answered.
     `here` has the names of the conversation of each session that is on this machine; `unmarked`: none says which records he typed."""
     paths = {one: _conversations(one) for one in sessions if one}
     held = [_held(path, since, folder) for path in dict.fromkeys(path for found in paths.values() for path in found)]
     state, source, _ = _of_item(item, [one for h in held for one in h['dialogs'] if one['at'] >= since])
     typed = _typed(held, since)
-    return {'dialog': source if state == 'answered' else None, 'ended': state != 'none', 'typed': typed,
+    return {'dialog': source if state == 'answered' else None, 'typed': typed,
             'here': {one: [_name(path) for path in found] for one, found in paths.items() if found},
             'unmarked': not typed and any(h['unmarked'] for h in held), 'skipped': sum(h['skipped'] for h in held)}
 

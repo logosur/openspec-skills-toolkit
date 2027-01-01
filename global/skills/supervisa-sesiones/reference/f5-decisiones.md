@@ -74,11 +74,14 @@ ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se le
 - **La firma.** Toda pregunta la lee otro antes que él (menos la tanda de `resume-approval`): tú, si no lo preguntaste tú; sin
   supervisora despierta, un subagente distinto. `ask-queue sign <id>` enseña la entrada y el único criterio: se le pregunta solo si
   ni la IA ni sus subagentes pueden determinar si es seguro seguir; el miedo a hacerlo mal no es motivo. Si se cumple,
-  `--why "…"` (y `--not-enough "…"` si hay una opción recomendada); si no, se decide. Sin firma no se le enseña.
+  `--why "…"` (y `--not-enough "…"` si hay una opción recomendada); si no, se decide. Sin firma no se le enseña;
+  la que `list` da «without a second reader» sí, con el aviso que te escribe ahí, tal cual, junto a la pregunta.
 - **El diálogo lleva el texto y las opciones de la entrada, letra por letra**, y su línea «Mientras tanto». Además solo caben su valor
   por defecto y «Preguntarme más tarde», que vuelve a salir a los 60 minutos. Cada `--option` se escribe como él la va a ver
   («etiqueta: descripción»). Para cambiarlo, `ask-queue reword <id> --question "…" --option "…"`, que pide otra firma.
-- **Su respuesta es el resultado del diálogo o un mensaje suyo**, por su id (`--message`). «Not ready to apply» no se aplica: `ask-queue answer <id>` enseña qué leer.
+- **Su respuesta es el resultado del diálogo.** Si la escribió fuera, el mensaje se nombra siempre: `ask-queue answer <id>` lista los
+  suyos con la orden exacta (`--message`), y una orden o un asunto distinto no es una respuesta. «Not ready
+  to apply» no se aplica: el mismo comando enseña qué leer.
 - **Si no contesta**, se aplica el valor por defecto, que nunca es seguir ni aceptar: quien pueda hacer eso lo decide.
 - `--blocks` nombra solo la pieza que no puede dar su paso siguiente, o «nada». Si él ordenó esa pieza, añade
   `--order "<sus palabras>"`.
@@ -152,7 +155,7 @@ Un diálogo detiene la sesión que lo abre hasta que él contesta. Por eso lo ab
 Antes de nada, carga con la herramienta Skill `supervisa-sesiones` y lee «La sesión de preguntas» en
 reference/f5-decisiones.md. Eres la sesión de preguntas de <proyecto>. Tu único trabajo es abrir diálogos
 (AskUserQuestion) con las preguntas de la cola que te mande la supervisora, hasta cuatro por diálogo y encadenados hasta la
-última, sin cambiar lo que preguntan ni sus opciones.
+última, sin cambiar lo que preguntan ni sus opciones. Si la lista te pide decirle algo junto a una pregunta, lo dices tal cual.
 Antes de cada diálogo ejecuta `ask-queue pending <ids>` y quita las que no salgan pendientes. Pon los ids en
 metadata.source como `ask-queue:<id>,<id>`. Si el control deniega una, no la repitas: devuélvela con el motivo que te da.
 Solo es respuesta lo que el desarrollador contesta en el diálogo; nunca contestas tú. Justo después de cada una ejecuta

@@ -191,9 +191,10 @@ right, or whether he wants something else. Without an admitted question there SH
 A question or buttons at the end of a turn SHALL pass the test of I2, and the same item SHALL be shown that way once. An
 offered session SHALL be denied unless he asked for it, and a plan to approve SHALL be denied unless he put that session
 in plan mode. He reads the summary of the closing card too: a question in it SHALL count as one. The end of a turn with a
-question in prose SHALL be held once in every session, also when he is present and whatever his last words there are: no list of
+question in prose SHALL be held once in every work session, also when he is present and whatever his last words there are: no list of
 phrases opens it. The text SHALL say to repeat it if his last message there asks to be asked, and the next end of the turn
-passes. In a session without a supervisor it SHALL end too when the question is that of an admitted open item.
+passes. In a session without a supervisor it SHALL end too when the question is that of an admitted open item, with the
+notice of I19 when nobody else read it. The supervisor itself is not held for its prose: declared open.
 
 #### Scenario: Buttons at the end of a turn
 - **WHEN** a session without a supervisor ends with buttons to choose what follows
@@ -388,11 +389,17 @@ breaks, or something else of the same round fails, the next wait SHALL tell it a
 take no line with it. When the root is dead, asleep or paused, any subagent other than who added it SHALL
 be able to sign, as in a project without a root. An unsigned item that blocks an order of his SHALL count as due once a
 round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
-lists it SHALL say that it has no second reader. Without a live root this SHALL hold for
+lists it SHALL say that it has no second reader, and order to tell him so: its dialog SHALL carry, beside the question, «Aviso: esta
+pregunta no la ha leído nadie más antes de enseñártela», and be denied without it. Without a live root this SHALL hold for
 every one that blocks work, with an order or without it, whoever added it and whether that session is still there: any session of
 the project in which he writes is told, and the one that is due SHALL stay so until he answers it or puts it off. The clock is the
 one of I6 for both: without an order, `ask_due_after_h`; no unsigned item SHALL be due before the same one signed. Two signed questions
 SHALL NOT go in one question of a dialog that has options.
+
+#### Scenario: A question that nobody else read
+- **GIVEN** an unsigned item that blocks an order of his and was told to who could sign it
+- **WHEN** its dialog opens with its text alone, and then with the notice beside it
+- **THEN** the first is denied with the sentence to add, and the second opens; a signed one opens without it
 
 #### Scenario: Only read
 - **GIVEN** a subagent that printed an item and did not sign it
@@ -456,10 +463,9 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 ### Requirement: I21 His answer is never lost
 An answer SHALL be recorded by where he gave it, and never by its words. There are two sources, both read by the machine: the result
 of the dialog that carried the item, and one message he typed, named by its id and stored whole with its hour. The text that an agent
-passes is a note: it is never compared nor stored as his. Without a name, the dialog counts; if there is none, the only message he typed
-in that conversation after the question was shown, when no dialog about it ended, also by being put off or dismissed, no message of his
-brought the question back, and the message is words and no command; if he typed several, or one brought it back, the command SHALL
-refuse and list them, and nothing is presented to him again. What he said without a dialog is always named. Without a source the record SHALL be refused and change nothing.
+passes is a note: it is never compared nor stored as his. Without a name, only the dialog counts. Outside it a message SHALL
+always be named, whatever the state of the question and however many he typed: without a name the record SHALL be refused and
+change nothing, and the refusal SHALL list his messages and the exact command. Nothing is presented to him again for it.
 
 What he typed in that conversation after the source SHALL be printed whole, and nothing is recorded until the session names the last of
 those messages with `--read-up-to`; they stay with the answer. An answer that the machine recovers by itself keeps them as not read, with those
@@ -484,10 +490,10 @@ words SHALL count as his answer until another agent, who signs the item after re
 - **WHEN** his answer is recorded
 - **THEN** the item is `answered` with it, the former end is kept with its hour, and the next round of the root says so
 
-#### Scenario: The order that brings it back
-- **GIVEN** a question that came back because he typed «print the leaflet today», and then «make the footer smaller»
-- **WHEN** the session records an answer without naming a message
-- **THEN** it is refused with both messages, and nothing is recorded; with the name of one, or from a dialog, it is
+#### Scenario: An order typed where the question was
+- **GIVEN** a question whose dialog never ended, and after it only «print the leaflet today», typed there
+- **WHEN** the session records an answer without naming a message, before or after that order brings the question back
+- **THEN** it is refused with the message and the command, and nothing is recorded; with its name, or from a dialog, it is
 
 #### Scenario: Recorded late
 - **GIVEN** his yes in a dialog an hour ago, and his no typed twenty minutes ago and recorded
