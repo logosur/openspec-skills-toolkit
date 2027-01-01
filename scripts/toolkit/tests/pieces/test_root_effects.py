@@ -191,6 +191,15 @@ class EffectTest(EffectBase):
         self.assertEqual({one['what'] for one in self.found()}, {'file'})
         self.assertTrue(all(line.startswith('ROOT executed file ') for line in self.told()))
 
+    def test_a_git_that_is_slow_to_list_hides_nothing(self):
+        slow = os.path.join(self.tmp, 'slow')
+        os.makedirs(slow)
+        with open(os.path.join(slow, 'git'), 'w') as fh:
+            fh.write(f'#!/bin/bash\n[[ " $* " == *" ls-tree -r --name-only "* ]] && sleep 0.3\nexec {shutil.which("git")} "$@"\n')
+        os.chmod(os.path.join(slow, 'git'), 0o755)
+        self.env['PATH'] = slow + os.pathsep + self.env['PATH']
+        self.assertIn('src/a.py', self.does('sed -i s/1/2/ src/a.py'))
+
     def test_in_the_worktree_where_it_is(self):
         """Decision of the coordinator: of the worktrees only the one the call is in is looked at, unless it belongs to a mission (before: all)."""
         write = 'date +%N > src/a.py'

@@ -320,8 +320,10 @@ def _changed(top, since):
     """The files of the last commit that were written since then and are not as a change of branch left them."""
     if _entries(top) > MAX_FILES:
         return []
-    out, since_ns, base, limit = [], int(since * 1e9), top + os.sep, time.monotonic() + LOOK_S
-    for n, name in enumerate((work_steps.git(top, 'ls-tree', '-r', '--name-only', '-z', 'HEAD') or '').split('\0')[:-1]):
+    out, since_ns, base = [], int(since * 1e9), top + os.sep
+    names = (work_steps.git(top, 'ls-tree', '-r', '--name-only', '-z', 'HEAD') or '').split('\0')[:-1]
+    limit = time.monotonic() + LOOK_S           # of the look at the files: a git that is slow to start takes nothing from it
+    for n, name in enumerate(names):
         if not n % 512 and time.monotonic() > limit:
             return []
         if _written(base + name) >= since_ns:
