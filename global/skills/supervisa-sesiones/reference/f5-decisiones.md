@@ -97,7 +97,7 @@ ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se le
 
 | Qué | Cuándo |
 |---|---|
-| `radical` y `cost` | Enseguida |
+| `radical`; `cost`, solo con `him` | Enseguida |
 | Lo que bloquea algo que él ordenó, o lleva `ask_due_after_h` horas (24) bloqueando trabajo real | En la tanda parcial: una cada `ask_partial_batch_window_h` horas (12); una nueva con `--order` no espera |
 | El resto de lo admitido | En la tanda final. Hasta entonces sale en la página, con lo que se hace entretanto |
 | Lo que no tiene motivo | Nunca |

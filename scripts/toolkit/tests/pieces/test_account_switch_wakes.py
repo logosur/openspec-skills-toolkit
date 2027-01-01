@@ -222,7 +222,7 @@ class SupervisorPassTests(SwitchWorld):
 
     def turn_on(self):
         with open(os.path.join(self.config, 'resume-approval.json'), 'w') as fh:
-            json.dump({'enabled': True, 'after_switch_supervisors': True}, fh)
+            json.dump({'enabled': True, 'decided_by': 'him', 'after_switch_supervisors': True}, fh)
 
     def test_a_large_plan_wakes_the_supervisors_in_waves_and_the_rest_at_once(self):
         self.plan = LARGE
