@@ -269,7 +269,10 @@ def cmd_watchdog(args, pushed=frozenset()):
         return 0
     warn_no_mailbox(no_mailbox, [(k, o) for k, o, *_ in incidents])
     warn_unseen_reports(unseen)
+    by_switch = switch_supervisors() if any(kind for _, _, kind, *_ in incidents) else set()
     for key, owner, kind, reason, ts, detail, was_pushed in incidents:
+        if kind and owner.get('session_id') in by_switch:
+            continue  # an account switch stopped it: `switch_lines` tells it, with the reason, once
         stamp = datetime.fromtimestamp(ts).strftime('%H:%M') if ts else util.clock(owner.get('heartbeat'))
         title, project = owner.get('title') or owner.get('session_id'), subprojects.lock_project_name(owner, key)
         delivered = False
@@ -353,6 +356,15 @@ def resume_batch_lines():
         return resume_batch.tick_lines()
     except Exception:
         return []
+
+
+def switch_supervisors():
+    """The session ids of the supervisors whose stop account-switch tells itself (its told_by_switch()). Empty on any error."""
+    try:
+        fn = getattr(providers.account_switch_module(), 'told_by_switch', None)
+        return set(fn()) if callable(fn) else set()
+    except Exception:
+        return set()
 
 
 def switch_lines():

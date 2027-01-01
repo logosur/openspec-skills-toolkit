@@ -320,13 +320,43 @@ class Accounts(Store, unittest.TestCase):
     def test_differences_wait_for_him_until_an_audit_finds_none(self):
         check = {'check': 'sessions', 'title': 'Sesiones', 'status': 'difference', 'details': ['falta una']}
         self.mod.audit_notify(self.event, [check])
-        self.assertEqual(self.matters()['account:differences']['state'], 'sessions')
+        self.assertIn('falta una', self.matters()['account:differences']['text'])
         args = mock.Mock(event=None, json=True, notify=True)
         with mock.patch.object(self.mod, 'run_audit', return_value=([dict(check, status='ok', details=[])], None)), \
                 mock.patch('builtins.print'):
             self.assertEqual(self.mod.cmd_audit(args), 0)
         self.assertNotIn('account:differences', self.matters())
 
+    def test_the_notice_of_the_differences_has_all_that_still_holds_and_nothing_else(self):
+        def audit(name, *who, status='difference'):
+            rows = [{'id': f'local_{w}', 'name': w, 'why': '', 'stop': 5.0} for w in who]
+            self.mod.audit_notify(self.saved_event(), [{'check': name, 'title': name, 'wrong': name, 'status': status, 'details': [], 'rows': rows}])
+            return self.matters().get('account:differences')
+        both = audit('supervisors', 'ana', 'berta')
+        notice_store.Store(os.environ['NOTICES_HOME']).mark(['account:differences'], shown_at=2.0, seen_at=2.0)
+        left = audit('supervisors', 'berta')
+        self.assertNotIn('ana', left['text'])
+        self.assertEqual((left['seen_at'], left['changed_at']), (2.0, both['changed_at']), 'one that is back is not news')
+        self.assertEqual(audit('supervisors', 'berta')['count'], left['count'], 'nothing changed: nothing is written')
+        more = audit('remote_control', 'carla')
+        self.assertIsNone(more['seen_at'])
+        for name in ('berta', 'carla'):
+            self.assertIn(name, more['text'], 'the audit of one check keeps what another one found')
+        self.assertIn('berta', audit('remote_control')['text'])
+        self.assertIsNone(audit('supervisors'), 'nothing is left')
+
+    def test_a_supervisor_still_stopped_after_the_life_of_the_switch_is_told(self):
+        check = {'check': 'supervisors', 'title': 's', 'wrong': 's', 'status': 'difference', 'details': [],
+                 'rows': [{'id': 'local_ana', 'name': 'ana', 'why': '', 'stop': 0}]}
+        self.mod.mark_told(self.event, {'supervisors:local_ana': 0})     # as the last resort does, with a notice of its own
+        self.mod.audit_notify(self.saved_event(), [check])
+        self.assertNotIn('account:differences', self.matters(), 'the notice of the last resort still says it')
+        later = time.time() + self.mod.EVENT_TTL + 60
+        with mock.patch.object(self.mod, 'now', lambda: later):
+            for _ in range(2):
+                self.mod.audit_notify(self.saved_event(), [check])
+        item = self.matters()['account:differences']
+        self.assertEqual((item['count'], item['expires_at']), (1, None), 'once, and until it is back')
 
     def test_the_session_of_an_explanation_is_nobody_s_work_to_resume(self):
         folder = os.path.join(os.environ['NOTICES_HOME'], 'explanations')

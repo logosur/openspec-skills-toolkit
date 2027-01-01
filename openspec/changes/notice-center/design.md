@@ -272,7 +272,7 @@ goes to the real program too.
 | account switch, no usage | `account:usage` | informative until that time: nothing can be decided about it | time, usage back, another switch |
 | account switch, summary | `account:switch`, state = event | informative | life |
 | account switch that needs a person (sign in, last resort) | `account:incomplete`, state = cause (`login`, `stopped`) | `hand` | a session claims the switch, the switch ends, another one starts, or the sign-in works; `--until` the switch expires |
-| account switch, differences | `account:differences` | `hand` | an audit without differences, or another switch; `--until` the switch expires. The audit runs after the end of the switch, so that end does not resolve it |
+| account switch, differences | `account:differences`, state = the last time there was something new; it has all that still holds, and is rewritten quietly when a part of it is over | `hand` | nothing is left of what it said, or another switch; `--until` the switch expires, except with a supervisor still stopped, which is audited until it is back |
 | account switch, its own file damaged | `account:damaged`, state = file | informative; `hand` when no good copy is left, `--until` the switch expires | life |
 | routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
 | routines paused by usage | `routines:paused` | informative until the usage is back | that time, or the pause is cleared |

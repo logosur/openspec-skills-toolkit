@@ -47,7 +47,7 @@ tener que reanudarlas una a una.
   permiso a él): se le encarga a cada sesión en Bypass permissions que arranca mientras falte alguna.
 - **El cupo es el de la cuenta nueva:** el CLI tarda un poco en llegar a ella. Hasta entonces no se cree su plan ni su uso, y cada
   `mine`, `remote-next` o rescate lo calcula otra vez. Con MINE, `remote-next` avisa de que ya sale una parada: va primero.
-- **Supervisoras que siguen paradas:** a los 20 min del cambio (`supervisors_late_min`), `status`, `audit` y el watchdog
+- **Supervisoras que siguen paradas:** a los 30 min sin que vuelva ninguna (`supervisors_late_min`), `status`, `audit` y el watchdog
   nombran cada una con lo que la retiene, y a él se le avisa una vez.
 - **Admisión por cupo** (2026-12-13, orden «Sí, cámbiala»): antes de listar o reanudar sesiones, `account-switch`
   comprueba el plan y el uso de 5 h de la cuenta de destino (`resume_admission`). En planes de cupo bajo (como Pro, o

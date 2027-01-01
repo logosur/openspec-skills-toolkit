@@ -7,6 +7,7 @@ import json
 import os
 import time
 
+from scripts.toolkit.tests.pieces.test_cross_project_message_gate import switch_notice
 from scripts.toolkit.tests.pieces.test_account_switch_end_to_end import SwitchWorld
 from scripts.toolkit.tests.pieces.test_resume_question_delivery import DeliveryWorld
 from scripts.toolkit.tests.pieces.test_resume_approval_batch import HOUR, NOW, batches, ledger
@@ -159,15 +160,15 @@ class GateTests(DeliveryWorld):
             json.dump({'id': 'sw1', 'at': at - 60, 'claimed_by': self.CALLER, 'claimed_at': at - 30, 'done': False, 'sessions': rows}, fh)
         self.env.update(ACCOUNT_SWITCH_PROJECTS=self.dirs['projects'], RESUME_APPROVAL_NOW=str(at))
 
-    def notice(self):
-        return '[cambio de cuenta] La cuenta de Claude cambió.'
+    def notice(self, kind='questions'):
+        return switch_notice({'kind': kind, 'asked': ['q1']} if kind == 'questions' else {'kind': kind})
 
     def test_the_notice_of_the_switch_needs_no_approval_of_its_own(self):
         for fresh in (0, 200000):
             with self.subTest(fresh_context_tokens=fresh):
                 self.switch_to(150000, fresh)
                 self.assertEqual('allow', self.send('local_q', self.notice()))
-                self.assertEqual('deny', self.send('local_cli-a1', self.notice()), 'the one he is asked about still waits')
+                self.assertEqual('deny', self.send('local_cli-a1', self.notice('hard')), 'the one he is asked about still waits')
                 self.assertEqual('deny', self.send('local_q', 'otra cosa'), 'and no other message wakes it')
 
     def test_a_long_one_is_still_refused(self):

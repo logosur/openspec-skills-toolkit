@@ -15,6 +15,7 @@
   "fresh_context_tokens": 0,
   "app_close_grace_min": 0,
   "after_switch_supervisors": false,
+  "asleep_ordered": [],
   "required_sonnet": "",
   "sonnet_path": false
 }

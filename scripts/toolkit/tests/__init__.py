@@ -1,6 +1,7 @@
 import atexit
 import os
 import shutil
+import subprocess
 import tempfile
 
 # Tests never create real systemd user units: heavy-job's own-scope launcher (`run`/`hold` in a transient user scope)
@@ -30,11 +31,37 @@ os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent',
 # `systemctl` found first do nothing (a timer that outlives its test runs the code under test hours later, on the real state).
 _UNITS_DIR = tempfile.mkdtemp(prefix='no-real-units-')
 atexit.register(shutil.rmtree, _UNITS_DIR, True)
-for _name, _code in (('systemd-run', 0), ('systemctl', 1)):
+for _name, _code in (('systemd-run', 0), ('systemctl', 1), ('notify-send', 0)):
     with open(os.path.join(_UNITS_DIR, _name), 'w') as _fh:
         _fh.write(f'#!/bin/sh\nexit {_code}\n')
     os.chmod(os.path.join(_UNITS_DIR, _name), 0o755)
 os.environ['PATH'] = _UNITS_DIR + os.pathsep + os.environ.get('PATH', os.defpath)
+# No test shows anything on the desktop of who runs it. A PATH is not enough: some commands put /usr/bin first and know where
+# the session bus is. So there is no bus and no display, also for a process that a test starts with an environment of its own;
+# a test that wants a bus says so.
+NO_DESKTOP = {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(os.sep, 'nonexistent', 'no-desktop-in-tests'),
+              'DISPLAY': '', 'WAYLAND_DISPLAY': ''}
+os.environ.update(NO_DESKTOP)
+_TEMPORARY = os.path.join(os.path.realpath(tempfile.gettempdir()), '')   # read now: a test may move `tempfile.tempdir`
+_popen = subprocess.Popen.__init__
+
+
+def _stand_in(args):
+    """True for a program a test wrote in the temporary directory and starts directly: it reaches nothing of the machine, and
+    what it records has to be exactly the environment the code under test gave it."""
+    if not isinstance(args, (list, tuple)) or not args:
+        return False
+    program = os.fsdecode(args[0])
+    return os.path.isabs(program) and os.path.realpath(program).startswith(_TEMPORARY)
+
+
+def _without_desktop(self, args, *rest, **options):
+    if options.get('env') is not None and not _stand_in(args):
+        options['env'] = {**NO_DESKTOP, **options['env']}
+    _popen(self, args, *rest, **options)
+
+
+subprocess.Popen.__init__ = _without_desktop
 # And no `--detach` starts a real `systemd --user` unit: the detached runner uses plain setsid unless a test says otherwise.
 os.environ.setdefault('HEAVY_JOB_DETACH_LAUNCHER', 'setsid')
 # No test appends to the machine's real heavy-job history ledger: it points into a throw-away directory that goes away with
@@ -58,8 +85,6 @@ os.environ.setdefault('HEAVY_JOB_BUSCTL', os.path.join(os.sep, 'nonexistent', 'h
 # Nor does any piece reach the developer's desktop: without its service `notice` sends a decision with the real
 # `notify-send`, by absolute path, so a fake one in PATH would not stop it. It does not exist unless a test brings one.
 os.environ.setdefault('NOTICES_NOTIFY_SEND', os.path.join(os.sep, 'nonexistent', 'notice-tests', 'notify-send'))
-# The session bus is the other way there: no test finds the real one. A test that needs a bus brings its own (dbus-run-session).
-os.environ['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + os.path.join(os.sep, 'nonexistent', 'notice-tests', 'bus')
 # What a piece posts or resolves in a test goes to a throw-away store, never to the one the developer's desktop shows.
 _NOTICES_DIR = tempfile.mkdtemp(prefix='notices-')
 atexit.register(shutil.rmtree, _NOTICES_DIR, True)

@@ -141,6 +141,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_no_usage_ends_by_itself_and_asks_for_nothing
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_last_resort_is_a_decision_that_ends_with_the_switch
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_differences_wait_for_him_until_an_audit_finds_none
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_notice_of_the_differences_has_all_that_still_holds_and_nothing_else
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_a_supervisor_still_stopped_after_the_life_of_the_switch_is_told
   - scripts/toolkit/tests/pieces/test_notice_senders.py::Fallback::test_what_asks_for_him_and_what_ends_it
 - id: NC-OUTSIDE
   statement: A script that calls notify-send goes through the same gate once linked; what expects an answer goes to the real

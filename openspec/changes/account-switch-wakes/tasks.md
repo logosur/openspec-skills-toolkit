@@ -45,3 +45,33 @@ Found in real use:
 
 The shape of a machine in real use (`max` in the small plans, no 5-hour window, approval on, long threads) is a fixture, and the
 tests of the waves, the pass and the refusals run under it.
+
+Two independent refutations, each one with its cases as tests (`test_refute_switch_controls`, `test_refute_switch_reporting`,
+`test_account_switch_refutation_wakes`, `test_account_switch_life`, `test_account_switch_unread_use`):
+
+- [x] AA. A use that cannot be read never leaves the supervisors asleep: last reading, ten minutes, then one probe.
+- [x] AB. The pass covers only the exact notice printed for that session and that switch.
+- [x] AC. Supervisors cut again after `done`, within the life of the switch, come back in waves without asking him.
+- [x] AD. The 60 % and the spent week hold at each send and in `revive`, for a session of any size.
+- [x] AE. The life of a switch counts from when the account answers: seven days, and fourteen from the switch at most.
+- [x] AF. A supervisor whose record arrives late is listed; one that no wake can reach is named with its reason.
+- [x] AG. Each stop is told once, a later one again; every supervisor without Remote Control is told, also if it was off before.
+- [x] AH. `account-switch doctor` fails while one of `asleep_ordered` has no `asleep` in its project.
+- [x] AI. The notice to reload the skill is not planned, asked about nor written down for one left asleep.
+
+Installation, in this order:
+
+- [ ] Write `asleep` in the `supervision.json` of each project with a supervisor he ordered asleep (`*`, or its subproject).
+- [ ] List the same ones in `asleep_ordered` of the machine's `resume-approval` piece, next to `after_switch_supervisors`.
+- [ ] `account-switch doctor` shows no failure about them before the next switch.
+
+Left for later, none of them leaves a supervisor asleep or spends without his yes:
+
+- [ ] The rehearsal of every wave with a real list to its end: the last one ran out of time at the third wave, with no failure.
+- [ ] The requirements of AA to AI in the spec and in the registry of behaviours: today only their tests hold them.
+- [ ] `test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing` reads the cold-wake budget of the machine
+  it runs on: it fails where that budget is on, and passes with the defaults of the repository.
+- [ ] A wake can be sent twice before the app shows its first one (`test_25` of the controls): same text and same pass, one pass
+  used, refused once it landed. Write the reason in the design.
+- [ ] The reset hour with a year in a limit message is not read by `session-nudge`: that session waits for the next check.
+- [ ] A test that proves the sandbox keeps `notify-send` and the session bus away from a child with a clean environment.
