@@ -330,7 +330,7 @@ def hold_while_fallback(project, interval, owner=None):
 # Only what needs it wakes it: a turn ending or a status flip in one of a dozen sessions the developer drives would wake
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
-                'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
+                'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'TASKOVERDUE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
                 'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER',
                 'UNACCOUNTED', 'ROOT', 'MAIN')
@@ -776,7 +776,8 @@ def wait_events(args):
                 # left without review, and a session whose own thread does nothing but wait
                 if snap is not None:
                     from . import reviews, stalls
-                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
+                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state,
+                                        known=[r.get('cli') for r in rows.values()])
                     out += stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())

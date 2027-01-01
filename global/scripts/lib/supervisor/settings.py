@@ -87,9 +87,16 @@ DEFAULTS = {
                       '--no-work', 'en español', 'reference/cambios.md'],
     'skill_lint_roots': [],
     'reload_globs': ['~/.claude/skills/*/SKILL.md', '~/.claude/skills/*/reference/*.md', '~/.claude/rules/*.md',
-                     '~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py'],
+                     '~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py',
+                     '~/.claude/scripts/lib/supervisor/bounded/*.py'],
     'text_reload_globs': ['~/.claude/rules/*.md'],
-    'script_reload_globs': ['~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py'],
+    'script_reload_globs': ['~/.claude/scripts/supervisor-lock', '~/.claude/scripts/lib/supervisor/*.py',
+                            '~/.claude/scripts/lib/supervisor/bounded/*.py'],
+    'limits_mode': 'record',        # `on` only counts with a check that passed for this rule (bounded/share.py)
+    'test_runners': [],
+    'window_programs': ['chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'firefox',
+                        'firefox-bin', 'brave', 'brave-browser', 'msedge', 'microsoft-edge', 'opera', 'vivaldi',
+                        'vivaldi-bin', 'epiphany'],
     'deploy_rule': 'despliegue-y-limites-duros.md',
     'deploy_preauthorised': False,
     'excluded_projects': [],
@@ -188,7 +195,16 @@ WATCHDOG_DEFAULTS = {
     'stall_window_min': 15,
     'stall_wait_share': 0.6,
     'task_review_min': 15,
+    'task_recheck_min': 5,
     'task_review_grace_min': 10,
+    'task_hard_limit_min': 30,
+    'task_max_min': 120,
+    'service_max_min': 240,
+    'other_work_idle_min': 15,
+    'goal_memory_min': 1440,
+    'goal_tries_max': 3,
+    'limits_days_min': 7,
+    'limits_tasks_min': 1000,
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 _RAW_CONFIG = _load_raw('supervision')
@@ -240,7 +256,16 @@ STREAK_GAP_S = watchdog_value('streak_gap_s')
 STALL_WINDOW_MIN = watchdog_value('stall_window_min')
 STALL_WAIT_SHARE = watchdog_value('stall_wait_share')
 TASK_REVIEW_MIN = watchdog_value('task_review_min')
+TASK_RECHECK_MIN = watchdog_value('task_recheck_min')
 TASK_REVIEW_GRACE_MIN = watchdog_value('task_review_grace_min')
+TASK_HARD_LIMIT_MIN = watchdog_value('task_hard_limit_min')
+TASK_MAX_MIN = watchdog_value('task_max_min')
+SERVICE_MAX_MIN = watchdog_value('service_max_min')
+OTHER_WORK_IDLE_MIN = watchdog_value('other_work_idle_min')
+GOAL_MEMORY_MIN = watchdog_value('goal_memory_min')
+GOAL_TRIES_MAX = watchdog_value('goal_tries_max')
+LIMITS_DAYS_MIN = watchdog_value('limits_days_min')
+LIMITS_TASKS_MIN = watchdog_value('limits_tasks_min')
 
 
 def max_bound_min(cwd=None):

@@ -14,6 +14,15 @@ de cada papel. La entrada más reciente va arriba, y una se borra cuando ninguna
 
 Al acabar: `$L beat --session <id> --skill-seen`, y anotas en tu registro hasta qué entrada llegaste.
 
+## 2027-01-01: el trabajo en segundo plano tiene un límite y da cuenta de sí
+
+1. Relee en `vigilancia.md` las filas `TASKREVIEW`, `REVIEWLATE` y `TASKOVERDUE`, y lee `tareas-en-segundo-plano.md`.
+   Motivo: registrar una revisión bastaba para que algo atascado siguiera horas sin que lo supieras. Ahora el reloj es del
+   trabajo; desde su límite (30 min) quien lo lanzó dice qué ha producido, en qué se le va el tiempo y a qué hora acaba; y a ti
+   te llega cuando no lo dice, cuando su hora pasa o cuando pasa de 120 min, hasta que decidas con `--decide`.
+2. Rearma el vigilante: el que tienes armado no trae `TASKOVERDUE`.
+3. Una vez ahora: `supervisor-lock review` con tus propias tareas y registra las que salgan `DUE`.
+
 ## 2027-01-01: una suite que la nube dejaría en cola empieza en esta máquina si hay hueco
 
 Motivo: la nube corría una suite de cada proyecto a la vez, y las peticiones esperaban allí una hora o más con huecos libres

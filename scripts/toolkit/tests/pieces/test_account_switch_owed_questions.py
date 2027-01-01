@@ -105,6 +105,23 @@ class OwedQuestionsTests(SwitchWorld):
             self.assertIn('resume-approval show', self.texts[sid])
         self.assertIn('ask-queue pending q1', self.texts['local_q-questions'], 'and the question it had open')
 
+    def test_one_whose_batch_ended_before_its_place_presents_the_next_one(self):
+        """What its batch asked about was solved while it waited for its place, and another question of its project was born."""
+        sid = self.asker('q6', 'proj-6')
+        first = self.old_batch('proj-6', 'work-a')
+        self.tick()
+        row = next(s for s in self.event['sessions'] if s['sessionId'] == sid)
+        self.assertEqual(([first], True), (row['batches'], row['resume_deferred']))
+        ledger.forget_pending(['local_work-a'])
+        batches.sync(now=self.now)
+        self.assertTrue(self.mod.settled(row, self.event['at']), 'nothing to ask: nobody wakes it for that')
+        second = self.old_batch('proj-6', 'work-b')
+        self.assertNotEqual(first, second)
+        for _ in range(5):
+            self.tick()
+        self.assertEqual(1, self.sent.count(sid))
+        self.assertIn(f'resume-approval show {second} --dialog', self.texts[sid])
+
     def test_one_alone_in_its_batch_does_not_wait_for_itself(self):
         sid = self.asker('q5', 'proj-5', kind='questions', asked=['q1'])
         for _ in range(5):

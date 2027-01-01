@@ -397,6 +397,15 @@ def switch_lines():
         return []
 
 
+def tell_undecided():
+    """One desktop notice to the owner about long background work that nobody decided (`bounded/owner.py`). Never raises."""
+    try:
+        from .bounded import owner
+        owner.tell()
+    except (Exception, SystemExit):
+        util.hook_log('hook-errors.log', 'bounded-owner\n' + traceback.format_exc().rstrip())
+
+
 def cmd_watchdog_with_nudge(args):
     if getattr(args, 'still', None):
         return 0 if still(args.still) else 1
@@ -420,6 +429,8 @@ def cmd_watchdog_with_nudge(args):
     batch_lines = resume_batch_lines()
     if batch_lines:
         print('\n'.join(batch_lines))
+    if args.notify:
+        tell_undecided()
     stopped = switch_lines() if args.notify else []
     if stopped:
         print('\n'.join(stopped))

@@ -10,8 +10,8 @@ from datetime import datetime
 from . import (
     accounting, actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, meanwhile, mission_watch, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
-    subprojects, supervised, titles, unshown, util, waits, watchdog,
+    lock as lock_mod, meanwhile, mission_watch, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, reviews,
+    session_roles, subprojects, supervised, titles, unshown, util, waits, watchdog,
     work_gate,
 )
 
@@ -295,6 +295,7 @@ def _hook_decide(raw):
                 ('cut', lambda: interrupted.cut_block(owner, local)),
                 ('waits', lambda: waits.stop_block(owner, local)),
                 ('queue', lambda: fairness.queue_block(owner, local)),
+                ('overdue', lambda: reviews.held_for_supervisor(payload.get('cwd') or owner.get('checkout'))),
                 ('slots', lambda: fairness.slot_block(owner, local)),
                 ('titles', lambda: titles.stop_block(owner, local)),
                 ('recycle-role', lambda: recycle.role_text_block(owner, local)),

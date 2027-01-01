@@ -119,8 +119,9 @@ class OwnerGateTest(GateBase):
 
     def test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow(self):
         # review C-c: one block per turn end for all of them, not one per wait on consecutive turn ends
-        self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=40 * 60, cwd=self.repo_dir)
-        self.add_wait(103, self.cli_pid, 'until [ -f /tmp/third-result ]; do sleep 5; done', age=50 * 60, cwd=self.repo_dir)
+        # younger than 40 minutes: from there the account that nobody gave (TASKOVERDUE) holds the turn on its own
+        self.add_wait(102, self.cli_pid, 'until [ -f /tmp/second-result ]; do sleep 5; done', age=31 * 60, cwd=self.repo_dir)
+        self.add_wait(103, self.cli_pid, 'until [ -f /tmp/third-result ]; do sleep 5; done', age=32 * 60, cwd=self.repo_dir)
         self.watch(timeout='2')
         first = self.stop('cli-sup')
         for pid in (101, 102, 103):

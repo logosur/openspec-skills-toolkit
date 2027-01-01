@@ -9,7 +9,10 @@ import subprocess
 import sys
 import time
 
+from scripts.toolkit.tests.pieces.background_world import WORDS, simulate
+from scripts.toolkit.tests.pieces.test_background_replays import answering
 from scripts.toolkit.tests.pieces.test_supervisor_queue import NOW_TS, QueueBase
+from scripts.toolkit.tests.pieces.test_supervisor_stalls import StallBase
 from scripts.toolkit.tests.pieces.test_supervisor_waits_gates import GateBase
 from scripts.toolkit.tests.pieces.test_supervisor_waits_signal import SignalBase
 
@@ -472,3 +475,84 @@ class AllIdleMaskTest(QueueBase):
         masked, line = self.queued(state={'queue': 'x', 'jobs': 5})
         self.assertFalse(masked)
         self.assertRegex(line, r'^ALLIDLE ')
+
+
+class TrueExitTest(StallBase):
+    """«A way out of the queue counts while it is true» (bound-background-work), on the simulated machine."""
+
+    REASON = 'la sesión adelanta otras tareas mientras espera su turno'
+
+    def queued(self, w, until, stops=999, by=()):
+        """A job queued from the start; `writer` writes a new file each minute until `stops`."""
+        job = w.command('piece', 'bash a.sh', 'test').queue(2)
+        w.join('local_b', 'cli-b')
+        writer = 'cli-b' if by else 'cli-a'
+
+        def script(minute):
+            if minute < stops:
+                w.call(writer, 'Write', {'file_path': f'/x/{minute}.md', 'content': f'sobre {WORDS[minute]}'})
+        w.run(until, script)
+        return job
+
+    def signals(self, w):
+        from supervisor import machine_queue
+        return [line for line in machine_queue.heavy_events(w.project, w.heavy(), w.now) if 'QUEUESTALL' in str(line)]
+
+    def valid(self, w, job):
+        from supervisor import fairness
+        return bool(fairness.valid_record(w.case.key, 'exits', str(job.inner), w.now))
+
+    def test_other_work_that_nobody_does(self):
+        def scenario(w):
+            job = self.queued(w, 61, stops=0)
+            code = w.exit_queue(job, 'other-work', self.REASON)[0]
+            return code, self.valid(w, job), len(self.signals(w))
+        self.assertEqual(simulate(self, scenario), (2, False, 1))
+
+    def test_the_other_work_stops(self):
+        def scenario(w):
+            job = self.queued(w, 61, stops=61)
+            code = w.exit_queue(job, 'other-work', self.REASON)[0]
+            before = self.valid(w, job), len(self.signals(w))
+            w.now = w.case.now = w.start + 77 * 60
+            return code, before, self.valid(w, job), len(self.signals(w))
+        self.assertEqual(simulate(self, scenario), (0, (True, 0), False, 1))
+
+    def test_another_session_works(self):
+        def scenario(w):
+            job = self.queued(w, 61, stops=62, by=('--by', 'local_b'))
+            result = w.exit_queue(job, 'other-work', self.REASON, '--by', 'local_b')
+            here = self.valid(w, job)
+            w.now = w.case.now = w.start + 90 * 60
+            return result[0], here, self.valid(w, job)
+        self.assertEqual(simulate(self, scenario), (0, True, False))
+
+    def asked(self, w, until):
+        """(minutes of TASKOVERDUE, minutes of QUEUESTALL, what holds the turn at 60) in a queue that moves, whose
+        session answers and has nothing else to do."""
+        job = w.command('piece', 'bash a.sh', 'test').queue(2)
+        stalls, turn = [], []
+
+        answering(w, 'piece')
+
+        def script(minute):
+            if minute % 10 == 5:
+                w.moves()
+            if self.signals(w):
+                stalls.append(minute)
+            if minute == 61:
+                turn.append(w.stop())
+        w.run(until, script)
+        return w.told('supervisor', 'TASKOVERDUE'), stalls, str(job.inner) in turn[0] and 'queue-exit' in turn[0]
+
+    def test_r8_7_the_signal_of_the_queue_goes_on(self):
+        """What the queue says is, minute by minute, what it says of a session that the change does not look at."""
+        def unseen(w):
+            w.rows[0]['live'] = False
+            return self.asked(w, 121)[1]
+        self.assertEqual(simulate(self, self.asked, 121)[1], simulate(self, unseen))
+
+    def test_both_ask_each_at_its_minute(self):
+        self.assertEqual(simulate(self, self.asked, 121), ([30, 120], [60], True))
+        # while the change only records: the hours that passed (R16d) and the work at its most
+        self.assertEqual(simulate(self, self.asked, 121, speaks=False), ([60, 90, 120], [60], True))

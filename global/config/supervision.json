@@ -44,7 +44,19 @@
   "stall_window_min": 15,
   "stall_wait_share": 0.6,
   "task_review_min": 15,
+  "task_recheck_min": 5,
   "task_review_grace_min": 10,
+  "task_hard_limit_min": 30,
+  "task_max_min": 120,
+  "service_max_min": 240,
+  "other_work_idle_min": 15,
+  "goal_memory_min": 1440,
+  "goal_tries_max": 3,
+  "limits_mode": "record",
+  "limits_days_min": 7,
+  "limits_tasks_min": 1000,
+  "test_runners": [],
+  "window_programs": ["chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "firefox", "firefox-bin", "brave", "brave-browser", "msedge", "microsoft-edge", "opera", "vivaldi", "vivaldi-bin", "epiphany"],
   "supervised_session_skills": ["supervisa-sesiones", "multiagente"],
   "session_roles": true,
   "hierarchy": "on",
@@ -112,14 +124,16 @@
     "~/.claude/skills/*/reference/*.md",
     "~/.claude/rules/*.md",
     "~/.claude/scripts/supervisor-lock",
-    "~/.claude/scripts/lib/supervisor/*.py"
+    "~/.claude/scripts/lib/supervisor/*.py",
+    "~/.claude/scripts/lib/supervisor/bounded/*.py"
   ],
   "text_reload_globs": [
     "~/.claude/rules/*.md"
   ],
   "script_reload_globs": [
     "~/.claude/scripts/supervisor-lock",
-    "~/.claude/scripts/lib/supervisor/*.py"
+    "~/.claude/scripts/lib/supervisor/*.py",
+    "~/.claude/scripts/lib/supervisor/bounded/*.py"
   ],
   "deploy_rule": "despliegue-y-limites-duros.md",
   "deploy_preauthorised": false,
