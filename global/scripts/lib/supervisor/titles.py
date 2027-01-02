@@ -30,6 +30,7 @@ import sys
 import time
 
 from . import census, cloud, lock as lock_mod, providers, remote_entries, session_roles, settings, subprojects, util
+from .own_sessions import opener_of   # noqa: F401  (part of this module's surface)
 from helper_policy import CONFIG_KEYS as OPTIONAL_HELPERS, REPORTS, active_of, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 
@@ -142,19 +143,6 @@ def detach_lines(lock, records=None):
 
 
 # ---------------------------------------------------------------- children of a supervisor
-
-def opener_of(record):
-    """The local id of the session that opened this app record (`spawnedFrom.sessionId`, else `parentSessionId`), or
-    None. Unlike session_roles.hangs_from, a child moved to the top level (`lineageDetached`) still has its opener: it
-    is still a session of the supervision."""
-    if not isinstance(record, dict):
-        return None
-    spawned = record.get('spawnedFrom')
-    parent = spawned.get('sessionId') if isinstance(spawned, dict) else None
-    if not (isinstance(parent, str) and parent):
-        parent = record.get('parentSessionId')
-    return parent if isinstance(parent, str) and parent else None
-
 
 def named_sessions(locks=None):
     """Every local id with a fixed role of its own: the supervisor, questions and closing session of any lock (a

@@ -244,7 +244,7 @@ def cmd_open(args):
     if args.carrier and any((missions.for_session(key, one) or {}).get('state') == missions.OPEN
                             for one in census.session_aliases(args.carrier)):
         _fail(missions.EXIT_REFUSED, f'--carrier: {args.carrier} already carries an open mission')
-    wrong = own_sessions.refused_finish(finish, (place.get('worktree'), project['checkout']), args.carrier)
+    wrong = own_sessions.refused_finish(census, finish, (place.get('worktree'), project['checkout']), args.carrier)
     if wrong:
         _fail(missions.EXIT_REFUSED, wrong)
     owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
@@ -824,8 +824,8 @@ def cmd_close(args):
     if rec['state'] == missions.CLOSED:
         _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is closed')
     _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
-    from . import own_sessions
-    wrong = own_sessions.refused_close(key, rec, args, _caller_ids())
+    from . import mission_watch, own_sessions
+    wrong = own_sessions.refused_close(mission_watch.ports(), key, rec, args, _caller_ids())
     if wrong:
         _fail(missions.EXIT_REFUSED, f'NOT CLOSED {rec["id"]}: {wrong}')
     left = _unproved(rec, mission_progress.missing(rec))
@@ -911,12 +911,8 @@ def cmd_park(args):
 # --------------------------------------------------------------------------------------------------------------- audit
 
 def _replaced(locks):
-    out = set()
-    for owner in locks:
-        former = util.reclaimed_id(owner)
-        out.update([former] if former else [])
-        out.update(one for one in owner.get('reports_previous') or [] if isinstance(one, str))
-    return out
+    from . import own_sessions
+    return own_sessions.replaced(locks)
 
 
 def _covered(key, ids, cwd, repo):

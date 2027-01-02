@@ -51,6 +51,9 @@ class OwnBase(CommandBase):
     def lines(self):
         return [one.text for one in watching.findings(self.key, clocks=False, look=False) if one.kind == 'NOMISSION']
 
+    def find(self, key, now):
+        return watching.findings(key, now, clocks=False, look=False)
+
     def owner(self):
         return dict(lock_mod.Store().read(self.key), key=self.key)
 
@@ -64,20 +67,20 @@ class NoDismissalTest(OwnBase):
         said = self.lines()
         self.assertIn(f'NOMISSION session local_own {own.OWN_WORDS}', said)
         self.assertIn('NOMISSION session local_child', said)
-        self.assertEqual(own.held(self.owner(), 'local_sup', 'before'), 'before')       # not yet `round_min`
+        self.assertEqual(own.held(self.owner(), 'local_sup', 'before', self.find, watching.ports()), 'before')       # not yet `round_min`
         later = time.time() + 3 * 3600
-        text = own.held(self.owner(), 'local_sup', '', now=later)
-        self.assertEqual(text, own.held(self.owner(), 'local_sup', '', now=later))     # every turn, not once a round
+        text = own.held(self.owner(), 'local_sup', '', self.find, watching.ports(), now=later)
+        self.assertEqual(text, own.held(self.owner(), 'local_sup', '', self.find, watching.ports(), now=later))     # every turn, not once a round
         self.assertIn('mission open', text)
         self.assertIn("--source 'order:make the video of the poster'", text)
         self.assertIn('--carrier local_own', text)
         self.assertNotIn('local_child', text)
         self.open('--carrier', 'local_own', '--finish', 'commit', slug=None, source='order:make the video of the poster')
-        self.assertEqual(own.held(self.owner(), 'local_sup', '', now=later), '')
+        self.assertEqual(own.held(self.owner(), 'local_sup', '', self.find, watching.ports(), now=later), '')
 
     def test_the_stop_hook_of_the_root_asks_it(self):
         with open(os.path.join(os.path.dirname(own.__file__), 'hook.py')) as fh:
-            self.assertIn('own_sessions.held(owner, local, mission_watch.stop_block(owner, local))', fh.read())
+            self.assertIn('own_sessions.held(owner, local, mission_watch.stop_block(owner, local),', fh.read())
 
 
 class FinishTest(OwnBase):
@@ -115,7 +118,7 @@ class ExcludeTest(WatchBase):
     def test_a_helper_stays_excluded(self):
         project = {'key': 'k', 'checkout': self.repo_dir}
         rows = {'local_sup': {'id': 'local_sup', 'title': 'x'}, 'local_w': {'id': 'local_w', 'title': 'y'}}
-        self.assertEqual(own.excluded_work(project, 'local_sup', rows, {'local_sup', 'local_w', 'local_gone'}), {'local_w'})
+        self.assertEqual(own.excluded_work(watching.ports(), project, 'local_sup', rows, {'local_sup', 'local_w', 'local_gone'}), {'local_w'})
 
 
 class HoldTest(OwnBase):

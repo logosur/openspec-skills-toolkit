@@ -311,7 +311,9 @@ def _hook_decide(raw):
                 ('report', lambda: mission_watch.with_minutes(
                     owner, guard_report.report_block(owner, local, payload, session))),
                 # last: the missions never take the place of another control, and what they hold waits its turn
-                ('missions', lambda: own_sessions.held(owner, local, mission_watch.stop_block(owner, local)))))
+                ('missions', lambda: own_sessions.held(owner, local, mission_watch.stop_block(owner, local),
+                                                       lambda key, now: mission_watch.findings(key, now, clocks=False, look=False),
+                                                       mission_watch.ports()))))
             # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
             try:
                 extra = reports_stop.stop_reasons(owner, local, payload, session)

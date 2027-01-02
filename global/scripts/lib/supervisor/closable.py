@@ -219,7 +219,8 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     now = time.time() if now is None else now
     from . import own_sessions
     rows = census.collect_sessions(project, False, {}) if rows is None else rows
-    rows = own_sessions.with_children(project, list(rows))
+    ports = own_sessions.Ports(census, lock_mod, projects, closing, human_turns)
+    rows = own_sessions.with_children(ports, project, list(rows))
     kids = census.children_map() if kids is None else kids
     pids = {}
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
@@ -319,7 +320,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             working.append(dict(entry, pid=bg))
             continue
         hold = holds.get(r['id'])
-        fell = hold and own_sessions.hold_fell(r, hold)
+        fell = hold and own_sessions.hold_fell(providers, human_turns, r, hold)
         if fell:
             entry.update(hold_fell=fell, reason=f'{entry["reason"]}; {fell}')
             hold = None
@@ -400,8 +401,8 @@ def cmd_hold(args):
     if not args.clear and not (args.reason or '').strip():
         util.die('--reason is required: the written rule or fact that forbids closing this session now', 2)
     from . import own_sessions
-    if not args.clear and own_sessions.refused_hold(args.reason):
-        util.die(own_sessions.refused_hold(args.reason), 2)
+    if not args.clear and own_sessions.refused_hold(providers, args.reason):
+        util.die(own_sessions.refused_hold(providers, args.reason), 2)
     if not args.clear and verdicts._RE_REMOTE_CONTROL.search(args.reason):
         util.die('Remote Control no es motivo para aparcar una sesión: puede estar encendido en casi todas sin que el '
                  'desarrollador lo pida, y no impide cerrarla.'
@@ -409,7 +410,8 @@ def cmd_hold(args):
                     ' Si archivarla espera autorización, regístralo en ask-queue y aparca con ese motivo.'), 2)
     row = None
     if not args.clear:
-        rows = own_sessions.with_children(project, census.collect_sessions(project, False, {}))
+        rows = own_sessions.with_children(own_sessions.Ports(census, lock_mod, projects, closing), project,
+                                          census.collect_sessions(project, False, {}))
         row = next((r for r in rows if args.target in (r['id'], r.get('cli'))), None)
         if row and verdicts.close_verdict(row) and settings.ARCHIVE_PREAUTHORISED:
             util.die(f'«{row.get("title") or args.target}» ya contestó «Sí, puedes cerrar» a /cierra-sesion: se archiva '

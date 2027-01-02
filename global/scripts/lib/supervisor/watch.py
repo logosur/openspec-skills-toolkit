@@ -507,7 +507,7 @@ def wait_events(args):
         rows = {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
         if root:
             from . import own_sessions
-            work = own_sessions.excluded_work(project, args.owner, rows, excluded)
+            work = own_sessions.excluded_work(mission_watch.ports(), project, args.owner, rows, excluded)
             excluded.difference_update(work)
             kept_in.update(work)
         return rows

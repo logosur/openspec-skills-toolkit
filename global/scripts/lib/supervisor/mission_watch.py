@@ -457,13 +457,19 @@ def _nomission(what, subject, facts=()):
     return Finding('NOMISSION', f'{what} {subject}', facts, f'NOMISSION {what} {subject}')
 
 
+def ports():
+    """What `own_sessions` needs of the modules this one already imports."""
+    from . import own_sessions
+    return own_sessions.Ports(census, lock_mod, projects, closing, human_turns)
+
+
 def _sessions(key, owner, project, records, bad, asleep, now):
     locks = [one for one in lock_mod.all_lock_files() if lock_mod.base_key_of(one) == key]
     helpers = {one.get(field) for one in locks for field in ('mailbox', 'closer', 'reports')}
     mine = (helpers | {owner.get('session_id')}) - {None}
     replaced, out, seen = mission_cmd._replaced(locks), [], set()
     from . import own_sessions
-    for row in own_sessions.with_children(project, census.collect_sessions(project, False, {}, all_scopes=True)):
+    for row in own_sessions.with_children(ports(), project, census.collect_sessions(project, False, {}, all_scopes=True)):
         ids = [one for one in dict.fromkeys((row.get('id'), row.get('cli'))) if one]
         seen.update(ids)
         if set(ids) & mine or closing.is_helper_row(row, owner) or _is_asleep(asleep, row.get('subproject'), ids):
@@ -478,7 +484,9 @@ def _sessions(key, owner, project, records, bad, asleep, now):
         except missions.MissionError:
             continue            # the record that cannot be read is a finding of its own
         if not covered:
-            out.append(own_sessions.own_line(_nomission('session', row['id']), key, row, now))
+            out.append(own_sessions.own_line(
+                _nomission('session', row['id']), key, row, now, ports(), project['checkout'],
+                lambda row=row: mission_cmd._proposal(project, row, [row['id']], None)))
     for one in locks:
         scope = one.get('subproject')
         if not scope or one.get('session_id') in seen or _is_asleep(asleep, scope, [one.get('session_id')]):
