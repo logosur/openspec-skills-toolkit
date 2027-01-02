@@ -21,11 +21,13 @@ handoff, evidence, mission_watch = (importlib.import_module(f'{library().__name_
 
 # Every call site, by file. A new one fails here until it is asked below or its reason is written.
 CALLERS = {
-    'hooks/cross-project-message-gate': 1,      # the send: the wrapper `stopped()`
+    'hooks/cross-project-message-gate': 2,      # the send: the wrapper `stopped()`; asleep by order: folder, ids and flag
     'scripts/resume-approval': 1,               # reads only the folder
     'scripts/lib/resume_batch.py': 2,
     'scripts/lib/resume_cost.py': 1,
     'scripts/lib/resume_ledger.py': 3,
+    'scripts/lib/standing_orders.py': 1,        # does his no still stand: `last_turn` of the reader, a stop is no turn
+    'scripts/lib/supervisor/revival.py': 1,     # is a resume still owed: `stopped`, `busy`, `last_turn`, no cost
     'scripts/lib/supervisor/stopped.py': 1,     # the wrapper itself
     'scripts/lib/supervisor/evidence.py': 1,
     'scripts/lib/supervisor/handoff.py': 2,

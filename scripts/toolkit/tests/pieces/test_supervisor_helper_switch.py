@@ -31,6 +31,7 @@ def policy(config=None):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     mod.load_checked = lambda piece, defaults: dict(defaults, **(config or {}))
+    mod.standing_orders = None   # the orders of this machine are not what is asked here (test_standing_orders.py)
     return mod
 
 
