@@ -9,7 +9,7 @@ import time
 import traceback
 
 from . import (
-    accounting, actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
+    accounting, actions, askdue, backlog, census, closable, cloud, event_delivery, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, order_rows, questions_wake,
     rc, recycle, reports, resume_admit, revival, root_effects, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
@@ -920,6 +920,9 @@ def wait_events(args):
             return None   # woken REVIVE_MAX_ATTEMPTS times without progress: the watchdog tells the developer
         return f'APIERR self {cut[1]} {int(now - cut[0])}s'
 
+    delivery = event_delivery.spool(util.home(), project['key'], args.owner)
+    if event_delivery.retry(delivery, emit, sys.stdout.flush, util.hook_log):
+        return 0
     ready = os.environ.get('SUPERVISOR_WAIT_READY')
     if ready:  # tests: the first snapshot is taken, so a change made from now on is an event
         open(ready, 'w').close()
@@ -1034,9 +1037,7 @@ def wait_events(args):
         if guard:
             events = [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS]
         if events:
-            for event in events:
-                emit(event)
-            sys.stdout.flush()        # a broken output fails here, before anything counts as told
+            event_delivery.deliver(delivery, events, emit, sys.stdout.flush, util.hook_log)
         cloud.end_round()
         if events:
             if fresh:

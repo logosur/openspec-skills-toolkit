@@ -98,8 +98,8 @@ Tras tomarlo, y cada vez que recargues la skill: `$L beat --session <id> --skill
 
 ## Después de compactar, de un cambio de cuenta o de una recarga
 
-- **Tras compactar, no vuelvas a invocar la skill.** Lee tu resumen operativo (`$L brief` si eres la raíz;
-  `$L mission show <id>` si llevas un cometido), rearma lo que esperabas y sigue.
+- **Tras compactar, no vuelvas a invocar la skill.** Reutiliza el resumen recibido. Si falta, consulta `$L brief` como raíz o
+  `$L mission show <id>` si llevas un cometido. Rearma lo que esperabas y sigue.
 - **Tras un «[cambio de cuenta]»** tu proceso es nuevo: murió lo que tenías en segundo plano. Comprueba `heavy-job jobs`,
   `cloud-tests status` y tus subagentes; relanza lo que falte y no rehagas lo terminado.
 - **Con `SKILL_CHANGED`** sí se invoca otra vez: aplicas lo nuevo de `reference/cambios.md` y marcas `--skill-seen`.

@@ -14,7 +14,7 @@ from datetime import datetime
 from . import answered, census, deny, human_turns, interruptions, meanwhile, providers, session_roles, settings, transcripts, util
 
 
-ASK_TOOL = 'AskUserQuestion'
+from .question_scan import ASK_TOOL, ASK_GATE_BUDGET_S, ASK_GATE_MAX_BYTES
 WRAP_UP_TOOL = 'mcp__ccd_turn__wrap_up'
 PLAN_TOOL = 'ExitPlanMode'
 OFFER_TOOL = 'mcp__ccd_session__start_session'
@@ -90,8 +90,6 @@ def chose_plan_mode(payload):
 ASK_GATE_PRESENCE_MIN = settings.PRESENCE_MIN  # minutes of genuine input that count as "present" (env ASK_GATE_PRESENCE_MIN)
 ASK_GATE_FRESH_MIN = settings.FRESH_MIN  # the last message must be this recent for presence alone to allow a question (env ASK_GATE_FRESH_MIN)
 ASK_GATE_DIALOG_MIN = 10         # minutes a cross-project `deny-dialog` entry lets the session ask once
-ASK_GATE_BUDGET_S = 1.2          # time budget of the transcript scan; past it nobody knows that he is here, and that is «away»
-ASK_GATE_MAX_BYTES = 96 << 20
 
 
 def ask_gate_dir():

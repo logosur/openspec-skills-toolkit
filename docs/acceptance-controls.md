@@ -26,6 +26,8 @@ from usage-watch for that run alone. Do not use machine-wide totals. Include dis
 and explicit `complete` and `passed` booleans. Include the work of preparing the summary and all helpers.
 To register a reduction, add `savings` alongside `source` on the behaviour. Its `before` and `after` mappings use
 this same format with anonymised values only. The gates reject missing evidence, incomparable pairs and non-reductions.
+The gates also reject a drop in total volume that masks an increase in input, writes and output combined.
+The CLI still reports this as lower volume with a positive `excluding_cache_reads` delta.
 They cannot inspect informal claims in chat or verify the origin of supplied figures.
 The output shows after minus before. Exit 0 means fewer total tokens in the supplied pair, 1 means no reduction
 and 2 means unverified. Report timing and separate cache categories alongside it. Counts do not establish pricing,

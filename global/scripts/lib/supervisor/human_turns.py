@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from . import ask_gate, settings, transcripts, util
+from . import question_scan, settings, transcripts, util
 
 
 _HUMAN_SEEN = {}
@@ -255,12 +255,12 @@ def last_human_input(path, cutoff, with_text=False, counts=human_input):
     minutes of it. An AskUserQuestion that the developer answered counts too: its non-error tool_result is the proof.
     Raises TimeoutError past the budget.
     """
-    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    deadline = time.monotonic() + question_scan.ASK_GATE_BUDGET_S
     seen, answered = 0, {}
     horizon = Horizon(cutoff - 300)
     for line in iter_lines_reverse(path):
         seen += len(line)
-        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+        if time.monotonic() > deadline or seen > question_scan.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
@@ -280,7 +280,7 @@ def last_human_input(path, cutoff, with_text=False, counts=human_input):
             except ValueError:
                 continue
             for item in transcripts.content_items(rec):
-                if item.get('type') == 'tool_use' and item.get('name') == ask_gate.ASK_TOOL and item.get('id') in answered \
+                if item.get('type') == 'tool_use' and item.get('name') == question_scan.ASK_TOOL and item.get('id') in answered \
                         and answered[item['id']] >= cutoff:
                     return (answered[item['id']], '') if with_text else answered[item['id']]
             continue
@@ -312,11 +312,11 @@ def typed_records(path, cutoff):
     """(time, record) of what the developer typed in a transcript at or after `cutoff`, newest first: only what the app marks as
     typed, because it is taken as his words. The answers to dialogs are not among it. Reads backwards under the budget of
     `last_human_input` (TimeoutError past it)."""
-    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    deadline = time.monotonic() + question_scan.ASK_GATE_BUDGET_S
     seen, horizon = 0, Horizon(cutoff - 300)
     for line in iter_lines_reverse(path):
         seen += len(line)
-        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+        if time.monotonic() > deadline or seen > question_scan.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
@@ -342,12 +342,12 @@ def last_dialog_answer(path, cutoff):
     result. Reads backwards under the same budget (TimeoutError past it) and, because the dialog may have been open for
     a while before its answer, goes a quarter of an hour past the cutoff to find the matching tool_use.
     """
-    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    deadline = time.monotonic() + question_scan.ASK_GATE_BUDGET_S
     seen, answered = 0, {}
     horizon = Horizon(cutoff - 900)
     for line in iter_lines_reverse(path):
         seen += len(line)
-        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+        if time.monotonic() > deadline or seen > question_scan.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
@@ -367,7 +367,7 @@ def last_dialog_answer(path, cutoff):
             except ValueError:
                 continue
             found = [answered[item['id']] for item in transcripts.content_items(rec)
-                     if item.get('type') == 'tool_use' and item.get('name') == ask_gate.ASK_TOOL
+                     if item.get('type') == 'tool_use' and item.get('name') == question_scan.ASK_TOOL
                      and item.get('id') in answered]
             if found:
                 return max(found)

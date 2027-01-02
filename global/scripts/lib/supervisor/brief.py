@@ -7,12 +7,11 @@ import stat
 import tempfile
 from pathlib import Path
 
-from . import lock, projects, settings, util
+from . import lock, note_identity, projects, settings, summary_fields, summary_missions, util
 
-VERSION = 2
+VERSION = 4
 LIMIT = 1200
-SECTION = '## Resumen operativo'
-FIELDS = ('Objetivo', 'Responsable', 'Resultado', 'Evidencia', 'Pendiente', 'Siguiente')
+FIELDS = summary_fields.FIELDS
 
 
 def _source(path):
@@ -34,30 +33,7 @@ def _prefix(path, limit):
 
 def _summary(path):
     """Only explicit fields in the current record. Never excerpt an arbitrary log or a past objective."""
-    fields = {}
-    active = False
-    lines = _prefix(path, 16384)
-    for line in lines:
-        if line.startswith('## '):
-            if active:
-                break
-            active = line.strip() == SECTION
-        elif active:
-            name, _, value = line.removeprefix('- ').partition(':')
-            if name in FIELDS and value.strip():
-                fields[name] = ' '.join(value.split())[:130]
-    if fields:
-        return [f'{name}: {fields[name]}' for name in FIELDS if name in fields]
-    # Pre-summary records: label the original goal as historical. Never guess a next action from a log.
-    result = []
-    for n, line in enumerate(lines, 1):
-        if line.startswith('## Log de rondas') or len(result) >= 3:
-            break
-        if line == '## Meta (F0b)' and n < len(lines) and not lines[n].startswith('#'):
-            result.append('Meta inicial: ' + ' '.join(lines[n].split())[:130])
-        if line in ('## Trabajo en vuelo (§W)', '## Cola de decisiones'):
-            result.append(f'{line[3:]} · línea {n}')
-    return ['Registro anterior. Verifica el estado actual.', *result] if result else []
+    return summary_fields.summary(_prefix(path, 16384))
 
 
 def _registry(project, owner):
@@ -84,20 +60,16 @@ def _notes(project, explicit):
     root = settings.CONFIG.get('brief_notes_root')
     if not root:
         return None, None
-    base = Path(root).expanduser()
-    if not base.is_absolute():
-        return None, None
-    directory = base / Path(project['checkout']).name
-    if directory.is_symlink():
+    directory = note_identity.directory(root, project['checkout'], settings.CONFIG.get('brief_notes_aliases'))
+    if directory is None:
         return None, None
     return directory / 'Estado.md', directory / 'README.md'
 
 
 def _matches(readme, checkout):
-    lines = _prefix(readme, 4096)
-    if not lines or lines[0] != '---' or '---' not in lines[1:]:
-        return False
-    return f'repositorio: {checkout}' in lines[1:lines.index('---', 1)]
+    pins = settings.CONFIG.get('brief_notes_repositories')
+    pin = pins.get(str(checkout)) if isinstance(pins, dict) else None
+    return note_identity.matches(_prefix(readme, 4096), checkout, pin)
 
 
 def _digest(value):
@@ -115,20 +87,26 @@ def _store(cache, token, text):
             Path(stream.name).unlink(missing_ok=True)
 
 
+def _delta(text, since):
+    if since and text.startswith(since + ' · '):
+        return f'{since} sin cambios en el resumen'
+    return text
+
+
 def render(project, owner, notes=None, since=None):
     """Return a versioned summary. No vault discovery, transcript reads or calls to an agent."""
     registry = _registry(project, owner)
     status, readme = _notes(project, notes)
     state = [owner.get(k) for k in ('session_id', 'phase', 'round', 'state')]
-    files = [_source(registry), _source(status), _source(readme)]
-    scope = _digest([project['key'], str(status), str(readme)])
+    recent = summary_missions.recent(util.home(), project, owner)
+    files = [_source(path) for path in (registry, status, readme, *recent)]
+    scope = _digest([project['key'], str(project['checkout']), str(status), str(readme),
+                     settings.CONFIG.get('brief_notes_repositories')])
     token = _digest([VERSION, scope, state, files])
-    if since == token:
-        return f'{token} sin cambios en el resumen'
     cache = Path(util.home()) / 'brief' / (scope + '.json')
     saved = util.read_json(cache)
     if isinstance(saved, dict) and saved.get('token') == token and isinstance(saved.get('text'), str):
-        return saved['text'][:LIMIT]
+        return _delta(saved['text'][:LIMIT], since)
 
     lines = [f'{token} · {project["key"]} · {owner.get("phase") or "-"} / {owner.get("round") or 0}',
              'Contexto orientativo. Verifica cambios y permisos en origen.']
@@ -138,6 +116,10 @@ def render(project, owner, notes=None, since=None):
             fields = _summary(registry)
         except OSError:
             return 'Registro no disponible. Comprueba el estado antes de continuar.'
+        missing = [name for name in FIELDS if not any(row.startswith(name + ':') for row in fields)]
+        if missing and recent:
+            details = summary_missions.fields(recent, project['key'])
+            fields.extend(f'{name}: {details[name][:98]}' for name in missing if name in details)
         lines.extend(fields or ['Sin resumen operativo. Consulta solo la sección activa.'])
     else:
         lines.append('Sin registro vigente.')
@@ -151,14 +133,17 @@ def render(project, owner, notes=None, since=None):
         title = next((line[3:] for line in headings if re.match(r'^## \d{4}-\d\d-\d\d\b', line)), '')
         if title:
             lines.append('Estado.md del proyecto · ' + title[:120])
-    result = '\n'.join(lines)[:LIMIT]
-    if files != [_source(registry), _source(status), _source(readme)]:
+    # Fingerprint what the recipient sees. Appending history invalidates disk reads,
+    # but only a semantic change should make the model ingest the packet again.
+    version = _digest([VERSION, scope, state, lines[1:]])
+    result = (version + '\n'.join(lines)[len(token):])[:LIMIT]
+    if files != [_source(path) for path in (registry, status, readme, *recent)]:
         return 'Registro o nota en edición. Vuelve a comprobar el resumen.'
     try:
         _store(cache, token, result)
     except OSError:
         pass  # a read-only cache must not lose the summary
-    return result
+    return _delta(result, since)
 
 
 def cmd_brief(args):

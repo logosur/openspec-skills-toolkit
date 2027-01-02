@@ -1,0 +1,71 @@
+contract: supervision-efficiency
+summary: Supervision should wake only for work and preserve all actionable events.
+paths:
+- scripts/toolkit/efficiency.py
+- scripts/toolkit/import_cycles.py
+- scripts/toolkit/behavior_check.py
+- global/scripts/lib/supervisor/mission_watch.py
+- global/scripts/lib/supervisor/wake_policy.py
+- global/scripts/lib/supervisor/effort.py
+- global/scripts/lib/supervisor/effort_window.py
+- global/scripts/lib/supervisor/resource_owner.py
+- global/scripts/lib/supervisor/event_delivery.py
+- global/scripts/lib/supervisor/watch.py
+- global/scripts/lib/supervisor/cloud.py
+- global/scripts/lib/supervisor/recovery/run.py
+- global/scripts/lib/supervisor/brief.py
+- global/scripts/lib/supervisor/note_identity.py
+- global/scripts/lib/supervisor/summary_fields.py
+- global/scripts/lib/supervisor/summary_missions.py
+- global/scripts/lib/supervisor/archive_evidence.py
+- global/scripts/lib/supervisor/mission_progress.py
+behaviors:
+- id: SE-QUIET
+  statement: Defer valid pauses without hiding expired deadlines or unreadable ledgers.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-QUIET
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::WakeTest::test_valid_pause_visible_in_audit_but_quiet_until_its_deadline
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::InformationalTest::test_diagnostic_never_holds_work_and_unreadable_is_reported_once
+- id: SE-TRANSFER
+  statement: Match the exact checkout and send a delta for unchanged operational content.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-TRANSFER
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::SummaryTest::test_history_only_does_not_send_the_packet_again
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::SummaryTest::test_alias_and_rich_labels_do_not_leak_the_history
+- id: SE-BUDGET
+  statement: Elect one live root and account for shared work without duplicate paths.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-BUDGET
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_one_live_owner_or_deterministic_successor
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_budget_includes_delegation_once_and_one_action_is_not_an_exemption
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_broken_worker_cannot_hide_the_root_or_recount_its_transcript
+- id: SE-DELIVERY
+  statement: Retain undelivered edges for the same owner and isolate failed recovery attempts.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-DELIVERY
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_replay_only_undelivered_edges_to_the_same_owner
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::RecoveryTest::test_broken_attempt_does_not_hide_another_one
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::RecoveryTest::test_one_unreadable_supervisor_does_not_abort_the_pass
+- id: SE-ARCHIVE
+  statement: Check archived evidence from the integration branch after retiring a worktree.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-ARCHIVE
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ArchivedTest::test_archive_on_main_after_checkout_retired
+- id: SE-IMPORTS
+  statement: Reject new cyclic supervisor imports, including dependencies moved from deferred to module scope.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-IMPORTS
+  tests:
+  - scripts/toolkit/tests/test_import_cycles.py::ImportTests::test_replacing_one_cycle_with_another_fails
+  - scripts/toolkit/tests/test_import_cycles.py::ImportTests::test_moving_existing_cycle_to_module_scope_fails
+- id: SE-MEASURE
+  statement: Reject savings claims when lower cache reads mask growth in combined input, writes and output.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-MEASURE
+  tests:
+  - scripts/toolkit/tests/test_efficiency_evidence.py::EfficiencyTests::test_cache_reads_cannot_mask_growth_in_new_tokens

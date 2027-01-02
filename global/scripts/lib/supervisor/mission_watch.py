@@ -23,12 +23,11 @@ import traceback
 from collections import namedtuple
 
 from . import (backlog, carriers, census, closing, effort, human_turns, mission_clock, mission_cmd, mission_progress, missions,
-               projects, providers, settings, subprojects, util, work_steps, lock as lock_mod)
+               projects, providers, settings, subprojects, util, wake_policy, work_steps, lock as lock_mod)
 
 POLL_S = 60
 KEEP_S = 30 * 86400             # how long what was told about a subject that says nothing any more is remembered
 ROUNDS_BEFORE_NOTICE = 3
-HELD_ONCE = ('callers', 'callers unreadable')     # nothing closes them: they are held once and settled
 UNDONE = {'due:order': 'no ordenó avanzar en', 'due:replace': 'no cambió a quien lleva', 'done': 'no cerró',
           'rest': 'no atendió lo que quedó de', 'stalled': 'no movió', 'waiting': 'no quitó la espera de',
           'approval': 'no te preguntó lo que frena', 'queue': 'no despejó la cola de trabajos',
@@ -384,7 +383,7 @@ def _of_order(rec, checkout, now, said):
         return out              # it is due to be closed
     moved, commit = _last_move(rec, checkout)
     if not moved:
-        return [*out, Finding('ORDER', f'{mission_id} idle', ('no date',),
+        return [*out, Finding('ORDER', f'{mission_id} idle', ('no date', 'deferred') if rec['state'] == missions.PARKED else ('no date',),
                               f'ORDER {mission_id} idle unknown since when: nada suyo en disco tiene fecha; mira qué hay hecho '
                               'y déjalo escrito en su misión')]
     if now - moved >= settings.order_idle_min(checkout) * 60:
@@ -392,6 +391,8 @@ def _of_order(rec, checkout, now, said):
             f'sin avance en disco desde las {_hour(moved)}'
         out.append(Finding('ORDER', f'{mission_id} idle', (commit[0] if commit else None,),
                            f'ORDER {mission_id} idle {mission_clock._span(now - moved)}: {what}'))
+    if rec['state'] == missions.PARKED:
+        return [item._replace(facts=(*item.facts, 'deferred')) for item in out]
     return out
 
 
@@ -576,7 +577,7 @@ def news(key, now=None):
     """The findings to print now. None when what is printed could not be recorded: the same lines would come in a loop."""
     found = findings(key, now)
     printed = told(key, found)
-    fresh = [one for one in found if one not in printed]
+    fresh = [one for one in found if one not in printed and wake_policy.actionable(one)]
     if not fresh:
         return []
     try:
@@ -649,10 +650,8 @@ def stop_block(owner, local, now=None):
     # the clocks cost a read of every transcript and of the queue: only when one of their lines was printed
     clocks = any(name.startswith('CLOCK ') for name in (_load(key).get('told') or {}))
     # a reading of the usage window that nobody here can take holds no turn
-    pending = [one for one in told(key, findings(key, now, clocks, look=False)) if one.subject != 'pace unknown'
-               and (one.kind != 'BUDGET' or effort.HOLDS in one.facts)]     # a budget line with product holds nothing
-    once = [one for one in pending if one.subject in HELD_ONCE]
-    lasting = [one for one in pending if one.subject not in HELD_ONCE]
+    lasting = [one for one in told(key, findings(key, now, clocks, look=False))
+               if wake_policy.holds(one, effort.HOLDS)]
     rounds, notice = 0, False
     try:
         with lock_mod.Store():
@@ -671,18 +670,17 @@ def stop_block(owner, local, now=None):
     except OSError:
         _log('what was held cannot be written: the turn ends')
         return ''
-    if not once and not again:
+    if not again:
         return ''
     if notice:
         providers.notify(f'Supervisión sin atender: {owner.get("project")}',
                          f'La sesión raíz lleva tres rondas sin hacer lo que le toca: '
                          f'{"; ".join(_undone(key, one) for one in lasting)}.', f'supervision:unattended:{key}')
     lines = []
-    for one in pending:
+    for one in lasting:
         goal = f' «{_of_mission_text(key, one)[1]}»' if one.kind in ('MISSION', 'ORDER') else ''
         lines.append(f'- {one.text}{goal}')
     lines += filter(None, [left_out(key)])
-    settle(key, once, now)
     listed = '\n'.join(lines)
     return (f'Antes de terminar el turno: esto te toca como sesión raíz y sigue sin hacer.\n{listed}\n'
             f'Da el paso de cada línea (`supervisor-lock mission show <id>` da el detalle; `mission step <id> order` o '

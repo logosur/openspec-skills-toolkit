@@ -327,8 +327,14 @@ def _owed(machine):
     """The messages owed, each with its text; they go whatever the switch says."""
     found = []
     for attempt in list((record.load() or {}).get('attempts', {}).values()):
-        if attempt['step'] in ('stopping', 'stopped', 'sent'):
-            done = advance(machine, attempt['id'])
+        if attempt['step'] in ('planned', 'saved', 'stopping', 'stopped', 'sent'):
+            try:
+                if attempt['step'] in ('planned', 'saved') and machine.now() - attempt['at'] <= _limits()['step_max_min'] * 60:
+                    continue
+                done = advance(machine, attempt['id'])
+            except Exception as exc:
+                _wrote(f'recovery {attempt.get("id")}: {type(exc).__name__}')
+                continue
             if done['do'] == 'send':
                 found.append(dict(done, id=attempt['id']))
     return found
@@ -360,7 +366,12 @@ def for_task(machine):
                 open_one = record.open_of(data, session)
                 if open_one and open_one['step'] != 'planned':
                     continue
-                verdict, seen = _examine(machine, data, row, lim)
+                try:
+                    verdict, seen = _examine(machine, data, row, lim)
+                except OSError as exc:
+                    # A missing transcript belongs to this row, not the shared attempts file.
+                    data['last'] = {'why': f'recovery examination: {type(exc).__name__}'}
+                    continue
                 if verdict in rules.TOLD:
                     command = next((act['command'] for act in seen.get('acts') or ()), None)
                     _tell(machine, data, project, verdict, {'command': command})
@@ -374,9 +385,12 @@ def for_task(machine):
                     nth = seen['budget']['nth']
                     if nth > 1:
                         _tell(machine, data, project, 'second' if nth == 2 else 'third')
+            rid = plan(machine, session, project, row)
         except record.Unwritable:
             break
-        rid = plan(machine, session, project, row)
+        except Exception as exc:
+            _wrote(f'recovery examination: {type(exc).__name__}')
+            continue
         if rid:
             planned = True
             found.append({'id': rid, 'session': session, 'do': 'begin', 'command': _command(rid)})
@@ -409,10 +423,13 @@ def for_timer(machine):
     """The judge outside the application: results of what was sent, the clock of the owner and the notices again."""
     lim, now = _limits(), machine.now()
     for attempt in list((record.load() or {}).get('attempts', {}).values()):
-        if attempt['step'] == 'sent' and attempt.get('arrived_at') or attempt.get('outcome') in ('still', 'no-result') \
-                or attempt['step'] == 'sent' and machine.arrived(attempt['session'], attempt['digest'],
-                                                                 attempt['stopped_at']):
-            advance(machine, attempt['id'])
+        try:
+            if attempt['step'] == 'sent' and attempt.get('arrived_at') or attempt.get('outcome') in ('still', 'no-result') \
+                    or attempt['step'] == 'sent' and machine.arrived(attempt['session'], attempt['digest'],
+                                                                     attempt['stopped_at']):
+                advance(machine, attempt['id'])
+        except Exception as exc:
+            _wrote(f'recovery result {attempt.get("id")}: {type(exc).__name__}')
     for step in (lambda: records.sweep(machine), records.daily):
         try:
             step()
@@ -440,7 +457,7 @@ def busy():
     stops counting when it lapses."""
     lim, now = _limits(), time.time()
     return {one['session'] for one in (record.load() or {}).get('attempts', {}).values()
-            if one['step'] != 'ended' and (one['step'] != 'planned' or now - one['at'] < lim['step_max_min'] * 60)}
+            if one['step'] != 'ended' and (one['step'] not in ('planned', 'saved') or now - one['at'] <= lim['step_max_min'] * 60)}
 
 
 def task_field(lines):

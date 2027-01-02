@@ -360,10 +360,23 @@ def drop_round():
     _ROUND[0] = None
 
 
-def _record(path, fresh):
+def _merge_receipt(path, fresh):
     with lock_mod.Store():
         data = util.read_json(path, {})
         util.write_json_atomic(path, {**(data if isinstance(data, dict) else {}), **fresh})
+
+
+def _record(path, fresh):
+    """A failure here means no durable acknowledgement, even in the backup file."""
+    try:
+        _merge_receipt(path, fresh)
+    except OSError:
+        # The output is already visible. Retry a transient lock failure once,
+        # then retain an independent receipt if the main file cannot be replaced.
+        try:
+            _merge_receipt(path, fresh)
+        except OSError:
+            _merge_receipt(path + '.receipt', fresh)
 
 
 def announce_once(key, name, items, reannounce_s, now=None):
@@ -378,6 +391,15 @@ def announce_once(key, name, items, reannounce_s, now=None):
         data = util.read_json(path, {})
         data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
                 if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
+        receipt = path + '.receipt'
+        if os.path.exists(receipt):
+            saved = util.read_json(receipt, {})
+            if isinstance(saved, dict):
+                for pair, stamp in saved.items():
+                    if util.num(stamp) is not None and now - stamp < closable.HOLD_HISTORY_S:
+                        data[pair] = max(data.get(pair, 0), stamp)
+                util.write_json_atomic(path, data)
+                os.unlink(receipt)
         for pair, line in items:
             if pair not in fresh and (pair not in data or now - data[pair] >= reannounce_s):
                 fresh[pair] = now

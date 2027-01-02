@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime
 
-from . import ask_gate, human_turns, question_text, transcripts, util
+from . import question_scan, human_turns, question_text, transcripts, util
 
 
 # Backstop against asking twice. The queue ids a dialog carries in `metadata.source` ("ask-queue:<id>,<id>") say which
@@ -108,12 +108,12 @@ def answered_questions(path, cutoff):
     non-error user record whose `toolUseResult` has `questions` and `answers`; when a record lacks that, the question
     comes from the matching AskUserQuestion tool_use and the answer is unknown (empty).
     """
-    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    deadline = time.monotonic() + question_scan.ASK_GATE_BUDGET_S
     seen, found, answered = 0, [], {}
     horizon = human_turns.Horizon(cutoff - 300)
     for line in human_turns.iter_lines_reverse(path):
         seen += len(line)
-        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+        if time.monotonic() > deadline or seen > question_scan.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         stamp = human_turns._RE_TS.findall(line[-2048:]) or human_turns._RE_TS.findall(line)
         ts = util.parse_ts(stamp[-1].decode()) if stamp else None
@@ -145,7 +145,7 @@ def answered_questions(path, cutoff):
             except ValueError:
                 continue
             for item in transcripts.content_items(rec):
-                if item.get('type') == 'tool_use' and item.get('name') == ask_gate.ASK_TOOL and item.get('id') in answered:
+                if item.get('type') == 'tool_use' and item.get('name') == question_scan.ASK_TOOL and item.get('id') in answered:
                     found += [(answered[item['id']], q, '') for q in ask_questions(item.get('input'))
                               if not any(f[1] == q and f[0] == answered[item['id']] for f in found)]
     return sorted(found, key=lambda f: -f[0])
