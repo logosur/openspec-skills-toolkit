@@ -1449,8 +1449,11 @@ def deny_old_thread(sid, to, label, notice=False):
     log(sid, "deny-old-thread", to, label)
     json.dump({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": "Hilo largo o ya relevado. No reintentes ni despiertes el original. "
-                                    "Comprueba la nueva sesión o deja el relevo pendiente para el turno del usuario."
+        "permissionDecisionReason": f"Hilo largo o ya relevado: el de la destinataria «{label[:80]}». Se niega solo este "
+                                    "envío a esa sesión: tus mensajes a las demás siguen saliendo. No reintentes ni "
+                                    "despiertes el original. Si está viva y tiene un cometido abierto, lo recibe al acabar "
+                                    "su turno. Comprueba la nueva sesión o deja el relevo pendiente para el turno del "
+                                    "usuario."
                                     + (" La pregunta no se pierde: la hace una sesión de preguntas nueva, que abre la supervisora "
                                        "de ese proyecto con `supervisor-lock handoff --questions`, o la primera sesión de ese "
                                        "proyecto en la que "

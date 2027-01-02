@@ -337,8 +337,12 @@ def _noted_progress(key, rec):
 
 def _sent(rec, fragment, since):
     """Whether a message with these words, or of this id, reached the transcript of the carrier after `since`."""
+    return _reached(carriers.state(rec).transcript, fragment, since)
+
+
+def _reached(path, fragment, since):
+    """`_sent` over that transcript."""
     words = ' '.join(fragment.split())
-    path = carriers.state(rec).transcript
     if not path or len(words) < MIN_MESSAGE:
         return False
     try:
@@ -420,11 +424,20 @@ def _dear(rec):
     return one.get('kind') == 'session' and mission_watch.costly(one['id'], time.time())
 
 
+def _relayed(rec):
+    """True when another session took over from its carrier: that one is not at work any more."""
+    one = missions.carrier_of(rec) or {}
+    if one.get('kind') != 'session':
+        return False
+    from . import handed     # lazily: only this asks it
+    return handed.redirected(handed.read(), census.session_aliases(one['id']))
+
+
 def _step_replace(key, rec):
     rec = carriers.promote(key, _noted_progress(key, rec)[0])
     if missions.carrier_of(rec) or missions.pending_of(rec):
         until = util.parse_ts(rec['order'].get('until'))
-        if not (until and until <= time.time()) and not carriers.gone(rec) and not _dear(rec):
+        if not (until and until <= time.time()) and not carriers.gone(rec) and not _dear(rec) and not _relayed(rec):
             _fail(missions.EXIT_REFUSED, f'its carrier is at work and the hour of its order is not over (until '
                                          f'{rec["order"]["until"]})' if until else
                   'its carrier is at work and has had no order: `mission step <id> order` comes first')

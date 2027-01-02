@@ -12,6 +12,7 @@ import safe_state
 
 from . import (census, ctxread, handoff_context, lock, projects, recycle, stopped,
                subprojects, titles, transcripts, util)
+from .handed import read, redirected, state, valid  # noqa: F401  (part of this module's surface)
 
 TTL = 600
 TOLD_FOR = 86400   # how long a refusal waits for the original's next turn
@@ -30,32 +31,12 @@ def require(ok, reason):
         raise Refused(reason)
 
 
-def state():
-    import resume_cost as cost
-    return Path(cost.state_dir()) / 'handoffs.json'
-
-
-def valid(items):
-    return isinstance(items, dict) and all(
-        isinstance(t, dict) and isinstance(t.get('old'), str) and isinstance(t.get('cli'), str) for t in items.values())
-
-
-def read():
-    import resume_ledger as ledger
-    return safe_state.read(str(state()), {}, kind=valid, on_damage=lambda kept: ledger._say_damaged(
-        'handoffs.json', kept, 'un relevo en curso hay que pedirlo otra vez, y una sesión ya relevada puede recibir un aviso.'))
-
-
 def save(items):
     path = state()
     with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as stream:
         json.dump(items, stream)
     safe_state.copy(str(path), items)
     os.replace(stream.name, path)
-
-
-def redirected(items, ids):
-    return any(t.get('to') and (t['old'] in ids or t['cli'] in ids) for t in items.values())
 
 
 def protected(ids):
