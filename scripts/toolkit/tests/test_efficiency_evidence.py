@@ -28,6 +28,17 @@ class EfficiencyTests(unittest.TestCase):
         self.assertEqual(5, delta['elapsed_ms'])
         self.assertEqual(10, delta['tokens']['cr'])
 
+    def test_cache_reads_cannot_mask_growth_in_new_tokens(self):
+        after = dict(sample(), run='after')
+        after['tokens'].update(cr=20, cw1h=10)
+        delta = efficiency.compare(sample(), after)
+        self.assertEqual(-37, delta['total_tokens'])
+        self.assertEqual(3, delta['excluding_cache_reads'])
+        with self.assertRaisesRegex(ValueError, 'mixed result'):
+            efficiency.evidence(dict(before=sample(), after=after))
+        after['tokens'].update(cw1h=7)
+        self.assertEqual(0, efficiency.evidence(dict(before=sample(), after=after))['delta']['excluding_cache_reads'])
+
     def test_missing_or_unrelated_data_never_proves_savings(self):
         for changes in (dict(case='other'), dict(run='before'), dict(result='wrong'), dict(environment='different'),
                         dict(complete=False), dict(passed=False), dict(tree=''), dict(elapsed_ms=0),

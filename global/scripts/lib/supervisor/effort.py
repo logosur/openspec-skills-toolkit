@@ -195,11 +195,10 @@ def tokens_since(seen, since):
     return sum(count for minute, count in seen.get('minutes') or () if minute + 60 > since)
 
 
-def session_paths(local):
-    """The own transcript of a session of the app."""
+def _root_files(local):
+    """Resolve the root and its helpers from a single session snapshot."""
     record = carriers._app_record(local) or {}
-    main, _subagents = transcripts.session_files(record.get('cliSessionId') or local, record.get('cwd') or '')
-    return [main] if main else []
+    return transcripts.session_files(record.get('cliSessionId') or local, record.get('cwd') or '')
 
 
 def budget_now(key, rec, state, now):
@@ -233,12 +232,27 @@ def spent(key, rec, state, now):
 
 def root_spent(local, state, now):
     """The tokens of the root's own thread in the last hour."""
-    tokens, paths = 0, state.setdefault('paths', {})
-    for path in session_paths(local):
-        seen = paths.setdefault(path, {})
-        read(path, seen)
-        tokens += tokens_since(seen, now - 3600)
-    return tokens
+    main, _ = _root_files(local)
+    return _root_window(main, state, now)
+
+
+def _root_window(main, state, now):
+    paths = state.setdefault('paths', {})
+    if not main:
+        return 0
+    cursor = paths.setdefault(main, {})
+    read(main, cursor)
+    return tokens_since(cursor, now - 3600)
+
+
+def _worker_paths(records):
+    for rec in records:
+        if rec.get('state') != missions.OPEN:
+            continue
+        try:
+            yield from mission_clock._paths(rec)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            _log(rec.get('id'))  # an unreadable worker must not silence the root budget
 
 
 # ------------------------------------------------------------------------------------------------------------- findings
@@ -355,15 +369,14 @@ def _acted(records, since):
 
 def _of_root(owner, records, state, now):
     local = owner.get('session_id')
-    tokens, limit = root_spent(local, state, now), int(settings.effort('root_hour_mtok') * MTOK)
-    out = _asked('root', [state['paths'][path] for path in session_paths(local) if path in state['paths']])
+    main, helpers = _root_files(local)
+    tokens = _root_window(main, state, now)
+    limit = int(settings.effort('root_hour_mtok') * MTOK)
+    out = _asked('root', [state['paths'][main]] if main else [])
     if now < (state.get('root_until') or 0):
         return out                              # another agent justified this hour
-    record = carriers._app_record(local) or {}
-    main, helpers = transcripts.session_files(record.get('cliSessionId') or local, record.get('cwd') or '')
-    active = [rec for rec in records if rec.get('state') == missions.OPEN]
-    groups = ([main], helpers, (path for rec in active for path in mission_clock._paths(rec)))
-    _, direct, workers = effort_window.usage(groups, now - 3600, state['paths'], read, tokens_since)
+    direct, workers = effort_window.usage((helpers, _worker_paths(records)), now - 3600, state['paths'],
+                                          read, tokens_since, exclude=(main,))
     delegated = direct + workers
     reason = effort_window.reason(tokens, delegated, limit, _acted(records, now - 3600))
     if not reason:

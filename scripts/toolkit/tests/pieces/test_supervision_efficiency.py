@@ -109,6 +109,22 @@ class ResourceTest(unittest.TestCase):
         self.assertTrue(w.reason(90, 0, 20, True))
         self.assertFalse(w.reason(10, 9, 20, True))
 
+    def test_broken_worker_cannot_hide_the_root_or_recount_its_transcript(self):
+        effort = module('effort')
+        state = {'paths': {path: {'minutes': [[900, count * 1_000_000]]}
+                           for path, count in [('root', 15), ('helper', 10), ('worker', 16)]}}
+        records = [dict(id=key, state=effort.missions.OPEN) for key in ['broken', 'working']]
+        with patch.object(effort, '_root_files', return_value=('root', ['helper'])) as files, \
+             patch.object(effort.mission_clock, '_paths', side_effect=[OSError(), ['root', 'helper', 'worker']]), \
+             patch.object(effort, 'read') as read, patch.object(effort, '_log') as log, \
+             patch.object(effort, '_acted', return_value=True), patch.object(effort.settings, 'effort', return_value=20):
+            [row] = effort._of_root({'session_id': 'demo'}, records, state, 1000)
+        files.assert_called_once_with('demo')
+        log.assert_called_once_with('broken')
+        self.assertEqual(read.call_count, 3)
+        self.assertIn('26.0 delegated', row[-1])
+        self.assertIn(effort.HOLDS, row[1])
+
     def test_replay_only_undelivered_edges_to_the_same_owner(self):
         d = module('event_delivery')
         import tempfile

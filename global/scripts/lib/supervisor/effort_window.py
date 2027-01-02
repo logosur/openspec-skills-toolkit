@@ -2,8 +2,8 @@
 import os
 
 
-def usage(groups, since, paths, read, count):
-    seen = set()
+def usage(groups, since, paths, read, count, exclude=()):
+    seen = set(exclude)
     totals = []
     for group in groups:
         subtotal = 0

@@ -64,7 +64,7 @@ from pathlib import Path
 
 import yaml
 
-from . import efficiency, proof_controls as proof
+from . import efficiency, import_cycles, proof_controls as proof
 from .paths import REPO_ROOT
 
 REGISTRY_REL = 'scripts/toolkit/behaviors'
@@ -740,6 +740,8 @@ def check(head_tree: Tree, base_tree: Tree | None, strict: bool, stats: dict | N
     legacy = 0
     if base_tree is not None:
         base = load_registry(base_tree)
+        findings.extend(Finding("RED", "supervision-efficiency", "SE-IMPORTS", text)
+                        for text in import_cycles.regressions(base_tree, head_tree))
         base_index = TestIndex(base_tree)
         suite_found, legacy = suite_diff(suite_inventory(base_tree, base_index, roots), head_suite, registered_tests(base))
         findings += apply_waivers(diff_findings(base, head, base_index, head_index) + suite_found, head, base, strict)

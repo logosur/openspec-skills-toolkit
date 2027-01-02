@@ -45,3 +45,11 @@ Retain undelivered edges for the same owner and isolate failed recovery attempts
 ## SE-ARCHIVE
 
 Check archived evidence from the integration branch after retiring a worktree.
+
+## SE-IMPORTS
+
+Reject new cyclic supervisor imports, including dependencies moved from deferred to module scope.
+
+## SE-MEASURE
+
+Reject savings claims when lower cache reads mask growth in combined input, writes and output.

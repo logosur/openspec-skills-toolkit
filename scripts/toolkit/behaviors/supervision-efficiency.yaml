@@ -1,6 +1,9 @@
 contract: supervision-efficiency
 summary: Supervision should wake only for work and preserve all actionable events.
 paths:
+- scripts/toolkit/efficiency.py
+- scripts/toolkit/import_cycles.py
+- scripts/toolkit/behavior_check.py
 - global/scripts/lib/supervisor/mission_watch.py
 - global/scripts/lib/supervisor/wake_policy.py
 - global/scripts/lib/supervisor/effort.py
@@ -38,6 +41,7 @@ behaviors:
   tests:
   - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_one_live_owner_or_deterministic_successor
   - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_budget_includes_delegation_once_and_one_action_is_not_an_exemption
+  - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ResourceTest::test_broken_worker_cannot_hide_the_root_or_recount_its_transcript
 - id: SE-DELIVERY
   statement: Retain undelivered edges for the same owner and isolate failed recovery attempts.
   since: '2027-01-02'
@@ -52,3 +56,16 @@ behaviors:
   source: docs/supervision-efficiency.md#SE-ARCHIVE
   tests:
   - scripts/toolkit/tests/pieces/test_supervision_efficiency.py::ArchivedTest::test_archive_on_main_after_checkout_retired
+- id: SE-IMPORTS
+  statement: Reject new cyclic supervisor imports, including dependencies moved from deferred to module scope.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-IMPORTS
+  tests:
+  - scripts/toolkit/tests/test_import_cycles.py::ImportTests::test_replacing_one_cycle_with_another_fails
+  - scripts/toolkit/tests/test_import_cycles.py::ImportTests::test_moving_existing_cycle_to_module_scope_fails
+- id: SE-MEASURE
+  statement: Reject savings claims when lower cache reads mask growth in combined input, writes and output.
+  since: '2027-01-02'
+  source: docs/supervision-efficiency.md#SE-MEASURE
+  tests:
+  - scripts/toolkit/tests/test_efficiency_evidence.py::EfficiencyTests::test_cache_reads_cannot_mask_growth_in_new_tokens

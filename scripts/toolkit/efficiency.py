@@ -40,6 +40,7 @@ def compare(before, after):
     delta = {group: {k: after[group][k] - n for k, n in before[group].items()} for group in ('tokens', 'calls')}
     delta['elapsed_ms'] = after['elapsed_ms'] - before['elapsed_ms']
     delta['total_tokens'] = sum(delta['tokens'].values())
+    delta['excluding_cache_reads'] = delta['total_tokens'] - delta['tokens']['cr']
     return delta
 
 
@@ -50,6 +51,8 @@ def evidence(pair):
     delta = compare(pair['before'], pair['after'])
     if delta['total_tokens'] >= 0:
         raise ValueError('no token savings in the supplied pair')
+    if delta['excluding_cache_reads'] > 0:
+        raise ValueError('mixed result: fewer total tokens but more input, writes and output combined')
     return {key: pair[key]['tree'] for key in pair} | {'delta': delta}
 
 
