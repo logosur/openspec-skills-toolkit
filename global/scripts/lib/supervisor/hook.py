@@ -8,7 +8,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    accounting, actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
+    accounting, actions, appindex, ask_gate, backlog, brief, carried, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, meanwhile, mission_watch, own_sessions, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, reviews,
     session_roles, subprojects, supervised, titles, turn_budget, unshown, util, waits, watchdog,
@@ -220,6 +220,8 @@ def _hook_decide(raw):
             decision = child_skills.with_reason(
                 supervised.stop_question(payload) or supervised.stop_supervised_english(payload)
                 or waits.stop_supervised(payload), child_skills.stop_reason(payload))
+            # nor without the line of the mission it carries, which a message may have failed to bring
+            decision = child_skills.with_reason(decision, carried.reason(payload, locks, mission_watch.carried_ports(), deadline))
             return work_gate.at_stop(decision, payload)      # nor with changes its role does not allow
         if event == 'Stop':
             return work_gate.at_stop('', payload)
@@ -330,6 +332,8 @@ def _hook_decide(raw):
             # raises (a corrupt state file) is logged and skipped, never the end of the chain (review C3)
             reason = first_block((
                 ('developer', lambda: developer.developer_block(owner, local, payload)),
+                # the supervisor of a scope may carry a mission of the root
+                ('carried', lambda: carried.reason(payload, locks, mission_watch.carried_ports()) if owner.get('subproject') else ''),
                 ('recycle-unseen', lambda: recycle_unseen.stop_block(owner, local)),
                 ('paused-limit', lambda: paused_limit_block(owner, local)),
                 ('cut', lambda: interrupted.cut_block(owner, local)),

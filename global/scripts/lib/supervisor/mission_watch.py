@@ -17,6 +17,7 @@ and a pending launch that started.
 import hashlib
 import json
 import os
+import shlex
 import sys
 import time
 import traceback
@@ -472,6 +473,30 @@ def _nomission(what, subject, facts=()):
     return Finding('NOMISSION', f'{what} {subject}', facts, f'NOMISSION {what} {subject}')
 
 
+def _replaced_carrier(key, ids):
+    """`handed.former_carrier`; what cannot be read replaced nobody."""
+    from . import handed
+    try:
+        return handed.former_carrier(key, ids)
+    except Exception:       # pylint: disable=broad-except
+        _log(f'whom {sorted(ids)} replaced is not known')
+        return None
+
+
+def _hand_over(former, local, checkout):
+    """The orders that give a replaced carrier's mission to the session that took over from it."""
+    sid, mission = former
+    return (f'sustituyó a {sid}, que lleva el cometido {mission}: `{carriers.COMMAND} mission step {mission} replace '
+            f'--dir {shlex.quote(checkout)}` y envía a {local} la línea «Mission: {mission}»')
+
+
+def carried_ports():
+    """What `carried` needs of the modules this one already imports."""
+    from . import carried
+    return carried.Ports(census, lock_mod, providers, mission_cmd._reached,
+                         lambda rec: _skipped(rec, _asleep_entries(rec.get('repo'))))
+
+
 def ports():
     """What `own_sessions` needs of the modules this one already imports."""
     from . import own_sessions
@@ -498,7 +523,11 @@ def _sessions(key, owner, project, records, bad, asleep, now):
             covered = mission_cmd._covered(key, ids, row.get('cwd'), project['checkout'])
         except missions.MissionError:
             continue            # the record that cannot be read is a finding of its own
-        if not covered:
+        former = None if covered else _replaced_carrier(key, ids)
+        if former:
+            one = _nomission('session', row['id'])
+            out.append(one._replace(text=f'{one.text} {_hand_over(former, row["id"], project["checkout"])}'))
+        elif not covered:
             out.append(own_sessions.own_line(
                 _nomission('session', row['id']), key, row, now, ports(), project['checkout'],
                 lambda row=row: mission_cmd._proposal(project, row, [row['id']], None)))

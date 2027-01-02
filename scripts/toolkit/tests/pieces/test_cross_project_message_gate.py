@@ -1630,6 +1630,19 @@ class ResumeApprovalGateTest(unittest.TestCase):
             fh.write(json.dumps(record) + '\n')
         return transcript
 
+    def test_a_relayed_recipient_is_refused_by_name_and_only_for_that_send(self):
+        self.cold_session()
+        state = self.path('approval-state')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'handoffs.json'), 'w') as fh:
+            json.dump({'n': {'old': COLD_LOCAL, 'cli': 'cli-cold', 'to': 'local_new', 'expires': 0}}, fh)
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        reason = out['permissionDecisionReason']
+        self.assertRegex(reason, r'la destinataria «[^»]+»')
+        self.assertIn('tus mensajes a las demás siguen saliendo', reason)
+        self.assertIn('lo recibe al acabar su turno', reason)
+
     def test_a_cheap_wake_of_a_stopped_session_goes_and_asks_as_a_spending_waker(self):
         self.cold_session()
         self.assertIsNone(self.send())
