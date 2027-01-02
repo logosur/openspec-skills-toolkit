@@ -217,7 +217,9 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     `budget_s` bounds the time classifying the waits of all the sessions may take (a Stop hook passes one): past it a
     session with commands running counts as working, never as stuck, so it is not closed on a guess (review m5)."""
     now = time.time() if now is None else now
+    from . import own_sessions
     rows = census.collect_sessions(project, False, {}) if rows is None else rows
+    rows = own_sessions.with_children(project, list(rows))
     kids = census.children_map() if kids is None else kids
     pids = {}
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
@@ -280,6 +282,8 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         idle = r.get('idle_s')
         retired = closing.retired_role(r, owner)   # a helper whose role is off here: close it, never resume it
         stop = None if retired else interrupted.cut_info(r) or by_switch.get(r['id'])
+        if stop and r.get('child_of'):
+            continue        # resuming it would be writing to another folder
         verdict = None if stop else verdicts.close_verdict(r)
         state, words = (None, None) if stop else (ENDED, ended) if ended else standing(r, project, items, idle)
         if not stop and not verdict and not words and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
@@ -290,6 +294,9 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             entry['reason'] = closing.RETIRED_WORDS[retired]
         if state == ENDED:
             entry['reason'] = words
+        if r.get('child_of'):
+            entry['child_of'] = r['child_of']
+            first = first or 'launched in another folder: look and close only, nothing is written to it'
         if first:
             entry['first'] = first
         if verdict:
@@ -312,6 +319,10 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             working.append(dict(entry, pid=bg))
             continue
         hold = holds.get(r['id'])
+        fell = hold and own_sessions.hold_fell(r, hold)
+        if fell:
+            entry.update(hold_fell=fell, reason=f'{entry["reason"]}; {fell}')
+            hold = None
         if verdict and (settings.ARCHIVE_PREAUTHORISED or not settings.archive_queued(hold)):
             hold = None   # a verdict is the end of the work: only a queued archiving decision parks it
         if hold:
@@ -388,6 +399,9 @@ def cmd_hold(args):
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     if not args.clear and not (args.reason or '').strip():
         util.die('--reason is required: the written rule or fact that forbids closing this session now', 2)
+    from . import own_sessions
+    if not args.clear and own_sessions.refused_hold(args.reason):
+        util.die(own_sessions.refused_hold(args.reason), 2)
     if not args.clear and verdicts._RE_REMOTE_CONTROL.search(args.reason):
         util.die('Remote Control no es motivo para aparcar una sesión: puede estar encendido en casi todas sin que el '
                  'desarrollador lo pida, y no impide cerrarla.'
@@ -395,7 +409,8 @@ def cmd_hold(args):
                     ' Si archivarla espera autorización, regístralo en ask-queue y aparca con ese motivo.'), 2)
     row = None
     if not args.clear:
-        row = next((r for r in census.collect_sessions(project, False, {}) if args.target in (r['id'], r.get('cli'))), None)
+        rows = own_sessions.with_children(project, census.collect_sessions(project, False, {}))
+        row = next((r for r in rows if args.target in (r['id'], r.get('cli'))), None)
         if row and verdicts.close_verdict(row) and settings.ARCHIVE_PREAUTHORISED:
             util.die(f'«{row.get("title") or args.target}» ya contestó «Sí, puedes cerrar» a /cierra-sesion: se archiva '
                      f'ahora con archive_session, no se aparca: ese veredicto es el final de su trabajo.', 2)
@@ -429,7 +444,7 @@ def cmd_hold(args):
             until = now + hours_ * 3600
             data[args.target] = {'reason': args.reason.strip(), 'by': args.session, 'until_epoch': until,
                                  'until': datetime.fromtimestamp(until).astimezone().isoformat(timespec='minutes'),
-                                 'first_epoch': util.num(prev.get('first_epoch')) or now,
+                                 'first_epoch': util.num(prev.get('first_epoch')) or now, 'at_epoch': now,
                                  'renewals': int(util.num(prev.get('renewals')) or 0) + 1 if prev else 0,
                                  'print': seen, 'same': same}
             word = 'HELD'
@@ -499,7 +514,7 @@ def closable_block(owner, local):
     for e in cache.get('closable') or []:
         if not isinstance(e, dict):
             continue
-        if e.get('id') in holds and (not e.get('verdict') or (not settings.ARCHIVE_PREAUTHORISED
+        if e.get('id') in holds and not e.get('hold_fell') and (not e.get('verdict') or (not settings.ARCHIVE_PREAUTHORISED
                                                                and settings.archive_queued(holds[e.get('id')]))):
             continue
         recs = list(census.read_json_files(os.path.join(os.path.dirname(census.app_glob()), glob.escape(str(e.get('id'))) + '.json')))
@@ -511,6 +526,10 @@ def closable_block(owner, local):
     open(stamp, 'w').close()
     pending.sort(key=lambda e: 0 if e.get('verdict') else 1)  # a session that already said it is done goes first
     e = pending[0]
+    if e.get('child_of'):
+        return (f'Antes de terminar el turno: «{e.get("title")}» ({e.get("id")}) la lanzó una sesión de {owner.get("project")} en '
+                f'otra carpeta, sin supervisora propia, y ya no hace nada. Comprueba en disco que lo suyo está guardado y '
+                f'archívala con archive_session (archivar se deshace); no se le escribe.')
     queue = (f'registra la decisión con `~/.claude/scripts/ask-queue add --project "$PWD" --question "¿Archivo la sesión '
              f'«{e.get("title")}»?" --default "No archivarla" --default-kind not-done --why … --blocks "nada: solo su archivado"` y apárcala con '
              f'~/.claude/scripts/supervisor-lock hold --session {local} --target {e.get("id")} --reason "ask-queue <id>: '

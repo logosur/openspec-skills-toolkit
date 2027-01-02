@@ -146,5 +146,5 @@ trabajo fuera de tu encargo: lo que encuentres de otro asunto se lo dices a la r
 **Si eres un apoyo,** tu final es la pieza con nombre que te pidieron. No amplías, no integras lo que no sea tuyo y no
 despliegas salvo que tu encargo lo diga y esté autorizado. Cuando el resultado existe, `mission done` y fin.
 
-**Si te abrió él,** mandan sus mensajes. La raíz te escribe el final y te archiva cuando esté cumplido, nunca mientras él esté
+**Si te abrió él,** mandan sus mensajes. La raíz te escribe el final, abre tu cometido y te archiva cuando esté cumplido, nunca mientras él esté
 escribiendo aquí.

@@ -128,7 +128,8 @@ no se toca.
 
 **Aparcar:** `$L hold --session <yo> --target <id> --reason "<hecho comprobado>" --hours <hasta 12>`; `--clear` la
 suelta. Valen: falta una autorización, la app no deja archivarla porque está fijada, un relevo aún no recogió su trabajo
-o una regla del proyecto lo impide. «Por si acaso» no vale. Una renovación dice por qué. Una que renuevas por tercera
+o una regla del proyecto lo impide. «Por si acaso» no vale, ni un visto bueno
+suyo sin `ask-queue <id>`. Una renovación dice por qué. Una que renuevas por tercera
 vez no está aparcada, está abandonada: resuelve lo que la frena o releva su cometido.
 
 Si un hook pide archivar una que no puedes, no la archivas: la aparcas con `--reason "ask-queue <id>: …"` (el id de la

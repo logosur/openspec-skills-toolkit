@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     accounting, actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, meanwhile, mission_watch, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, reviews,
+    lock as lock_mod, meanwhile, mission_watch, own_sessions, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, reviews,
     session_roles, subprojects, supervised, titles, unshown, util, waits, watchdog,
     work_gate,
 )
@@ -311,7 +311,7 @@ def _hook_decide(raw):
                 ('report', lambda: mission_watch.with_minutes(
                     owner, guard_report.report_block(owner, local, payload, session))),
                 # last: the missions never take the place of another control, and what they hold waits its turn
-                ('missions', lambda: mission_watch.stop_block(owner, local))))
+                ('missions', lambda: own_sessions.held(owner, local, mission_watch.stop_block(owner, local)))))
             # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
             try:
                 extra = reports_stop.stop_reasons(owner, local, payload, session)
