@@ -240,6 +240,13 @@ def cmd_open(args):
     if vote:
         place['vote'] = vote
     _not_before_he_saw_it(key, {'id': None, 'slug': args.slug})
+    from . import own_sessions
+    if args.carrier and any((missions.for_session(key, one) or {}).get('state') == missions.OPEN
+                            for one in census.session_aliases(args.carrier)):
+        _fail(missions.EXIT_REFUSED, f'--carrier: {args.carrier} already carries an open mission')
+    wrong = own_sessions.refused_finish(finish, (place.get('worktree'), project['checkout']), args.carrier)
+    if wrong:
+        _fail(missions.EXIT_REFUSED, wrong)
     owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
                                 if rec and rec['state'] == missions.OPEN), missions.ROOT)
     paths = _paths(args.paths or (), project, place)
@@ -259,6 +266,9 @@ def cmd_open(args):
     made = missions.update(key, made['id'], lambda rec: rec.update(files=files))
     seen = mission_progress.fingerprint(made)
     made = missions.update(key, made['id'], lambda rec: rec['progress'].update(print=seen))
+    if args.carrier:
+        made = missions.update(key, made['id'], lambda rec: missions.set_carrier(rec, 'session', args.carrier))
+        work_role.change(census.session_aliases(args.carrier), lambda rec: rec.update(mission=made['id'], mission_key=key))
     print(f'OPENED {made["id"]} {kind} owner={owner} finish={",".join(made["finish"]) or "-"}')
     print(f'Line for the brief of whoever carries it: Mission: {made["id"]}')
     print(effort.line(made['budget']))
@@ -814,6 +824,10 @@ def cmd_close(args):
     if rec['state'] == missions.CLOSED:
         _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is closed')
     _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
+    from . import own_sessions
+    wrong = own_sessions.refused_close(key, rec, args, _caller_ids())
+    if wrong:
+        _fail(missions.EXIT_REFUSED, f'NOT CLOSED {rec["id"]}: {wrong}')
     left = _unproved(rec, mission_progress.missing(rec))
     why = (args.why or '').strip()
     if left and not why:
@@ -832,6 +846,8 @@ def cmd_close(args):
         one.update(state=missions.CLOSED, wait=None, order=dict(NO_ORDER))
         _note({'what': 'why closed', 'why': why, 'unproved': left, **(held or {})} if left else
               {'what': 'closed with its finish proved'}, one)
+        if args.no_work:
+            _note({'what': 'later message asks nothing', 'why': args.no_work}, one)
     missions.update(key, rec['id'], change)
     print(f'CLOSED {rec["id"]}' + (f' without proof of: {"; ".join(left)}' if left else ''))
     return 0
@@ -1075,6 +1091,7 @@ def register(sub):
     p.add_argument('--his-words', help='--process: what he wrote, letter by letter')
     p.add_argument('--session', help='--process: the session he wrote it in (default: this one)')
     p.add_argument('--only-documents', action='store_true', help='a feature that is only documents')
+    p.add_argument('--carrier', metavar='LOCAL_ID', help='the open session that already does it')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')
     p.add_argument('--size', choices=effort.CLASSES, help='the class of its budget (default: by kind)')
@@ -1120,6 +1137,7 @@ def register(sub):
 
     p = add('close', cmd_close, text='close it after looking at the disk')
     p.add_argument('--why', help='needed when something of its finish is not proved')
+    p.add_argument('--no-work', metavar='WHY', help='his later message in its carrier asks for nothing more')
     his(p)
     p = add('sign', cmd_sign, text='say that you checked its proofs or its deployment; never its carrier')
     p.add_argument('parts', nargs='+', choices=('proofs', 'deployment'))

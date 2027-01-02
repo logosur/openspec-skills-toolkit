@@ -463,7 +463,8 @@ def _sessions(key, owner, project, records, bad, asleep, now):
     helpers = {one.get(field) for one in locks for field in ('mailbox', 'closer', 'reports')}
     mine = (helpers | {owner.get('session_id')}) - {None}
     replaced, out, seen = mission_cmd._replaced(locks), [], set()
-    for row in census.collect_sessions(project, False, {}, all_scopes=True):
+    from . import own_sessions
+    for row in own_sessions.with_children(project, census.collect_sessions(project, False, {}, all_scopes=True)):
         ids = [one for one in dict.fromkeys((row.get('id'), row.get('cli'))) if one]
         seen.update(ids)
         if set(ids) & mine or closing.is_helper_row(row, owner) or _is_asleep(asleep, row.get('subproject'), ids):
@@ -478,7 +479,7 @@ def _sessions(key, owner, project, records, bad, asleep, now):
         except missions.MissionError:
             continue            # the record that cannot be read is a finding of its own
         if not covered:
-            out.append(_nomission('session', row['id']))
+            out.append(own_sessions.own_line(_nomission('session', row['id']), key, row, now))
     for one in locks:
         scope = one.get('subproject')
         if not scope or one.get('session_id') in seen or _is_asleep(asleep, scope, [one.get('session_id')]):

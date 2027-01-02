@@ -501,8 +501,16 @@ def wait_events(args):
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
     hide_reports_session()
 
+    kept_in = set()     # sessions that work for the project, excluded by hand: the root watches them all the same
+
     def everyone():
-        return {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
+        rows = {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
+        if root:
+            from . import own_sessions
+            work = own_sessions.excluded_work(project, args.owner, rows, excluded)
+            excluded.difference_update(work)
+            kept_in.update(work)
+        return rows
 
     def visible(rows):
         return {i: r for i, r in rows.items() if i not in excluded}
@@ -660,6 +668,10 @@ def wait_events(args):
     deadline = time.monotonic() + args.timeout  # counts the first snapshot, which resolves every cwd once
     census.begin_pass()
     first = everyone()
+    for line in cloud.announce_once(project['key'], 'excluded', [(sid, f'EXCLUDE_IGNORED {sid}: es una sesión de trabajo '
+                                    'del proyecto; --exclude solo deja fuera auxiliares') for sid in sorted(kept_in)],
+                                    closable.HOLD_HISTORY_S):
+        emit(line)
     due = closable_cache(first) if args.owner else {}
     before = visible(first)
     # sessions already past the hung threshold when the wait starts are not reported

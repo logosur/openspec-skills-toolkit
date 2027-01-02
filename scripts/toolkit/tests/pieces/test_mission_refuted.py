@@ -1,5 +1,6 @@
 """Cases against the proof of a mission (H6, H13 of supervision-hierarchy): honest work refused and cheats that pass."""
 import importlib
+import json
 import os
 import subprocess
 import time
@@ -205,7 +206,11 @@ class CheatTest(Work):
     def test_touched_report(self):
         path = self.write(self.home, 'old.html', 'of last week\n')
         os.utime(path, (time.time() - 9000,) * 2)
-        made = self.support('file:' + path)
+        self.assertIn('already there', self.support('file:' + path, code=3))
+        # the session that wrote it may name it, and touching it afterwards still proves nothing
+        self.write(os.path.join(self.home, 'app'), 'local_w.json', json.dumps(
+            {'sessionId': 'local_w', 'cwd': self.repo, 'createdAt': (time.time() - 20000) * 1000}))
+        made = self.support('file:' + path, '--carrier', 'local_w')
         os.utime(path)
         self.refused(made)
 

@@ -133,7 +133,9 @@ que no contesta ni cambia, sigue la escalera de `vigilancia.md`.
    con `stop_session`, compruebas que su rama lo guarda todo (lo que siga suelto lo guarda un subagente tuyo, en un commit) y
    se lo cuentas a él en una línea: qué hacía, qué queda y dónde. Nada se borra.
 
-Una que abrió él no se para: lo que le pidió allí es su cometido, y tú le escribes el final.
+Una que abrió él no se para ni se descarta con «es suya»: lo que le pidió allí es su cometido. Escribes su final, lo abres
+(`$L mission open … --carrier <id>`; la orden llega escrita al cerrar tu turno) y la archivas cuando esté cumplido. La que
+otra lanzó en otra carpeta (`child of`) solo se mira y se archiva: no se le escribe.
 
 ## El papel y los choques
 
@@ -176,7 +178,7 @@ terminada está archivada. Entonces:
 4. Recorres otra vez las cuatro fuentes. Si una da trabajo, es el ciclo siguiente y empieza ya (`$L beat --phase F1`).
 5. **Guardia, solo si ninguna da nada:** escribes `## Motivo de la guardia` en el registro, una línea por fuente con lo que
    miraste; `$L beat --session <id> --phase guardia` (sale con 7 y dice por qué si queda un cometido, un hallazgo o backlog);
-   y en segundo plano `$L wait --owner <id> --guard --timeout 21600`, con `--exclude <id>` para la sesión de preguntas si
+   y en segundo plano `$L wait --owner <id> --guard --timeout 21600`, con `--exclude <id>` (solo vale para auxiliares) para la de preguntas si
    está abierta: sus respuestas te llegan igual.
 
 De guardia, una señal requiere comprobar su asunto y rearmar la espera. En un `TIMEOUT` comprueba las cuatro fuentes
