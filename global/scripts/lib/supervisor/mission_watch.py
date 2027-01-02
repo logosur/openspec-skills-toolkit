@@ -23,7 +23,7 @@ import traceback
 from collections import namedtuple
 
 from . import (backlog, carriers, census, closing, effort, human_turns, mission_clock, mission_cmd, mission_progress, missions,
-               projects, providers, settings, subprojects, util, wake_policy, work_steps, lock as lock_mod)
+               projects, providers, settings, subprojects, turn_budget, util, wake_policy, work_steps, lock as lock_mod)
 
 POLL_S = 60
 KEEP_S = 30 * 86400             # how long what was told about a subject that says nothing any more is remembered
@@ -127,6 +127,20 @@ def findings(key, now=None, clocks=True, look=True):
     except Exception:       # pylint: disable=broad-except
         _log('the budgets')
     return out
+
+
+def session_findings(key, now):
+    """Only the lines about the sessions of the project, which is what `own_sessions.held` reads: no clock, no queue."""
+    view = _root_view(key)
+    if not view:
+        return []
+    owner, project = view
+    try:
+        return _sessions(key, owner, project, missions.all(key), missions._scan(key)[1],
+                         _asleep_entries(project['checkout']), now)
+    except Exception:           # pylint: disable=broad-except  # a hook never fails the session
+        _log('the sessions he opened')
+        return []
 
 
 # ------------------------------------------------------------------------------------------------------------- missions
@@ -666,6 +680,7 @@ def stop_block(owner, local, now=None):
                 state['held'] = {'sig': _sets(lasting), 'at': now, 'rounds': rounds, 'noticed': noticed or notice}
             elif not lasting:
                 state.pop('held', None)
+            turn_budget.seal()      # what is recorded as held is said: a cut from here would lose it for a round
             _save(key, state)
     except OSError:
         _log('what was held cannot be written: the turn ends')

@@ -28,7 +28,7 @@ import subprocess
 import time
 from urllib.parse import quote, unquote
 
-from . import projects, settings, transcripts, util
+from . import projects, settings, transcripts, turn_budget, util
 
 MEDIA_EXT = frozenset(('.mp4', '.webm', '.mov', '.mp3', '.wav'))
 IMAGE_EXT = frozenset(('.png', '.jpg', '.jpeg'))
@@ -634,6 +634,7 @@ def stop_block(owner, local):
     if not entries:
         return ''
     os.makedirs(state_dir(), exist_ok=True)
+    turn_budget.seal()
     open(stamp, 'w').close()
     listed = '; '.join(short(e) for e in entries[:3]) + (f'; y {len(entries) - 3} carpetas más' if len(entries) > 3 else '')
     return (f'Antes de terminar el turno: en {owner.get("project")} hay entregas que el desarrollador debe ver o juzgar y '
