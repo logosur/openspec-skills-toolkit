@@ -109,7 +109,7 @@ class ReplacedCarrierTest(OwnBase):
         self.assertNotIn(f'Mission: {self.mission}', self.stop())
         self.assertIsNone(self.carrier())
 
-    def test_the_finding_asks_for_the_replace_only_and_nothing_once_assigned(self):
+    def test_the_finding_gives_the_orders_and_they_work(self):
         self.relay('local_old', 'local_new')
         said = '\n'.join(self.lines())
         self.assertIn('NOMISSION session local_new', said)
