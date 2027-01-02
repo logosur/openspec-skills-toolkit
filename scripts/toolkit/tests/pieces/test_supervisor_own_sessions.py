@@ -80,7 +80,87 @@ class NoDismissalTest(OwnBase):
 
     def test_the_stop_hook_of_the_root_asks_it(self):
         with open(os.path.join(os.path.dirname(own.__file__), 'hook.py')) as fh:
-            self.assertIn('own_sessions.held(owner, local, mission_watch.stop_block(owner, local),', fh.read())
+            self.assertIn("own_sessions.held(owner, local, '', mission_watch.session_findings,", fh.read())
+
+
+GATE = os.path.join(os.path.dirname(ENTRY), '..', 'hooks', 'supervisor-stop-gate')
+turns, reporting = (importlib.import_module(f'{library().__name__}.{name}') for name in ('turn_budget', 'guard_report'))
+
+
+class EndOfTurnTest(OwnBase):
+    """The stop gate kills a run at its limit: the checks answer before it, and what does not fit goes first next turn."""
+
+    def gate(self, entry, event, **env):
+        """The real gate over a `supervisor-lock` that is the python text `entry`."""
+        home = os.path.join(self.home, 'gate-home')
+        self.write(os.path.join(home, '.claude', 'scripts'), 'supervisor-lock', entry)
+        done = subprocess.run(['bash', GATE], input=json.dumps(event), capture_output=True, text=True, timeout=120,
+                              cwd=self.repo, env={**os.environ, 'HOME': home, **env})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_a_slow_check_in_front_does_not_silence_a_session_of_his(self):
+        self.session('local_sup', cli='cli-sup', title='Supervisora de repo')
+        self.cli_('beat', '--session', 'local_sup', '--skill-seen')
+        stamp = reporting.report_stamp(self.owner())                      # a report just given: it holds nothing
+        self.write(os.path.dirname(stamp), os.path.basename(stamp), '')
+        self.session('local_own', ago_h=3)
+        self.typed('cli-local_own', 'make the video of the poster')
+        self.lines()                                                      # the first signal of that session
+        path = os.path.join(os.environ['SUPERVISOR_LOCK_HOME'], 'own-sessions', f'{self.key}.json')
+        with open(path) as handle:
+            seen = json.load(handle)
+        self.write(os.path.dirname(path), os.path.basename(path),
+                   json.dumps({sid: {**row, 'first': 0} for sid, row in seen.items()}))
+        lib = os.path.join(os.path.dirname(ENTRY), 'lib')
+        slow = ('import sys, time\n'
+                f'sys.path.insert(0, {lib!r})\n'
+                'from supervisor import developer, question_hook\n'
+                'developer.developer_block = lambda *a: time.sleep(60)\n'
+                'sys.exit(question_hook.main())\n')
+        stop = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.repo, 'stop_hook_active': False,
+                'background_tasks': [{'status': 'running', 'command': 'supervisor-lock wait --owner local_sup'}]}
+        out = self.gate(slow, stop, SUPERVISOR_STOP_GATE_TIMEOUT='8', SUPERVISOR_HEAVY_JOB='')
+        self.assertIn('--carrier local_own', out)
+        with open(os.path.join(os.environ['SUPERVISOR_LOCK_HOME'], 'hook.log')) as handle:
+            log = handle.read()
+        self.assertIn(f'{self.key} stop-deferred developer', log)
+        self.assertNotIn('hook-timeout', log)
+
+    def test_what_is_left_out_goes_first_and_what_was_found_is_said(self):
+        ran, slow = [], {'slow': 30}
+
+        def check(name, says='', found=''):
+            def run():
+                ran.append(name)
+                turns.keep(found)
+                time.sleep(slow.get(name, 0))
+                return says
+            return name, run
+
+        def turn(*blocks):
+            ran.clear()
+            return turns.first_reason(blocks, self.key, time.monotonic() + 0.6, lambda _name, one: one())
+
+        blocks = (check('a'), check('slow'), check('last', says='held'))
+        self.assertEqual(turn(*blocks), 'held')                           # the slow one takes its share, not the turn
+        self.assertEqual(ran, ['a', 'slow', 'last'])
+        turn(*blocks)
+        self.assertEqual(ran, ['slow'])                                   # first, with all the time: still too slow
+        self.assertEqual(turn(*blocks), 'held')                           # the ones it left out now go first
+        self.assertEqual(ran, ['a', 'last'])
+        slow.clear()
+        turn(*blocks)
+        self.assertEqual(ran, ['a', 'slow', 'last'])
+        self.assertFalse(os.path.exists(os.path.join(os.environ['SUPERVISOR_LOCK_HOME'], 'stop-turns', f'{self.key}.json')))
+        slow['half'] = 30
+        self.assertEqual(turn(check('a'), check('half', found='seen so far')), 'seen so far')
+
+    def test_only_the_end_of_a_turn_has_the_longer_limit(self):
+        echo = 'import os, sys\nsys.stdin.read()\nprint("ask-gate: allowed")\nprint(os.environ["SUPERVISOR_STOP_GATE_TIMEOUT"])\n'
+        os.environ.pop('SUPERVISOR_STOP_GATE_TIMEOUT', None)
+        self.assertEqual(self.gate(echo, {'hook_event_name': 'Stop'}), '8')
+        self.assertEqual(self.gate(echo, {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion'}), '4')
 
 
 class FinishTest(OwnBase):

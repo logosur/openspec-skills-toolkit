@@ -2,7 +2,9 @@
 # Stop / SessionStart / PreToolUse (questions to the developer) hook, json on stdin. Reads stdin once and chains:
 #   1. `supervisor-lock hook` (supervisor and question gate): if it prints something, that decision wins;
 #   2. otherwise the optional `handoff-guard hook` (work handed back to the developer), when it is installed.
-# Each runs under `timeout 4` (env SUPERVISOR_STOP_GATE_TIMEOUT, seconds). Never fails the session: a missing or broken
+# Each runs under `timeout 4` (env SUPERVISOR_STOP_GATE_TIMEOUT, seconds). At the end of a turn the first one has 8 s and
+# the second what is left, up to 4: the app cuts the whole hook at 10 s. `supervisor-lock hook` gets its limit in the env and
+# answers before it, leaving for the next turn the checks that do not fit. Never fails the session: a missing or broken
 # script exits 0 and the turn ends. A question to the developer is the exception: only the receipt that the question gate
 # prints (ASK_GATE_RECEIPT) opens it, so a gate that crashed, hung or could not be read denies it, with the question and
 # the error in the gate's log and a text that says to apply the default and go on. A run that the timeout killed leaves a line `hook-timeout <cmd> <secs>` in the
@@ -11,11 +13,16 @@
 input=$(cat)
 limit=${SUPERVISOR_STOP_GATE_TIMEOUT:-4}
 case $limit in ''|*[!0-9.]*) limit=4 ;; esac
+stop_end=""
+if [[ $input =~ \"hook_event_name\":[[:space:]]*\"Stop\" ]]; then
+  stop_end=1
+  [ -n "${SUPERVISOR_STOP_GATE_TIMEOUT:-}" ] || limit=8
+fi
 
 # run_hook <label> <script>: the hook's stdout, and the timeout line in the log when `timeout` fired (exit 124)
 run_hook() {
   local result rc
-  result=$(printf '%s' "$input" | ASK_GATE_RECEIPT=1 timeout "$limit" python3 "$2" hook 2>/dev/null
+  result=$(printf '%s' "$input" | ASK_GATE_RECEIPT=1 SUPERVISOR_STOP_GATE_TIMEOUT="$limit" timeout "$limit" python3 "$2" hook 2>/dev/null
            echo "RC:${PIPESTATUS[1]}")
   rc=${result##*RC:}
   result=${result%RC:*}
@@ -109,6 +116,11 @@ if [ -f "$HOME/.claude/scripts/supervisor-lock" ]; then
   esac
 fi
 if [ -z "$out" ] && [ -f "$HOME/.claude/scripts/handoff-guard" ]; then
+  if [ -n "$stop_end" ] && [ -z "${SUPERVISOR_STOP_GATE_TIMEOUT:-}" ]; then     # what is left of the app's 10 s
+    limit=$((9 - SECONDS))
+    [ "$limit" -gt 4 ] && limit=4
+    [ "$limit" -lt 1 ] && limit=1
+  fi
   out=$(run_hook "handoff-guard hook" "$HOME/.claude/scripts/handoff-guard")
 fi
 [ -n "$out" ] && printf '%s' "$out"

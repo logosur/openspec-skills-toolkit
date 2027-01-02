@@ -11,20 +11,27 @@ from . import (
     accounting, actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, meanwhile, mission_watch, own_sessions, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, reviews,
-    session_roles, subprojects, supervised, titles, unshown, util, waits, watchdog,
+    session_roles, subprojects, supervised, titles, turn_budget, unshown, util, waits, watchdog,
     work_gate,
 )
 
 
-def first_block(blocks):
+def _guarded(name, check):
+    try:
+        return check()
+    except Exception:
+        util.hook_log('hook-errors.log', f'stop-block {name}\n' + traceback.format_exc().rstrip())
+        return ''
+
+
+def first_block(blocks, key=None, deadline=None):
     """The first non-empty reason of `blocks` ((name, thunk) pairs, in order). A block that raises is logged and counts
-    as empty: it must not silence the ones after it."""
+    as empty: it must not silence the ones after it. With a `deadline`, what does not fit is left for the next turn of
+    the lock `key` (turn_budget)."""
+    if deadline is not None:
+        return turn_budget.first_reason(blocks, key, deadline, _guarded)
     for name, check in blocks:
-        try:
-            reason = check()
-        except Exception:
-            util.hook_log('hook-errors.log', f'stop-block {name}\n' + traceback.format_exc().rstrip())
-            continue
+        reason = _guarded(name, check)
         if reason:
             return reason
     return ''
@@ -105,8 +112,10 @@ def paused_limit_block(owner, local):
             f'"<qué espera y de quién>".')
 
 
-GATE_LIMIT_S = 4     # what supervisor-stop-gate gives a run (env SUPERVISOR_STOP_GATE_TIMEOUT)
+GATE_LIMIT_S = 4     # what supervisor-stop-gate gives a run (env SUPERVISOR_STOP_GATE_TIMEOUT; more at a Stop)
 GATE_RESERVE_S = 1   # kept from that for this process's own start and for the checks after a slow script
+QUEUE_SHARE_S = 45   # the age of the machine queue a watcher read that the end of a turn takes as its own: a reading costs
+LINKS_LEAST_S = 0.3  # the reports links come after the checks and have at least this
 
 
 def answer_deadline():
@@ -118,18 +127,49 @@ def answer_deadline():
     return time.monotonic() + limit - GATE_RESERVE_S if limit > 0 else None
 
 
+def script_deadline():
+    """`answer_deadline` for an optional script such as usage-watch: a longer limit of the run gives it no more patience,
+    what it would eat is for the checks."""
+    deadline = answer_deadline()
+    return None if deadline is None else min(deadline, time.monotonic() + GATE_LIMIT_S - GATE_RESERVE_S)
+
+
+def turn_deadline():
+    """The time.monotonic() by which the checks of the end of a turn must have answered, when the caller that kills the
+    run says its limit (the stop gate does); None otherwise: every check runs to its end."""
+    try:
+        limit = float(os.environ.get('SUPERVISOR_STOP_GATE_TIMEOUT') or 0)
+    except ValueError:
+        limit = GATE_LIMIT_S
+    return time.monotonic() + max(limit - GATE_RESERVE_S, limit / 2) if limit > 0 else None
+
+
+def _missions_block(owner, local):
+    """The missions of the root and what holds every turn about them. The sessions he opened are read first, which is
+    cheap: they are said even when the rest of the missions does not fit in this turn."""
+    his = own_sessions.held(owner, local, '', mission_watch.session_findings, mission_watch.ports())
+    turn_budget.keep(his)
+    share, providers.SHARE_S = providers.SHARE_S, providers.SHARE_S or QUEUE_SHARE_S
+    try:
+        reason = mission_watch.stop_block(owner, local)
+    finally:
+        providers.SHARE_S = share
+    return '\n\n'.join(filter(None, (reason, his)))
+
+
 def hook_decide(raw):
     """What the hook prints for a payload (a json string): '' or a json document."""
     session_roles.MEMO = {}  # one role lookup per session in this run
     try:
         # one listing of the app records and one parse of their index in this run, which answers before the gate kills it
-        with appindex.one_run(), backlog.answer_by(answer_deadline()):
+        with appindex.one_run(), backlog.answer_by(script_deadline()):
             return _hook_decide(raw)
     finally:
         session_roles.MEMO = None
 
 
 def _hook_decide(raw):
+    deadline = turn_deadline()
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise ValueError('hook payload is not a json object')
@@ -311,12 +351,15 @@ def _hook_decide(raw):
                 ('report', lambda: mission_watch.with_minutes(
                     owner, guard_report.report_block(owner, local, payload, session))),
                 # last: the missions never take the place of another control, and what they hold waits its turn
-                ('missions', lambda: own_sessions.held(owner, local, mission_watch.stop_block(owner, local),
-                                                       lambda key, now: mission_watch.findings(key, now, clocks=False, look=False),
-                                                       mission_watch.ports()))))
+                ('missions', lambda: _missions_block(owner, local))), owner.get('key'), deadline)
             # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
+            def links():
+                return reports_stop.stop_reasons(owner, local, payload, session)
             try:
-                extra = reports_stop.stop_reasons(owner, local, payload, session)
+                if deadline is None:
+                    extra = links()
+                else:
+                    extra = turn_budget.bounded(links, max(LINKS_LEAST_S, deadline - time.monotonic()))[1]
             except Exception:
                 util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
                 extra = ''
