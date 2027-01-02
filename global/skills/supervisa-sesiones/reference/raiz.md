@@ -8,10 +8,13 @@ quién lo lleva, qué hace ahora y a qué hora lo vuelves a mirar**.
 
 ## La ronda
 
-La haces al empezar, con cada señal del vigilante y al menos cada `round_min` minutos mientras haya algo abierto.
+Haz la ronda completa al empezar y cada `round_min` minutos con trabajo abierto. Entre rondas agrupa las señales
+del mismo asunto y atiende enseguida solo lo que cambió. Ante datos contradictorios o pérdida del vigilante, revisa todo.
 
 1. **Mira.** `$L mission list` y `$L sessions`: todo el proyecto, con sus ámbitos. Después `$L open` y `$L closable`.
-2. **Resuelve cada línea** `MISSION` y `NOMISSION` con la tabla de abajo. Cada una acaba la ronda con una acción hecha, no
+2. Los recuentos `NOMISSION callers` se consultan en el informe. Si el registro es ilegible, comprueba su estado una vez.
+   Respeta los plazos válidos. La alerta global `BUDGET watchers` la gestiona una sola raíz.
+   **Resuelve cada línea** `MISSION` y `NOMISSION` con la tabla de abajo. Cada una acaba la ronda con una acción hecha, no
    con una nota.
 3. **Reparte lo que no lleva nadie.** Los mensajes de él que pedían algo, sus respuestas, `$L backlog` y la meta del proyecto:
    abre el cometido y lánzalo ahora.
@@ -176,6 +179,7 @@ terminada está archivada. Entonces:
    y en segundo plano `$L wait --owner <id> --guard --timeout 21600`, con `--exclude <id>` para la sesión de preguntas si
    está abierta: sus respuestas te llegan igual.
 
-De guardia, cada señal es una ronda entera. Un `TIMEOUT` también: vuelves a mirar las cuatro fuentes. Un mensaje suyo que pide
+De guardia, una señal requiere comprobar su asunto y rearmar la espera. En un `TIMEOUT` comprueba las cuatro fuentes
+una vez. No vuelvas a consultar un resultado ya confirmado. Un mensaje suyo que pide
 trabajo abre ciclo en ese turno. Conservas el cerrojo; lo sueltas solo cuando él termina la supervisión o manda pasarla
 (`registro-y-cierre.md`).

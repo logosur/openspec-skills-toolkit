@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from . import ask_gate, human_turns, util
+from . import question_scan, human_turns, util
 
 
 def projects_dir():
@@ -160,11 +160,11 @@ def last_assistant_text(path):
     Only the newest assistant record counts: when it is a tool call without text, the turn did not end in prose and an
     older turn's text must not be judged. Sidechain (subagent) records are skipped. Raises TimeoutError past the budget.
     """
-    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    deadline = time.monotonic() + question_scan.ASK_GATE_BUDGET_S
     seen = 0
     for line in human_turns.iter_lines_reverse(path):
         seen += len(line)
-        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+        if time.monotonic() > deadline or seen > question_scan.ASK_GATE_MAX_BYTES:
             raise TimeoutError('transcript scan over budget')
         if b'"assistant"' not in line:
             continue

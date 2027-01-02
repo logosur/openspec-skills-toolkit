@@ -162,7 +162,6 @@ class RoundTest(RoundBase):
             self.assertNotIn(item, self.wait(broken)[1])
         self.assertIn(f'ASKDUE sign {item} ', self.wait()[1])
 
-    @unittest.expectedFailure        # GAPS Q17
     def test_marks_that_fail_only_at_the_end_do_not_end_every_wait(self):
         """The first write passes and the one after the lines does not (a full disk, a lock held too long)."""
         item = self.due()
@@ -170,7 +169,6 @@ class RoundTest(RoundBase):
         self.assertIn(item, self.wait(broken)[1])
         self.assertNotIn(item, self.wait(broken)[1])
 
-    @unittest.expectedFailure        # GAPS Q16
     def test_what_a_broken_output_leaves_is_told_by_every_signal(self):
         """A session that was cut and one that said it can be closed are marked before their line is out."""
         self.root()

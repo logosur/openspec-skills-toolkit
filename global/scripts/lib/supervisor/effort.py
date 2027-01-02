@@ -7,7 +7,7 @@ import statistics
 import time
 import traceback
 
-from . import carriers, census, mission_clock, mission_progress, missions, settings, stalls, transcripts, util, waits
+from . import carriers, census, effort_window, resource_owner, mission_clock, mission_progress, missions, settings, stalls, transcripts, util, waits
 from .bounded import goals
 
 CLASSES = ('answer', 'small', 'normal', 'large')
@@ -359,12 +359,19 @@ def _of_root(owner, records, state, now):
     out = _asked('root', [state['paths'][path] for path in session_paths(local) if path in state['paths']])
     if now < (state.get('root_until') or 0):
         return out                              # another agent justified this hour
-    if tokens <= limit or _acted(records, now - 3600):
+    record = carriers._app_record(local) or {}
+    main, helpers = transcripts.session_files(record.get('cliSessionId') or local, record.get('cwd') or '')
+    active = [rec for rec in records if rec.get('state') == missions.OPEN]
+    groups = ([main], helpers, (path for rec in active for path in mission_clock._paths(rec)))
+    _, direct, workers = effort_window.usage(groups, now - 3600, state['paths'], read, tokens_since)
+    delegated = direct + workers
+    reason = effort_window.reason(tokens, delegated, limit, _acted(records, now - 3600))
+    if not reason:
         state.pop('root_since', None)
         return out
     since = state.setdefault('root_since', now)
-    return [*out, ['root', [since, HOLDS], f'BUDGET root {tokens / MTOK:.1f} of {limit / MTOK:g} Mtok in the last hour, and '
-                   'no mission opened, ordered, replaced, signed or closed in it: only a subagent justifies it '
+    return [*out, ['root', [since, HOLDS], f'BUDGET root {tokens / MTOK:.1f} of {limit / MTOK:g} Mtok in the last hour, '
+                   f'{delegated / MTOK:.1f} delegated, {reason}: only a subagent justifies it '
                    '(`mission budget root`)']]
 
 
@@ -385,15 +392,18 @@ def standing_watchers():
 
 
 def _of_watchers(_owner, _records, _state, now):
+    block = settings.CONFIG.get('effort')
+    where = block.get('standing_to') if isinstance(block, dict) else None
+    locks = resource_owner.read_locks(util.home(), util.read_json)
+    if not resource_owner.responsible(_owner, where, now, locks, util.parse_ts):
+        return []
     old = [(age, cpu) for age, cpu in standing_watchers() if age > STANDING_S]
     cores, limit = sum(cpu / age for age, cpu in old), len(old) * settings.effort('standing_cores')
     if not old or cores <= limit:
         return []
-    block = settings.CONFIG.get('effort')
-    where = block.get('standing_to') if isinstance(block, dict) else None
     return [['watchers', [time.strftime('%Y-%m-%d', time.localtime(now))],
              f'BUDGET watchers {len(old)} standing watchers use {cores:.1f} cores of the {limit:.2f} budgeted: its exit '
-             'is a mission of support' + (f' in {where}' if isinstance(where, str) and where else '')]]
+             'is a mission of support']]
 
 
 # ------------------------------------------------------------------------------------- the helpers and checks of a carrier

@@ -19,7 +19,7 @@ import os
 import re
 import time
 
-from . import human_turns, missions, providers, util, waits, work_steps
+from . import archive_evidence, human_turns, missions, providers, util, waits, work_steps
 
 CHANGES = work_steps.CHANGES
 WAIT_MAX_S = 24 * 3600         # the longest a wait holds a deadline, whatever the record says
@@ -589,13 +589,13 @@ def _some(names):
     return ', '.join(names[:5]) + (f' and {len(names) - 5} more' if len(names) > 5 else '')
 
 
-def _part_steps(mission):
-    left = work_steps.missing(work_steps.steps(_need_change(mission)))
+def _part_steps(mission, folder=None):
+    left = work_steps.missing(work_steps.steps(folder or _need_change(mission)))
     return _some(left) if left else None
 
 
-def _part_tasks(mission):
-    ticked, left = _tasks(_text(os.path.join(_need_change(mission), 'tasks.md')))
+def _part_tasks(mission, folder=None):
+    ticked, left = _tasks(_text(os.path.join(folder or _need_change(mission), 'tasks.md')))
     if left:
         return f'{len(left)} open: ' + _some([util.clip(line.split(']', 1)[1].strip(), 80) for line in left])
     return None if ticked else 'tasks.md has no ticked task to read'
@@ -607,8 +607,8 @@ def _signature(mission, part):
     return f'nobody but its carrier has signed that it was checked: `mission sign {mission.get("id")} {part}`'
 
 
-def _part_proofs(mission):
-    proved, pending = _proofs(_text(os.path.join(_need_change(mission), 'VERIFY.md')))
+def _part_proofs(mission, folder=None):
+    proved, pending = _proofs(_text(os.path.join(folder or _need_change(mission), 'VERIFY.md')))
     if pending:
         return 'not proved: ' + _some(pending)
     if not proved:
@@ -616,10 +616,10 @@ def _part_proofs(mission):
     return _signature(mission, 'proofs') if mission.get('kind') == missions.FEATURE else None
 
 
-def _part_deployment(mission):
+def _part_deployment(mission, folder=None):
     if not mission.get('slug'):         # a deployment with no folder of a change is what whoever checked it signs
         return _signature(mission, 'deployment')
-    said = work_steps.run_verdict(_text(os.path.join(_need_change(mission), 'RUN-LOOP.md')))
+    said = work_steps.run_verdict(_text(os.path.join(folder or _need_change(mission), 'RUN-LOOP.md')))
     if not said.upper().startswith('DEPLOYED') or work_steps._RUN_OTHER.search(said.split('(')[0].upper()):
         return f'RUN-LOOP.md says «{util.clip(said, 60) or "nothing"}», not DEPLOYED'
     return _signature(mission, 'deployment') if mission.get('kind') == missions.FEATURE else None
@@ -781,10 +781,27 @@ def missing(mission):
             return [f'reply (it could not be read: {exc})']
     if not mission.get('finish'):
         return ['finish (none is written)']
+    tree = mission.get('worktree')
+    evidence = {'tasks', 'steps', 'proofs', 'deployment'}
+    if (tree and not os.path.isdir(tree) and mission.get('slug') and 'integration' in mission['finish']
+            and evidence.intersection(mission['finish'])):
+        try:
+            if not _change(mission):
+                with archive_evidence.snapshot(mission, work_steps.git, _of_this_mission, work_steps.MAX_BYTES) as folder:
+                    if folder:
+                        return _check_parts(mission, folder)
+        except (OSError, ValueError, Unreadable) as exc:
+            return [f'archive evidence unavailable ({exc})']
+    return _check_parts(mission)
+
+
+def _check_parts(mission, folder=None):
     out = []
     for part in mission['finish']:
         if part.startswith(missions.FILE_PART):
             wrong = _checked(mission, part, lambda: _file(mission, part[len(missions.FILE_PART):]))
+        elif folder and part in ('tasks', 'proofs', 'steps', 'deployment'):
+            wrong = _checked(mission, part, lambda: PARTS[part](mission, folder))
         elif part in PARTS:
             wrong = _checked(mission, part, lambda: PARTS[part](mission))
         else:
