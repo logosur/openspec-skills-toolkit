@@ -433,6 +433,19 @@ def _relayed(rec):
     return handed.redirected(handed.read(), census.session_aliases(one['id']))
 
 
+def _heir(key, rec):
+    """The session that took over from its carrier and carries no other mission, or None."""
+    one = missions.carrier_of(rec) or {}
+    if one.get('kind') != 'session':
+        return None
+    from . import handed     # lazily: only this asks it
+    heir = handed.successor(handed.read(), census.session_aliases(one['id']))
+    ids = set(census.session_aliases(heir)) if heir else set()
+    busy = any(found['id'] != rec['id'] and found['state'] == missions.OPEN
+               and (missions.carrier_of(found) or {}).get('id') in ids for found in missions.all(key))
+    return None if busy else heir
+
+
 def _step_replace(key, rec):
     rec = carriers.promote(key, _noted_progress(key, rec)[0])
     if missions.carrier_of(rec) or missions.pending_of(rec):
@@ -441,13 +454,17 @@ def _step_replace(key, rec):
             _fail(missions.EXIT_REFUSED, f'its carrier is at work and the hour of its order is not over (until '
                                          f'{rec["order"]["until"]})' if until else
                   'its carrier is at work and has had no order: `mission step <id> order` comes first')
+    heir = _heir(key, rec)
 
     def change(one):
         missions.drop_carrier(one)
         one['order'] = dict(NO_ORDER)
         _note({'what': 'replaced'}, one)
     missions.update(key, rec['id'], change)
-    print(f'REPLACED {rec["id"]}: it takes a new carrier. Launch it with the line: Mission: {rec["id"]}')
+    if heir:        # a second write: the record never goes from one carrier to another in one
+        missions.update(key, rec['id'], lambda one: missions.set_carrier(one, 'session', heir))
+    print(f'REPLACED {rec["id"]}: pasa a {heir}, que la relevó; lo recibe al acabar su turno' if heir else
+          f'REPLACED {rec["id"]}: it takes a new carrier. Launch it with the line: Mission: {rec["id"]}')
 
 
 def cmd_step(args):

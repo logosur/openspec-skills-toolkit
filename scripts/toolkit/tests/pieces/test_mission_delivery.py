@@ -59,21 +59,64 @@ class CarrierIsToldTest(OwnBase):
 class ReplacedCarrierTest(OwnBase):
     """D took over from C, which still carries the mission."""
 
-    def test_the_finding_gives_the_orders_and_they_work(self):
+    def setUp(self):
+        super().setUp()
         self.session('local_old', ago_h=3)
-        mission = self.open('--carrier', 'local_old', '--finish', 'commit', slug=None, source='order:make it')['id']
+        self.mission = self.open('--carrier', 'local_old', '--finish', 'commit', slug=None, source='order:make it')['id']
         self.session('local_new', ago_h=3, status='idle')
-        state = os.path.join(self.home, 'approval')
-        os.environ['RESUME_APPROVAL_STATE'] = state
+        self.state = os.path.join(self.home, 'approval')
+        os.environ['RESUME_APPROVAL_STATE'] = self.state
         self.addCleanup(os.environ.pop, 'RESUME_APPROVAL_STATE', None)
-        self.write(state, 'handoffs.json', json.dumps(
-            {'n': {'old': 'local_old', 'cli': 'cli-local_old', 'to': 'local_new', 'expires': 0}}))
+
+    def relay(self, *chain):
+        self.write(self.state, 'handoffs.json', json.dumps(
+            {f'n{at}': {'old': old, 'cli': f'cli-{old}', 'to': new, 'expires': 0}
+             for at, (old, new) in enumerate(zip(chain, chain[1:]))}))
+
+    def carrier(self):
+        return (missions.carrier_of(missions.get(self.key, self.mission)) or {}).get('id')
+
+    def stop(self):
+        event = {'hook_event_name': 'Stop', 'session_id': 'cli-local_new', 'cwd': self.repo, 'stop_hook_active': False}
+        done = subprocess.run([sys.executable, ENTRY, 'hook'], input=json.dumps(event), capture_output=True, text=True,
+                              timeout=120, cwd=self.repo, env=dict(os.environ))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout).get('reason', '') if done.stdout.strip() else ''
+
+    def test_replace_hands_it_to_the_last_of_the_chain(self):
+        self.relay('local_old', 'local_mid', 'local_new')
+        self.typed('cli-local_new', 'go on')
+        said = self.cli_('mission', 'step', self.mission, 'replace', '--dir', self.repo)
+        self.assertIn('pasa a local_new, que la relevó; lo recibe al acabar su turno', said)
+        self.assertEqual(self.carrier(), 'local_new')
+        self.assertIn(f'\nMission: {self.mission}\n', self.stop())
+
+    def test_the_end_of_the_turn_takes_the_one_left_without_anybody(self):
+        missions.update(self.key, self.mission, missions.drop_carrier)
+        self.relay('local_old', 'local_new')
+        self.typed('cli-local_new', 'wait', ago_s=30)
+        self.assertNotIn(f'Mission: {self.mission}', self.stop())
+        self.assertIsNone(self.carrier())
+        self.typed('cli-local_new', 'go on')
+        self.assertIn(f'\nMission: {self.mission}\n', self.stop())
+        self.assertEqual(self.carrier(), 'local_new')
+        self.assertNotIn(f'Mission: {self.mission}', self.stop())
+
+    def test_not_to_one_that_carries_another(self):
+        missions.update(self.key, self.mission, missions.drop_carrier)
+        self.relay('local_old', 'local_new')
+        self.open('--carrier', 'local_new', '--finish', 'commit', slug=None, source='order:something else')
+        self.assertNotIn(f'Mission: {self.mission}', self.stop())
+        self.assertIsNone(self.carrier())
+
+    def test_the_finding_asks_for_the_replace_only_and_nothing_once_assigned(self):
+        self.relay('local_old', 'local_new')
         said = '\n'.join(self.lines())
         self.assertIn('NOMISSION session local_new', said)
-        self.assertIn(f'mission step {mission} replace', said)
-        self.assertIn(f'«Mission: {mission}»', said)
-        self.cli_('mission', 'step', mission, 'replace', '--dir', self.repo)
-        self.assertIsNone(missions.carrier_of(missions.get(self.key, mission)))
+        self.assertIn(f'mission step {self.mission} replace', said)
+        self.assertNotIn(f'«Mission: {self.mission}»', said)
+        self.cli_('mission', 'step', self.mission, 'replace', '--dir', self.repo)
+        self.assertNotIn('NOMISSION session local_new', '\n'.join(self.lines()))
 
 
 if __name__ == '__main__':
