@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import lock, note_identity, projects, settings, summary_fields, summary_missions, util
 
-VERSION = 3
+VERSION = 4
 LIMIT = 1200
 FIELDS = summary_fields.FIELDS
 
@@ -87,6 +87,12 @@ def _store(cache, token, text):
             Path(stream.name).unlink(missing_ok=True)
 
 
+def _delta(text, since):
+    if since and text.startswith(since + ' · '):
+        return f'{since} sin cambios en el resumen'
+    return text
+
+
 def render(project, owner, notes=None, since=None):
     """Return a versioned summary. No vault discovery, transcript reads or calls to an agent."""
     registry = _registry(project, owner)
@@ -97,12 +103,10 @@ def render(project, owner, notes=None, since=None):
     scope = _digest([project['key'], str(project['checkout']), str(status), str(readme),
                      settings.CONFIG.get('brief_notes_repositories')])
     token = _digest([VERSION, scope, state, files])
-    if since == token:
-        return f'{token} sin cambios en el resumen'
     cache = Path(util.home()) / 'brief' / (scope + '.json')
     saved = util.read_json(cache)
     if isinstance(saved, dict) and saved.get('token') == token and isinstance(saved.get('text'), str):
-        return saved['text'][:LIMIT]
+        return _delta(saved['text'][:LIMIT], since)
 
     lines = [f'{token} · {project["key"]} · {owner.get("phase") or "-"} / {owner.get("round") or 0}',
              'Contexto orientativo. Verifica cambios y permisos en origen.']
@@ -129,14 +133,17 @@ def render(project, owner, notes=None, since=None):
         title = next((line[3:] for line in headings if re.match(r'^## \d{4}-\d\d-\d\d\b', line)), '')
         if title:
             lines.append('Estado.md del proyecto · ' + title[:120])
-    result = '\n'.join(lines)[:LIMIT]
+    # Fingerprint what the recipient sees. Appending history invalidates disk reads,
+    # but only a semantic change should make the model ingest the packet again.
+    version = _digest([VERSION, scope, state, lines[1:]])
+    result = (version + '\n'.join(lines)[len(token):])[:LIMIT]
     if files != [_source(path) for path in (registry, status, readme, *recent)]:
         return 'Registro o nota en edición. Vuelve a comprobar el resumen.'
     try:
         _store(cache, token, result)
     except OSError:
         pass  # a read-only cache must not lose the summary
-    return result
+    return _delta(result, since)
 
 
 def cmd_brief(args):

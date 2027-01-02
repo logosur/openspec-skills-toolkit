@@ -37,12 +37,12 @@ def fields(paths, key):
     if not records:
         return {}
     pending = [r for r in records if r['state'] != 'closed']
-    current = next((r for r in pending if r['state'] != 'parked'), records[0])
-    result = {'Responsable': 'raíz del proyecto · consultar titulares en mission list',
-              'Resultado': f"Registro de misión {current['id']} · {current['state']}",
-              'Evidencia': 'Estado registrado en ' + current['id'] + '.json',
-              'Pendiente': ', '.join(r['id'] + ' ' + r['state'] for r in pending) or 'sin abiertos en la muestra reciente',
-              'Siguiente': 'Verificar plazos con mission list antes de actuar'}
+    current = next((r for r in pending if r['state'] != 'parked'), (pending or records)[0])
+    result = {'Responsable': 'raíz · ver mission list',
+              'Resultado': f"{current['id']} · {current['state']}",
+              'Evidencia': current['id'] + '.json',
+              'Pendiente': ', '.join(r['id'] + ' ' + r['state'] for r in pending) or 'sin abiertos en la muestra',
+              'Siguiente': 'mission list · verificar plazos'}
     if current.get('goal') and current['state'] in ('open', 'done'):
         result['Objetivo'] = current['id'] + ' · ' + ' '.join(str(current['goal']).split())
     return result

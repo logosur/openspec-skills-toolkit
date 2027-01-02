@@ -1,5 +1,7 @@
 """Parse the bounded, explicit operational section. Never infer state from the log."""
 
+import re
+
 FIELDS = ('Objetivo', 'Responsable', 'Resultado', 'Evidencia', 'Pendiente', 'Siguiente')
 LABELS = {name.casefold(): name for name in FIELDS}
 LABELS.update({'orden suya': 'Objetivo', 'orden suya vigente': 'Objetivo',
@@ -28,7 +30,7 @@ def summary(lines):
                     continue
             label = key.strip(' *').casefold()
             name = LABELS.get(label)
-            if label.startswith('órdenes vivas,'):
+            if label.startswith('órdenes vivas,') or re.fullmatch(r'orden suya \(\d{1,2}-\d{1,2}\)', label):
                 name = 'Objetivo'
             value = ' '.join(value.removeprefix('**').split())
             if name and value and (name not in fields or label == name.casefold()):

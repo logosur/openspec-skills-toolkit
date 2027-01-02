@@ -366,7 +366,12 @@ def for_task(machine):
                 open_one = record.open_of(data, session)
                 if open_one and open_one['step'] != 'planned':
                     continue
-                verdict, seen = _examine(machine, data, row, lim)
+                try:
+                    verdict, seen = _examine(machine, data, row, lim)
+                except OSError as exc:
+                    # A missing transcript belongs to this row, not the shared attempts file.
+                    data['last'] = {'why': f'recovery examination: {type(exc).__name__}'}
+                    continue
                 if verdict in rules.TOLD:
                     command = next((act['command'] for act in seen.get('acts') or ()), None)
                     _tell(machine, data, project, verdict, {'command': command})
@@ -380,9 +385,12 @@ def for_task(machine):
                     nth = seen['budget']['nth']
                     if nth > 1:
                         _tell(machine, data, project, 'second' if nth == 2 else 'third')
+            rid = plan(machine, session, project, row)
         except record.Unwritable:
             break
-        rid = plan(machine, session, project, row)
+        except Exception as exc:
+            _wrote(f'recovery examination: {type(exc).__name__}')
+            continue
         if rid:
             planned = True
             found.append({'id': rid, 'session': session, 'do': 'begin', 'command': _command(rid)})

@@ -1,8 +1,8 @@
 """Semantic savings and supervision must hold together on an isolated machine."""
 import importlib
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -54,6 +54,17 @@ class SummaryTest(briefs.sl.Base):
         self.registry = self.root / "SUPERVISOR-1.md"
         self.project = dict(checkout=str(self.root), registry_dir=str(self.root), key="demo")
         self.owner = dict(self.project, registry=str(self.registry))
+    def test_history_only_does_not_send_the_packet_again(self):
+        self.registry.write_text('## Resumen operativo\n- Orden suya (24-12): build\n## History\n')
+        first = self.brief.render(self.project, self.owner)
+        self.assertIn('Objetivo: build', first)
+        with self.registry.open('a') as fh:
+            fh.write('unseen history\n')
+        delta = self.brief.render(self.project, self.owner, since=first.split()[0])
+        self.assertIn('sin cambios', delta)
+        self.registry.write_text('## Resumen operativo\nObjetivo: changed')
+        self.assertIn('changed', self.brief.render(self.project, self.owner, since=first.split()[0]))
+
     def test_alias_and_rich_labels_do_not_leak_the_history(self):
         vault = Path(self.mkdir('notes'))
         note = vault / 'renamed'
@@ -134,6 +145,20 @@ class ArchivedTest(progress.Base):
 
 
 class RecoveryTest(recovery.RunBase):
+    def test_one_unreadable_supervisor_does_not_abort_the_pass(self):
+        self.machine.add('local_b')
+        self.machine.listed.append(self.machine.row('local_b'))
+        original = self.machine.facts
+
+        def read(session, row):
+            if session == 'local_a':
+                raise OSError('unavailable')
+            return original(session, row)
+
+        with patch.object(self.machine, 'facts', side_effect=read):
+            found = self.run_.for_task(self.machine)
+        self.assertEqual([r['session'] for r in found], ['local_b'])
+
     def test_broken_attempt_does_not_hide_another_one(self):
         attempts = {key: dict(id=key, step='stopped') for key in ('bad', 'ok')}
         with patch.object(self.record, 'load', return_value={'attempts': attempts}), \

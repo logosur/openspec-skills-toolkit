@@ -25,3 +25,23 @@ Para medir el efecto use contadores separados de lectura y escritura de caché, 
 el árbol. Compare la misma tarea con evidencia de aceptación equivalente mediante `scripts.toolkit.efficiency`. Una señal
 suprimida acredita una oportunidad de ahorro. Las pruebas de entrega rota, reintento, hora de vencimiento y sucesión de la
 raíz deben seguir pasando. Evite generar trabajo duplicado para fabricar una comparación.
+
+## SE-QUIET
+
+Defer valid pauses without hiding expired deadlines or unreadable ledgers.
+
+## SE-TRANSFER
+
+Match the exact checkout and send a delta for unchanged operational content.
+
+## SE-BUDGET
+
+Elect one live root and account for shared work without duplicate paths.
+
+## SE-DELIVERY
+
+Retain undelivered edges for the same owner and isolate failed recovery attempts.
+
+## SE-ARCHIVE
+
+Check archived evidence from the integration branch after retiring a worktree.
