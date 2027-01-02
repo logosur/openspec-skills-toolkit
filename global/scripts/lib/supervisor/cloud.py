@@ -360,19 +360,16 @@ def drop_round():
     _ROUND[0] = None
 
 
-def _record(path, fresh):
-    _merge_receipt(path, fresh)
-
-
 def _merge_receipt(path, fresh):
     with lock_mod.Store():
         data = util.read_json(path, {})
         util.write_json_atomic(path, {**(data if isinstance(data, dict) else {}), **fresh})
 
 
-def _confirm(path, fresh):
+def _record(path, fresh):
+    """A failure here means no durable acknowledgement, even in the backup file."""
     try:
-        _record(path, fresh)
+        _merge_receipt(path, fresh)
     except OSError:
         # The output is already visible. Retry a transient lock failure once,
         # then retain an independent receipt if the main file cannot be replaced.
@@ -410,7 +407,7 @@ def announce_once(key, name, items, reannounce_s, now=None):
         if fresh:
             util.write_json_atomic(path, data if _ROUND[0] is not None else {**data, **fresh})
     if fresh and _ROUND[0] is not None:
-        once_out(lambda: _confirm(path, fresh))
+        once_out(lambda: _record(path, fresh))
     return lines
 
 

@@ -163,11 +163,23 @@ class RoundTest(RoundBase):
         self.assertIn(f'ASKDUE sign {item} ', self.wait()[1])
 
     def test_marks_that_fail_only_at_the_end_do_not_end_every_wait(self):
-        """The first write passes and the one after the lines does not (a full disk, a lock held too long)."""
+        """After the line, both primary writes fail. Only the independent receipt can suppress a repeat.
+        DiskTest covers failure of the complete _record operation, including the receipt."""
         item = self.due()
-        broken = 'def record(*_):\n    raise OSError("synthetic")\ncloud._record = record'
+        broken = """
+save = cloud._merge_receipt
+def fail_primary(path, fresh):
+    if not path.endswith('.receipt'):
+        raise OSError('synthetic primary storage failure')
+    save(path, fresh)
+cloud._merge_receipt = fail_primary
+"""
         self.assertIn(item, self.wait(broken)[1])
-        self.assertNotIn(item, self.wait(broken)[1])
+        status, out = self.wait(broken)
+        self.assertEqual(status, 0)
+        self.assertNotIn(item, out)
+        self.assertIn('TIMEOUT', out)
+        self.assertNotIn(item, self.wait()[1])
 
     def test_what_a_broken_output_leaves_is_told_by_every_signal(self):
         """A session that was cut and one that said it can be closed are marked before their line is out."""
