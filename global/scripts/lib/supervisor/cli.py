@@ -4,7 +4,7 @@ import sys
 
 from . import (
     actions, backlog, baton, brief, census, closable, closing, cloud, coordination, fairness, helper_switch, hook as hook_mod, integration,
-    lint, lock as lock_mod, mission_cmd, projects, rc, recycle, reports, reviews, revival, root_gate, settings, subprojects, titles, unshown, usage_role,
+    lint, lock as lock_mod, mission_cmd, own_sessions, projects, rc, recycle, reports, reviews, revival, root_gate, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
 from .bounded import check as bounded_check
@@ -12,6 +12,18 @@ from .recovery import run as recover_run
 
 
 # ---------------------------------------------------------------- cli
+
+def cmd_sessions(args):
+    """The listing of census, plus the sessions that one of the project launched in another folder."""
+    code = census.cmd_sessions(args)
+    if not args.json:
+        project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
+        ports = own_sessions.Ports(census, lock_mod, projects, closing)
+        for row in own_sessions.with_children(ports, project, census.collect_sessions(project, False, {}, all_scopes=True)):
+            if row.get('child_of'):
+                print(f'{census.session_line(row)} | child of {row["child_of"]}: look and close only')
+    return code
+
 
 def add_session_commands(add):
     from . import handoff
@@ -222,7 +234,7 @@ def build_parser():
     g.add_argument('--release', action='store_true', help='drop the role (the holder only)')
     p.add_argument('--from', dest='from_id', help='with --claim: the stale holder to take the role over from')
     p.add_argument('--title')
-    p = add('sessions', census.cmd_sessions, json_out=True, scoped=True)
+    p = add('sessions', cmd_sessions, json_out=True, scoped=True)
     p.add_argument('--all', action='store_true', help='also list CLI-only records whose process is dead')
     p.add_argument('--all-subprojects', action='store_true',
                    help='the sessions of every scope of the repository, each naming its subproject (a diagnostic view)')

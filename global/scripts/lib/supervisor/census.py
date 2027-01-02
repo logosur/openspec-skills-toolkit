@@ -459,17 +459,8 @@ def cmd_sessions(args):
         if r['id'] in off:
             role, accepted = off[r['id']]
             print(f'MODEL {r["id"]} {role}: on {r["model"]}, its role says {" or ".join(accepted)}')
-    _print_children(project)
     child_skills.warn_unloadable(project)
     return 0
-
-
-def _print_children(project):
-    """The sessions that one of the project launched in another folder: looked at and closed by it, never written to."""
-    from . import own_sessions
-    for row in own_sessions.with_children(project, collect_sessions(project, False, {}, all_scopes=True)):
-        if row.get('child_of'):
-            print(f'{session_line(row)} | child of {row["child_of"]}: look and close only')
 
 
 def one_row_per_session(rows):
