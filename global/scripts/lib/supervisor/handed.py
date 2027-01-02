@@ -26,6 +26,20 @@ def redirected(items, ids):
     return any(t.get('to') and (t['old'] in ids or t['cli'] in ids) for t in items.values())
 
 
+def successor(items, ids):
+    """The session that has now the work of the one known by `ids`: the last of its chain of handoffs; None when nobody
+    took over from it."""
+    handed = [one for one in items.values() if one.get('to')]
+    seen, current, last = set(ids), set(ids), None
+    while True:
+        found = [one for one in handed if (one['old'] in current or one['cli'] in current) and one['to'] not in seen]
+        if not found:
+            return last
+        last = max(found, key=lambda one: float(one.get('created') or 0))['to']
+        seen.add(last)
+        current = {last}
+
+
 def former_carrier(key, ids):
     """(the session that one of `ids` took over from, the open mission that it still carries), along the chain of
     handoffs; None without one."""

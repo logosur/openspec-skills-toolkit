@@ -487,7 +487,7 @@ def _hand_over(former, local, checkout):
     """The orders that give a replaced carrier's mission to the session that took over from it."""
     sid, mission = former
     return (f'sustituyó a {sid}, que lleva el cometido {mission}: `{carriers.COMMAND} mission step {mission} replace '
-            f'--dir {shlex.quote(checkout)}` y envía a {local} la línea «Mission: {mission}»')
+            f'--dir {shlex.quote(checkout)}` y pasa a {local}, que lo recibe al acabar su turno')
 
 
 def carried_ports():

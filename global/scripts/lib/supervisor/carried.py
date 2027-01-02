@@ -1,13 +1,14 @@
 """The mission of a session that carries one reaches it at the end of its turn, also when no message could: one whose
 thread was replaced is refused as a recipient, and the order to it is lost. Said once; the text stays in the transcript,
-so `mission step <id> order` takes it as received.
+so `mission step <id> order` takes it as received. A mission left without anybody whose last carrier this session took
+over from is given to it then: the record of the handoff proves who it is.
 
 It imports none of the modules that call it: what it needs of them comes in as a parameter (`Ports`)."""
 import os
 import time
 from typing import NamedTuple
 
-from . import human_turns, missions, settings, transcripts, turn_budget, util
+from . import handed, human_turns, missions, settings, transcripts, turn_budget, util
 
 
 class Ports(NamedTuple):
@@ -48,6 +49,36 @@ def _open_of(ports, ids, locks):
                 yield key, rec
 
 
+def _left_to(ports, ids, locks):
+    """(key, record as it will be) of the newest open mission that nobody has and no launch awaits, whose last carrier
+    the session of `ids` took over from."""
+    left = []
+    for key in sorted({ports.lock.base_key_of(one) for one in locks.values()}):
+        for rec in missions.all(key):
+            past = rec['past_carriers'][-1:]
+            if (rec['state'] == missions.OPEN and past and past[0].get('kind') == 'session'
+                    and not missions.carrier_of(rec) and not missions.pending_of(rec)):
+                left.append((str(past[0].get('until')), key, rec))
+    items = handed.read() if left else {}
+    for _, key, rec in sorted(left, key=lambda one: one[0], reverse=True):
+        heir = handed.successor(items, ports.census.session_aliases(rec['past_carriers'][-1]['id']))
+        if heir in ids:
+            return [(key, dict(rec, carrier={'kind': 'session', 'id': heir, 'host': None}))]
+    return []
+
+
+def _give(key, rec):
+    """False when the mission was not left to it after all: somebody has it by now, or it cannot be recorded."""
+    def change(one):
+        if one['state'] == missions.OPEN and not missions.carrier_of(one) and not missions.pending_of(one):
+            missions.set_carrier(one, 'session', rec['carrier']['id'])
+    try:
+        return (missions.carrier_of(missions.update(key, rec['id'], change)) or {}).get('id') == rec['carrier']['id']
+    except (missions.MissionError, OSError):
+        util.hook_log('hook-errors.log', f'carried: {rec["id"]} was not given to {rec["carrier"]["id"]}')
+        return False
+
+
 def _quiet(ports, rec, cwd):
     """True when nothing automatic is said there: a paused project, or a session or scope asleep by order."""
     return bool(ports.providers.pause_of(rec.get('repo')) or ports.providers.pause_of(cwd) or ports.asleep(rec))
@@ -67,7 +98,9 @@ def _due(payload, locks, ports):
     if any(one.get('session_id') in ids and not one.get('subproject') for one in locks.values()):
         return ''           # the root carries the missions of nobody: it directs them
     said, path = [], None
-    for key, rec in _open_of(ports, ids, locks):
+    mine = list(_open_of(ports, ids, locks))
+    left = [] if mine else _left_to(ports, ids, locks)     # one that carries a mission takes no other
+    for key, rec in mine or left:
         carrier = rec['carrier']['id']
         if _told(key).get(rec['id']) == carrier or _quiet(ports, rec, cwd):
             continue
@@ -78,6 +111,8 @@ def _due(payload, locks, ports):
                 return ''
         arrived = ports.reached(path, f'Mission: {rec["id"]}', 0)
         turn_budget.seal()
+        if left and not _give(key, rec):
+            continue
         if _keep(ports, key, rec['id'], carrier) and not arrived:
             said.append(_text(rec))
     return '\n\n'.join(said)
